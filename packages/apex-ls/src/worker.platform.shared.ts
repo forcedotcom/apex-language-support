@@ -20,17 +20,7 @@
 
 import * as WorkerRunner from '@effect/platform/WorkerRunner';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
-import {
-  Cause,
-  Effect,
-  LogLevel,
-  Schema,
-  Schedule,
-  Queue,
-  Deferred,
-  Option,
-} from 'effect';
-import type * as Tracer from 'effect/Tracer';
+import { Cause, Effect, Schema, Schedule, Deferred } from 'effect';
 import {
   WorkerInit,
   PingWorker,
