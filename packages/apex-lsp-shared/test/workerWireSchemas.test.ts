@@ -347,6 +347,25 @@ describe('workerWireSchemas', () => {
       const decoded = Schema.decodeSync(DispatchRename)(encoded);
       expect(decoded.newName).toBe('renamedSymbol');
       expect(decoded.textDocument.uri).toBe('file:///MyClass.cls');
+      expect(decoded.workspaceEditCapabilities).toBeUndefined();
+    });
+
+    it('should round-trip the client workspaceEdit capabilities (W-23631139)', () => {
+      const req = new DispatchRename({
+        textDocument: { uri: 'file:///MyClass.cls' },
+        position: { line: 0, character: 15 },
+        newName: 'Renamed',
+        workspaceEditCapabilities: {
+          documentChanges: true,
+          resourceOperations: ['create', 'rename'],
+        },
+      });
+      const encoded = Schema.encodeSync(DispatchRename)(req);
+      const decoded = Schema.decodeSync(DispatchRename)(encoded);
+      expect(decoded.workspaceEditCapabilities).toEqual({
+        documentChanges: true,
+        resourceOperations: ['create', 'rename'],
+      });
     });
   });
 
