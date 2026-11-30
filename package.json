@@ -73,8 +73,6 @@
     "@commitlint/cli": "^20.5.3",
     "@commitlint/config-conventional": "^20.5.3",
     "@effect/language-service": "^0.87.2",
-    "@salesforce/apex-lsp-compliant-services": "workspace:*",
-    "@salesforce/apex-lsp-parser-ast": "workspace:*",
     "@semantic-release/changelog": "^6.0.3",
     "@semantic-release/git": "^10.0.1",
     "@tony.ganchev/eslint-plugin-header": "^3.4.4",
@@ -109,8 +107,7 @@
     "tsx": "^4.23.13",
     "typescript": "^5.8.2",
     "vitest": "5.0.1",
-    "wireit": "^0.14.13",
-    "zod": "^4.6.7"
+    "wireit": "^0.14.13"
   },
   "optionalDependencies": {
     "@rollup/rollup-linux-x64-gnu": "^4.67.5",
@@ -118,7 +115,6 @@
   },
   "dependencies": {
     "vscode-languageserver-protocol": "3.17.5",
-    "vscode-languageserver-textdocument": "^1.0.15",
     "vscode-uri": "^3.2.0"
   },
   "overrides": {

@@ -196,7 +196,7 @@ export class Disposable {
   }
 }
 
-export const mockVscode = {
+const mockVscode = {
   window,
   commands,
   workspace,
