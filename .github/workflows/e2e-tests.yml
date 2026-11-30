@@ -53,7 +53,8 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Enable Corepack
-        run: corepack enable
+        # The Playwright image's Node no longer bundles corepack.
+        run: command -v corepack >/dev/null || npm install -g corepack; corepack enable
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
