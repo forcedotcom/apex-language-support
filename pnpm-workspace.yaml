@@ -12,3 +12,8 @@ allowBuilds:
   keytar: true
   msgpackr-extract: true
   unrs-resolver: true
+
+overrides:
+  '@playwright/browser-chromium': 1.65.1
+  playwright: 1.65.1
+  playwright-core: 1.65.1
