@@ -52,7 +52,9 @@ export const findAndActivateOutlineView = async (page: Page): Promise<void> => {
       if (selector === 'text=OUTLINE') {
         await outlineElement.first().click();
         // Wait for outline tree to become visible after clicking
-        await page.waitForSelector('.outline-tree', { timeout: 15000 });
+        // The tree only renders once the language server answers documentSymbol,
+        // which lags behind editor load on cold CI runners.
+        await page.waitForSelector('.outline-tree', { timeout: 60_000 });
       }
       break;
     }
