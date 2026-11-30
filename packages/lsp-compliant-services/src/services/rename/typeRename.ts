@@ -48,14 +48,20 @@ import {
 } from '../cursor/crossFileResolution';
 import type { PositionReq, RenameReq } from '../cursor/requestTypes';
 import {
-  isUserOwnedApexUri,
+  canBeRenamed,
   type WorkspaceEditResult,
   type RenameErrorResult,
 } from './renameTypes';
 import { selectTypeRenameStrategy } from './renameFileCapability';
 import {
+  decline,
+  invalidParams,
+  validateNewTypeName,
+} from './typeRenameValidation';
+import {
   scanTypeOccurrences,
   hasOverlappingRanges,
+  declaresSymbolNamed,
   isTypeSymbolKind,
   rangeKey,
   type TypeOccurrenceScan,
@@ -246,7 +252,7 @@ async function resolveRenameableType(
   svc: SymbolManagerHost,
   uri: string,
   parserPosition: { line: number; character: number },
-): Promise<{ name: string; fileUri: string } | null> {
+): Promise<{ name: string; fileUri: string; symbol: ApexSymbol } | null> {
   const symbol = await resolveCursorSymbol(svc, uri, parserPosition);
   if (!symbol?.name) return null;
   let typeSym = symbol;
@@ -256,17 +262,12 @@ async function resolveRenameableType(
     typeSym = containing;
   }
   if (!isTypeSymbolKind(typeSym.kind)) return null;
-  const fileUri = (typeSym as { fileUri?: string }).fileUri;
-  if (!isUserOwnedApexUri(fileUri)) return null;
+  const { fileUri } = typeSym;
+  if (!fileUri || !canBeRenamed(typeSym)) return null;
   // Top-level only: a nested type has a containing type.
   if (await containingTypeOf(svc, typeSym)) return null;
-  return { name: typeSym.name, fileUri: fileUri as string };
+  return { name: typeSym.name, fileUri, symbol: typeSym };
 }
-
-const decline = (message: string): RenameErrorResult => {
-  getLogger().warn(() => `[RENAME] declined type rename — ${message}`);
-  return { error: { code: -32600, message } }; // InvalidRequest
-};
 
 /** A decline whose reason is that the rename could not be proven safe. */
 const declineUnsafe = (typeName: string, detail: string): RenameErrorResult =>
@@ -301,7 +302,7 @@ const withLiveBuffer = (
 type CandidateScan =
   | { skip: true }
   | { error: RenameErrorResult }
-  | { occurrences: TypeOccurrenceScan };
+  | { parsed: SymbolTable; occurrences: TypeOccurrenceScan };
 
 /**
  * Parse one candidate file and classify every token spelling the type. Declines
@@ -374,7 +375,7 @@ const scanCandidateFile = (
       ),
     };
   }
-  return { occurrences };
+  return { parsed, occurrences };
 };
 
 /**
@@ -420,10 +421,21 @@ export async function resolveTypeRename(
     const typeName = typeSym.name;
 
     const validation = validateRenameName(req.newName, SymbolKind.Class);
-    if (!validation.ok) {
-      return { error: { code: -32602, message: validation.message } };
-    }
+    if (!validation.ok) return invalidParams(validation.message);
     if (req.newName === typeName) return null;
+
+    // Changing only the case cannot affect the Exception suffix rule, and a
+    // same-named type in another file is caught as a duplicate declaration.
+    const caseOnlyRename = typeName.toLowerCase() === req.newName.toLowerCase();
+    if (!caseOnlyRename) {
+      const newNameError = await validateNewTypeName(
+        svc,
+        port,
+        typeSym.symbol,
+        req.newName,
+      );
+      if (newNameError) return newNameError;
+    }
 
     const strategy = selectTypeRenameStrategy(req.workspaceEditCapabilities);
     if (strategy === 'text-edits-only') {
@@ -466,9 +478,22 @@ export async function resolveTypeRename(
       const outcome = scanCandidateFile(candidate, typeSym);
       if ('skip' in outcome) continue;
       if ('error' in outcome) return outcome.error;
-      const { occurrences } = outcome;
-      if (candidate.uri === typeSym.fileUri) {
+      const { parsed, occurrences } = outcome;
+      const isDeclaringFile = candidate.uri === typeSym.fileUri;
+      if (isDeclaringFile)
         declarationLocated = occurrences.declarations !== null;
+      // The new name must not already be declared in any file that will be
+      // edited (a nested type, member or local there would capture or collide
+      // with the renamed references). The declaring file always has edits.
+      if (
+        !caseOnlyRename &&
+        occurrences.edits.length + occurrences.deferredHeads.length > 0 &&
+        declaresSymbolNamed(parsed, req.newName)
+      ) {
+        return decline(
+          `Cannot rename '${typeName}' to '${req.newName}': ${candidate.uri} ` +
+            `already declares a symbol named '${req.newName}'.`,
+        );
       }
       workspaceHasNonTypeMember ||= occurrences.declaresNonTypeMember;
       for (const r of occurrences.edits) addEdit(candidate.uri, r);
@@ -526,8 +551,7 @@ export async function resolveTypeRename(
     // that are the same file on case-insensitive filesystems, which clients
     // handle inconsistently. Apex names are case-insensitive, so the text edits
     // alone are a complete, valid rename; skip the file rename.
-    const caseOnly = typeName.toLowerCase() === req.newName.toLowerCase();
-    const fileRenames = caseOnly
+    const fileRenames = caseOnlyRename
       ? null
       : fileRenamesForType(typeSym.fileUri, req.newName);
     getLogger().info(

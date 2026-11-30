@@ -2108,6 +2108,22 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
         'public class StaleNew {\n  public StaleNew() {}\n}',
       'file:///t/StaleUser.cls':
         'public class StaleUser {\n  StaleNew s = new StaleNew();\n}',
+      'file:///t/FooT.cls': 'public class FooT {}',
+      'file:///t/ClientT.cls':
+        'public class ClientT {\n  public class Helper {}\n  FooT x;\n}',
+      // New-name validation fixtures (W-23631147).
+      'file:///t/PlainT.cls': 'public class PlainT {}',
+      'file:///t/TakenName.cls': 'public class TakenName {}',
+      'file:///t/BoomException.cls':
+        'public class BoomException extends Exception {}',
+      'file:///t/BaseException.cls':
+        'public virtual class BaseException extends Exception {}',
+      'file:///t/KidException.cls':
+        'public class KidException extends BaseException {}',
+      'file:///t/CaseT.cls': 'public class CaseT extends Unknown {}',
+      'file:///t/OuterT.cls': 'public class OuterT {\n  public class Bar {}\n}',
+      'file:///t/Elsewhere.cls': 'public class Elsewhere {\n  Integer Quux;\n}',
+      'file:///t/QuuxSrc.cls': 'public class QuuxSrc {}',
     };
     let dispatcher: ReturnType<typeof makeWorkerDispatcher>;
 
@@ -2206,6 +2222,97 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       expect(result?.error).toBeUndefined();
       expect(editsFor(result, 'file:///t/Leaf.cls')).toEqual(['0:26-29']);
       expect(editsFor(result, 'file:///t/Mid.cls')).toEqual(['0:21-24']);
+    }, 120_000);
+
+    // Standard SObject names (`Account`, …) are NOT covered: the codebase has no
+    // static list of them (SObjectRegistry recognizes custom suffixes only), and
+    // inventing one would be unowned semantic state. Only loaded symbols and the
+    // standard Apex library are checked.
+    it.each(['Database', 'Schema'])(
+      'declines a rename onto the standard library type name %s',
+      async (name) => {
+        const result = await rename('file:///t/Konst.cls', 0, 14, name);
+        expect(result?.error?.code).toBe(-32600);
+        expect(result?.error?.message).toContain('standard library');
+      },
+      120_000,
+    );
+
+    it('declines a rename onto a name a referencing file already declares', async () => {
+      const result = await rename('file:///t/FooT.cls', 0, 14, 'Helper');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('already declares');
+    }, 120_000);
+
+    it('declines a rename onto an existing type name, case-insensitively', async () => {
+      const result = await rename('file:///t/PlainT.cls', 0, 14, 'takenname');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('already exists');
+      expect(result).not.toHaveProperty('changes');
+      expect(result).not.toHaveProperty('documentChanges');
+    }, 120_000);
+
+    it.each([
+      [
+        'a non-Exception class to an *Exception name',
+        'PlainT',
+        'PlainException',
+        "cannot end in 'Exception'",
+      ],
+      [
+        'an Exception subclass to a name without the suffix',
+        'BoomException',
+        'Boom',
+        "must end in 'Exception'",
+      ],
+      [
+        'a cross-file Exception subclass to a name without the suffix',
+        'KidException',
+        'Kid',
+        "must end in 'Exception'",
+      ],
+    ])(
+      'rejects renaming %s',
+      async (_label, file, newName, message) => {
+        const result = await rename(`file:///t/${file}.cls`, 0, 14, newName);
+        expect(result?.error?.code).toBe(-32602);
+        expect(result?.error?.message).toContain(message);
+      },
+      120_000,
+    );
+
+    it.each([
+      ['an Exception subclass', 'BoomException', 'KaboomException'],
+      ['a cross-file Exception subclass', 'KidException', 'KidTwoException'],
+    ])(
+      'allows renaming %s to another *Exception name',
+      async (_label, file, newName) => {
+        const result = await rename(`file:///t/${file}.cls`, 0, 14, newName);
+        expect(result?.error).toBeUndefined();
+        expect(result?.changes).toBeDefined();
+      },
+      120_000,
+    );
+
+    it('declines a rename onto a nested type declared in the declaring file', async () => {
+      const result = await rename('file:///t/OuterT.cls', 0, 14, 'Bar');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('already declares');
+    }, 120_000);
+
+    it('skips new-name validation for a case-only rename', async () => {
+      // CaseT extends an unresolvable class, which would otherwise decline the
+      // Exception-rule check; changing only the case cannot affect that rule.
+      const result = await rename('file:///t/CaseT.cls', 0, 14, 'caset');
+      expect(result?.error).toBeUndefined();
+      expect(result?.changes).toBeDefined();
+    }, 120_000);
+
+    it('does not check the new name against files the rename does not edit', async () => {
+      // Elsewhere declares a field named `Quux` but never mentions QuuxSrc.
+      const result = await rename('file:///t/QuuxSrc.cls', 0, 14, 'Quux');
+      expect(result?.error).toBeUndefined();
+      expect(result?.changes).toBeDefined();
     }, 120_000);
 
     it('declines when another file also declares the same top-level type', async () => {
