@@ -912,7 +912,7 @@
   },
   "dependencies": {
     "@salesforce/apex-language-server-extension-api": "workspace:*",
-    "@opentelemetry/api": "^1.9.1",
+    "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/sdk-trace-base": "^2.11.0",
     "@salesforce/apex-lsp-client": "workspace:*",
     "@salesforce/apex-lsp-compliant-services": "workspace:*",
