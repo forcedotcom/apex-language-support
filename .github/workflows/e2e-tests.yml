@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # Keep this tag in sync with the Playwright version resolved by pnpm-lock.yaml.
-      image: mcr.microsoft.com/playwright:v1.62.1-noble
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
     timeout-minutes: 20
     if: ${{ github.event.inputs.test_mode != 'desktop' }}
     continue-on-error: true
