@@ -339,7 +339,6 @@ describe('handleFindMissingArtifact', () => {
       ]),
     );
 
-    const ingestDocument = vi.fn();
     await handleFindMissingArtifact(
       params(
         [{ name: 'ClassA', identifierType: 'apex-class' }],
@@ -348,12 +347,10 @@ describe('handleFindMissingArtifact', () => {
       ),
       context,
       harness.dependencies,
-      ingestDocument,
     );
 
     expect(vscode.workspace.openTextDocument).toHaveBeenCalledTimes(1);
     expect(vscode.window.showTextDocument).not.toHaveBeenCalled();
-    expect(ingestDocument).toHaveBeenCalledTimes(1);
   });
 
   it('does not show an org Apex class resolved for a blocking hover request', async () => {

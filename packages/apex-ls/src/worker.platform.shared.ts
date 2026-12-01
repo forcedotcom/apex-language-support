@@ -20,18 +20,7 @@
 
 import * as WorkerRunner from '@effect/platform/WorkerRunner';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
-import {
-  Cause,
-  Deferred,
-  Effect,
-  LogLevel,
-  Option,
-  Queue,
-  Runtime,
-  Schema,
-  Schedule,
-} from 'effect';
-import type * as Tracer from 'effect/Tracer';
+import { Cause, Deferred, Effect, Runtime, Schema, Schedule } from 'effect';
 import {
   WorkerInit,
   PingWorker,
@@ -1120,7 +1109,6 @@ interface CursorTargetDependencyTelemetry {
   localHitCount: number;
   requestedCount: number;
   ingestedCount: number;
-  artifactDiscoveryRequested: boolean;
 }
 
 type DependencyTypeShape = {
@@ -1342,7 +1330,6 @@ function loadCursorTargetDependencies(
       localHitCount: 0,
       requestedCount: 0,
       ingestedCount: 0,
-      artifactDiscoveryRequested: false,
     };
     const symbolTable = yield* Effect.promise(() =>
       svc.symbolManager.getSymbolTableForFile(uri),
@@ -1474,7 +1461,12 @@ function loadCursorTargetDependencies(
       // type token. Preserve that parser-owned type reference for the same
       // sObject probe used when the cursor is directly on a type. Stdlib flags
       // do not disambiguate a declared name that can also denote an org type.
-      if (!type.isArray && !type.isCollection && type.typeReferenceId) {
+      if (
+        !type.isArray &&
+        !type.isCollection &&
+        !type.isPrimitive &&
+        type.typeReferenceId
+      ) {
         for (const reference of symbolTable.getAllReferences()) {
           const range = reference.location.identifierRange;
           const identity =
@@ -1708,7 +1700,6 @@ function loadCursorTargetDependencies(
 
     let ingestedCount = 0;
     let addedDependencyTable = false;
-    let artifactDiscoveryRequested = false;
     if (missingNames.length > 0 || sObjectCandidateReferences.size > 0) {
       if (missingNames.length > 0) {
         for (const name of missingNames) {
@@ -1937,12 +1928,6 @@ function loadCursorTargetDependencies(
         ...sObjectIdentifiers,
         ...apexClassIdentifiers,
       ];
-      // Only suppress hover's service-owned ambiguity fan-out when preparation
-      // itself has parser-proven SObject evidence. A type declaration that is
-      // presently represented only as an Apex-class candidate remains
-      // ambiguous; HoverProcessingService will dispatch both typed candidates.
-      artifactDiscoveryRequested = artifactIdentifiers.length > 0;
-
       if (artifactIdentifiers.length > 0) {
         // Hover must return promptly with its searching fallback while artifact
         // discovery continues independently. Definition may wait because its
@@ -2133,9 +2118,6 @@ function loadCursorTargetDependencies(
       localHitCount: localHitCount + (nextPass?.localHitCount ?? 0),
       requestedCount: missingNames.length + (nextPass?.requestedCount ?? 0),
       ingestedCount: ingestedCount + (nextPass?.ingestedCount ?? 0),
-      artifactDiscoveryRequested:
-        artifactDiscoveryRequested ||
-        (nextPass?.artifactDiscoveryRequested ?? false),
     };
     yield* Effect.annotateCurrentSpan({
       'cursor_target.candidate_count': telemetry.candidateCount,
@@ -2156,7 +2138,6 @@ function loadCursorTargetDependencies(
           localHitCount: 0,
           requestedCount: 0,
           ingestedCount: 0,
-          artifactDiscoveryRequested: false,
         };
       }),
     ),
@@ -2263,7 +2244,6 @@ export interface PreparedLspRequestContext {
   readonly localTableChanged: boolean;
   readonly ready: boolean;
   readonly writeBackRequired: boolean;
-  readonly artifactDiscoveryRequested: boolean;
   readonly policy: LspRequestPreparationPolicy;
 }
 
@@ -2397,7 +2377,6 @@ export function prepareLspRequestCursor(
           localHitCount: 0,
           requestedCount: 0,
           ingestedCount: 0,
-          artifactDiscoveryRequested: false,
         };
 
     const detailReady =
@@ -2490,8 +2469,6 @@ export function prepareLspRequestCursor(
       localTableChanged,
       ready,
       writeBackRequired,
-      artifactDiscoveryRequested:
-        cursorTargetTelemetry.artifactDiscoveryRequested,
       policy,
     };
   })();

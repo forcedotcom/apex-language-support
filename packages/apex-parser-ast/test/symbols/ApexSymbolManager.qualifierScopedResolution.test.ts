@@ -108,9 +108,18 @@ describe('qualifier-scoped member resolution (F11-3 regression guard)', () => {
     resetResourceLoader();
   });
 
-  const compileAndAdd = async (apexCode: string, fileUri: string) => {
+  const compileAndAdd = async (
+    apexCode: string,
+    fileUri: string,
+    options?: { projectNamespace?: string },
+  ) => {
     const listener = new ApexSymbolCollectorListener(undefined, 'full');
-    const result = compilerService.compile(apexCode, fileUri, listener);
+    const result = compilerService.compile(
+      apexCode,
+      fileUri,
+      listener,
+      options,
+    );
     if (result.result) {
       await Effect.runPromise(
         symbolManager.addSymbolTable(result.result, fileUri),
@@ -1218,6 +1227,38 @@ describe('qualifier-scoped member resolution (F11-3 regression guard)', () => {
       (symbol) => symbol.name === 'value',
     ) as VariableSymbol;
     expect(value.type.resolvedSymbol?.fileUri).toBe(outerUri);
+  });
+
+  it('resolves a namespaced qualified workspace inner type', async () => {
+    const namespace = 'ns';
+    const outerUri = 'file:///test/Other.cls';
+    await compileAndAdd(
+      'public class Other { public class Inner { public String field; } }',
+      outerUri,
+      { projectNamespace: namespace },
+    );
+    const uri = 'file:///test/NamespacedQualifiedInnerConsumer.cls';
+    const source = `public class NamespacedQualifiedInnerConsumer {
+  void run() {
+    Other.Inner value;
+    value.field = 'workspace';
+  }
+}`;
+    await compileAndAdd(source, uri, { projectNamespace: namespace });
+    await Effect.runPromise(
+      symbolManager.resolveCrossFileReferencesForFile(uri),
+    );
+
+    const expected = (await symbolManager.findSymbolsInFile(outerUri)).find(
+      (symbol) => symbol.name === 'field',
+    );
+    const selected = await symbolManager.getSymbolAtPosition(
+      uri,
+      { line: 4, character: 11 },
+      'precise',
+    );
+
+    expect(selected?.id).toBe(expected?.id);
   });
 
   it.each(['repeat', 'shared', 'inaccessible', 'shared-ambiguous'] as const)(

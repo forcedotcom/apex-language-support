@@ -1543,6 +1543,51 @@ describe('worker.platform.shared', () => {
     }
   });
 
+  it.each(['hover', 'definition'] as const)(
+    'does not request an artifact describe for member access on a primitive receiver (%s)',
+    async (requestType) => {
+      const uri = 'file:///PrimitiveReceiver.cls';
+      const assistance = vi.fn(async (method: string, _params: unknown) => {
+        if (method === 'apex/findMissingArtifact') {
+          return { status: 'not-found' };
+        }
+        return { entries: {}, versions: {}, detailLevels: {} };
+      });
+      setAssistanceTransport(assistance);
+      const symbolManager = new ApexSymbolManager();
+      const svc = {
+        storageManager: { getStorage: () => ({ setDocument: vi.fn() }) },
+        symbolManager,
+      } as unknown as Parameters<typeof prepareLspRequestCursor>[0];
+      const lines = [
+        'public class PrimitiveReceiver {',
+        '  void run() {',
+        '    String value = null;',
+        '    Integer length = value.length();',
+        '  }',
+        '}',
+      ];
+
+      try {
+        await Effect.runPromise(
+          prepareLspRequestCursor(svc, requestType, uri, lines.join('\n'), {
+            line: 3,
+            character: lines[3].indexOf('length') + 1,
+          }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(
+          assistance.mock.calls.filter(
+            ([method]) => method === 'apex/findMissingArtifact',
+          ),
+        ).toHaveLength(0);
+      } finally {
+        symbolManager.clear();
+      }
+    },
+  );
+
   it('queues a cold static receiver for background artifact discovery', async () => {
     const uri = 'file:///StaticConsumer.cls';
     const assistance = vi.fn(async (method: string, _params: unknown) => {
