@@ -77,6 +77,7 @@ import {
   type ExceptionBreakpointInfo,
 } from '@salesforce/apex-lsp-shared';
 import {
+  DocumentLifecycleState,
   getDocumentStateCache,
   getLspRequestPreparationPolicy,
   isSearchingHover,
@@ -632,6 +633,38 @@ export type { DOQueueItem, DOQueues, ReadinessLatch };
 // is identical for all document mutation handlers. The factory captures
 // this; each handler only provides its unique body logic.
 // ---------------------------------------------------------------------------
+
+/**
+ * True (and annotated on the current span) when a document mutation was
+ * stamped before a close the data owner has already applied (W-23631139). The
+ * coordinator stamps open/change/save with the editor-session epoch current at
+ * receipt; debouncing and queue priorities can deliver it after the close (and
+ * even after a reopen), where applying it would resurrect the closed URI with
+ * edited text. Callers return `{ accepted: false }`, which also makes the
+ * coordinator skip the follow-up compile.
+ */
+function rejectStaleSessionMutation(
+  phase: string,
+  req: { readonly uri: string; readonly sessionEpoch?: number },
+): Effect.Effect<boolean> {
+  return Effect.gen(function* () {
+    const lifecycle = DocumentLifecycleState.getInstance();
+    if (!lifecycle.isStaleSessionEpoch(req.uri, req.sessionEpoch)) {
+      return false;
+    }
+    yield* Effect.annotateCurrentSpan({
+      'document.lifecycle_outcome': 'rejected-stale-session',
+      'document.session_epoch': req.sessionEpoch ?? -1,
+      'document.closed_epoch': lifecycle.currentSessionEpoch(req.uri),
+    });
+    yield* Effect.logDebug(
+      `[DATA-OWNER] ${phase}: dropped stale mutation for ${req.uri} ` +
+        `(session epoch ${req.sessionEpoch} < closed epoch ` +
+        `${lifecycle.currentSessionEpoch(req.uri)})`,
+    );
+    return true;
+  });
+}
 
 export const dataOwnerDocHandler =
   <R, A>(
@@ -4503,6 +4536,11 @@ const untracedHandlers: SerializedWorkerHandlers = {
               yield* Effect.promise(() =>
                 storage.setDocument(entry.uri, doc as never),
               );
+              // Workspace origin: a later didClose keeps this stored text
+              // rather than dropping it (W-23631139).
+              DocumentLifecycleState.getInstance().markWorkspaceDocument(
+                entry.uri,
+              );
             }
             const elapsed = Date.now() - startTime;
             yield* Effect.annotateCurrentSpan(
@@ -4662,6 +4700,9 @@ const untracedHandlers: SerializedWorkerHandlers = {
     'DispatchDocumentOpen',
     (svc, req) =>
       Effect.gen(function* () {
+        if (yield* rejectStaleSessionMutation('DispatchDocumentOpen', req)) {
+          return { accepted: false };
+        }
         const existingDocument = (yield* Effect.promise(() =>
           svc.storageManager.getStorage().getDocument(req.uri),
         )) as WorkerDocument | null;
@@ -4704,6 +4745,9 @@ const untracedHandlers: SerializedWorkerHandlers = {
     'DispatchDocumentChange',
     (svc, req) =>
       Effect.gen(function* () {
+        if (yield* rejectStaleSessionMutation('DispatchDocumentChange', req)) {
+          return { accepted: false };
+        }
         const existingDocument = (yield* Effect.promise(() =>
           svc.storageManager.getStorage().getDocument(req.uri),
         )) as WorkerDocument | null;
@@ -4740,6 +4784,9 @@ const untracedHandlers: SerializedWorkerHandlers = {
     'DispatchDocumentSave',
     (svc, req) =>
       Effect.gen(function* () {
+        if (yield* rejectStaleSessionMutation('DispatchDocumentSave', req)) {
+          return { accepted: false };
+        }
         // Mirror DispatchDocumentChange: persist the authoritative saved text
         // before compilation and arm readiness at this version.
         const existingDocument = (yield* Effect.promise(() =>
@@ -4763,16 +4810,27 @@ const untracedHandlers: SerializedWorkerHandlers = {
   DispatchDocumentClose: dataOwnerDocHandler(
     'DispatchDocumentClose',
     (svc, req) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        // Record the close epoch FIRST so any mutation from the ended session
+        // that is still in flight is rejected (W-23631139).
+        DocumentLifecycleState.getInstance().markClosed(
+          req.uri,
+          req.sessionEpoch,
+        );
         const closeDoc: WorkerDocument = {
           uri: req.uri,
           getText: () => '',
           languageId: 'apex',
           version: 0,
         };
-        svc.documentCloseProcessingService.processDocumentClose({
-          document: closeDoc as never,
-        });
+        // Await inside the write queue so the storage decision (keep the
+        // workspace document's last known text; drop in-memory-only buffers)
+        // is applied before any later mutation for this URI runs.
+        yield* Effect.promise(() =>
+          svc.documentCloseProcessingService.processDocumentClose({
+            document: closeDoc as never,
+          }),
+        );
         // Release any awaiter and drop the latch so the Map doesn't grow
         // unbounded across a long session of opens/closes.
         clearReadiness(req.uri);

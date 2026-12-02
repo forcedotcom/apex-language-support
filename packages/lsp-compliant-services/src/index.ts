@@ -22,6 +22,10 @@ import { ServiceFactory } from './factories/ServiceFactory';
 import { DEFAULT_SERVICE_CONFIG } from './config/ServiceConfiguration';
 import { ApexStorageManager } from './storage/ApexStorageManager';
 import { DocumentChangeBatcher } from './services/DocumentChangeBatcher';
+import {
+  DocumentLifecycleState,
+  withDocumentSessionEpoch,
+} from './services/DocumentLifecycleState';
 
 // Export storage interfaces and classes
 export * from './storage/ApexStorageBase';
@@ -60,6 +64,7 @@ export * from './services/DocumentProcessingService';
 export * from './services/DocumentLoadProcessingService';
 export * from './services/DocumentSaveProcessingService';
 export * from './services/DocumentChangeBatcher';
+export * from './services/DocumentLifecycleState';
 export * from './services/DocumentStateCache';
 export * from './services/DocumentCloseProcessingService';
 export * from './services/DocumentDeleteProcessingService';
@@ -244,8 +249,13 @@ export const dispatchProcessOnOpenDocument = (
   event: TextDocumentChangeEvent<TextDocument>,
 ): Promise<void> => {
   const queueManager = LSPQueueManager.getInstance();
-  // Error handling is done internally in submitDocumentOpenNotification
-  return queueManager.submitDocumentOpenNotification(event);
+  // Error handling is done internally in submitDocumentOpenNotification.
+  // Stamp the session epoch at receipt: the queue runs documentClose ahead of
+  // documentOpen, so an open whose session closed before it ran is dropped by
+  // the data owner (see DocumentLifecycleState).
+  return queueManager.submitDocumentOpenNotification(
+    withDocumentSessionEpoch(event),
+  );
 };
 
 // Singleton DocumentChangeBatcher – created lazily on first didChange event.
@@ -275,8 +285,13 @@ let changeBatcher: DocumentChangeBatcher | null = null;
  * @param event The document change event
  */
 export const dispatchProcessOnChangeDocument = (
-  event: TextDocumentChangeEvent<TextDocument>,
+  receivedEvent: TextDocumentChangeEvent<TextDocument>,
 ): Promise<void> => {
+  // Stamp the session epoch at RECEIPT time (W-23631139): the change is
+  // debounced and then queued behind higher-priority work, so it may run after
+  // a didClose for the same URI. The data owner drops a change whose epoch
+  // predates a close it has applied, so it cannot resurrect the closed URI.
+  const event = withDocumentSessionEpoch(receivedEvent);
   // Store the document immediately so it is available for LSP requests
   // that arrive before the debounce timer fires.
   try {
@@ -309,8 +324,18 @@ export const dispatchProcessOnChangeDocument = (
  */
 export const dispatchProcessOnCloseDocument = (
   event: TextDocumentChangeEvent<TextDocument>,
-): Promise<void> =>
-  LSPQueueManager.getInstance().submitDocumentCloseNotification(event);
+): Promise<void> => {
+  const uri = event.document.uri;
+  // End the editor session (W-23631139): bump the URI's session epoch so any
+  // open/change/save stamped before this close is rejected wherever it lands
+  // later, and discard a still-debounced change outright.
+  const sessionEpoch = DocumentLifecycleState.getInstance().markClosed(uri);
+  changeBatcher?.cancel(uri);
+  return LSPQueueManager.getInstance().submitDocumentCloseNotification({
+    ...event,
+    sessionEpoch,
+  });
+};
 
 /**
  * Dispatch function for document save events (LSP notification - fire-and-forget)
@@ -333,7 +358,10 @@ export const dispatchProcessOnSaveDocument = (
   } catch {
     // Storage may not be initialised yet during early startup.
   }
-  return LSPQueueManager.getInstance().submitDocumentSaveNotification(event);
+  // Stamp the session epoch at receipt (see dispatchProcessOnChangeDocument).
+  return LSPQueueManager.getInstance().submitDocumentSaveNotification(
+    withDocumentSessionEpoch(event),
+  );
 };
 
 /**

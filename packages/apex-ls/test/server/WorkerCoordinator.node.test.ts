@@ -677,6 +677,75 @@ describe('WorkerCoordinator', () => {
       expect(order).toEqual(['store', 'compile']);
     });
 
+    it('skips the compile when the data owner declines a stale store (W-23631139)', async () => {
+      class DecliningTransport extends MockWorkerTransport {
+        send<R>(
+          handle: WorkerHandle,
+          request: R,
+        ): Effect.Effect<unknown, TransportSendError> {
+          this.sendCalls.push({ role: handle.role, request });
+          return Effect.succeed({ accepted: false });
+        }
+      }
+      const transport = new DecliningTransport();
+      const dispatcher = makeTransportDispatcher(
+        {
+          transport,
+          dataOwner: { _tag: 'WorkerHandle', role: 'dataOwner' },
+          requestPool: { _tag: 'PoolHandle', role: 'lspRequest', size: 2 },
+          resourceLoader: null,
+          compilationPoolSize: 2,
+          compilationConcurrency: 1,
+        },
+        createSpyLogger(),
+      );
+
+      const result = await dispatcher.dispatch('documentChange', {
+        document: {
+          uri: 'file:///Test.cls',
+          languageId: 'apex',
+          version: 4,
+          getText: () => 'public class Test {}',
+        },
+        sessionEpoch: 2,
+      } as never);
+
+      expect(result).toEqual({ accepted: false });
+      expect(
+        transport.sendCalls.map((call) => call.request as never),
+      ).toMatchObject([{ _tag: 'DispatchDocumentChange', sessionEpoch: 2 }]);
+    });
+
+    it('makeTransportDispatcher forwards the close sessionEpoch (W-23631139)', async () => {
+      const transport = new MockWorkerTransport();
+      const dispatcher = makeTransportDispatcher(
+        {
+          transport,
+          dataOwner: { _tag: 'WorkerHandle', role: 'dataOwner' },
+          requestPool: { _tag: 'PoolHandle', role: 'lspRequest', size: 2 },
+          resourceLoader: null,
+          compilationPoolSize: 2,
+          compilationConcurrency: 1,
+        },
+        createSpyLogger(),
+      );
+
+      await dispatcher.dispatch('documentClose', {
+        document: { uri: 'file:///Test.cls' },
+        sessionEpoch: 5,
+      } as never);
+
+      expect(
+        transport.sendCalls.map((call) => call.request as never),
+      ).toMatchObject([
+        {
+          _tag: 'DispatchDocumentClose',
+          uri: 'file:///Test.cls',
+          sessionEpoch: 5,
+        },
+      ]);
+    });
+
     it('does not compile when the authoritative document store fails', async () => {
       class FailingStoreTransport extends MockWorkerTransport {
         send<R>(

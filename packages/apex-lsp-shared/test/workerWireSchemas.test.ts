@@ -293,6 +293,57 @@ describe('workerWireSchemas', () => {
       const encoded = Schema.encodeSync(DispatchDocumentClose)(req);
       const decoded = Schema.decodeSync(DispatchDocumentClose)(encoded);
       expect(decoded.uri).toBe('file:///MyClass.cls');
+      expect(decoded.sessionEpoch).toBeUndefined();
+    });
+
+    it('round-trips the session epoch (W-23631139)', () => {
+      const req = new DispatchDocumentClose({
+        uri: 'file:///MyClass.cls',
+        sessionEpoch: 3,
+      });
+      const decoded = Schema.decodeSync(DispatchDocumentClose)(
+        Schema.encodeSync(DispatchDocumentClose)(req),
+      );
+      expect(decoded.sessionEpoch).toBe(3);
+    });
+  });
+
+  describe('document mutation session epoch (W-23631139)', () => {
+    it('round-trips sessionEpoch on open, change and save', () => {
+      const open = new DispatchDocumentOpen({
+        uri: 'file:///A.cls',
+        languageId: 'apex',
+        version: 1,
+        content: 'x',
+        sessionEpoch: 1,
+      });
+      const change = new DispatchDocumentChange({
+        uri: 'file:///A.cls',
+        version: 2,
+        content: 'y',
+        sessionEpoch: 1,
+      });
+      const save = new DispatchDocumentSave({
+        uri: 'file:///A.cls',
+        version: 2,
+        content: 'y',
+        sessionEpoch: 1,
+      });
+      expect(
+        Schema.decodeSync(DispatchDocumentOpen)(
+          Schema.encodeSync(DispatchDocumentOpen)(open),
+        ).sessionEpoch,
+      ).toBe(1);
+      expect(
+        Schema.decodeSync(DispatchDocumentChange)(
+          Schema.encodeSync(DispatchDocumentChange)(change),
+        ).sessionEpoch,
+      ).toBe(1);
+      expect(
+        Schema.decodeSync(DispatchDocumentSave)(
+          Schema.encodeSync(DispatchDocumentSave)(save),
+        ).sessionEpoch,
+      ).toBe(1);
     });
   });
 

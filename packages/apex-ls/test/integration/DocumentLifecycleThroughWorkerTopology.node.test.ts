@@ -1,0 +1,335 @@
+/*
+ * Copyright (c) 2026, salesforce.com, inc.
+ * All rights reserved.
+ * Licensed under the BSD 3-Clause license.
+ * For full license text, see LICENSE.txt file in the
+ * repo root or https://opensource.org/licenses/BSD-3-Clause
+ */
+
+/**
+ * Document lifecycle (didClose) through the live worker topology
+ * (W-23631139).
+ *
+ *   - A close ends the editor session, not the file: a workspace document keeps
+ *     its stored text on the data owner, so stored-document scans
+ *     (FindOccurrenceCandidates → rename / find-references) still see it.
+ *     In-memory-only buffers (untitled:) are dropped.
+ *   - A change queued before a close cannot resurrect the URI afterwards:
+ *     the debounced change is cancelled, and a change already in flight is
+ *     rejected by the data owner's session-epoch guard (and not compiled).
+ */
+
+import * as path from 'path';
+import {
+  initializeTopology,
+  makeNodeWorkerLayer,
+  makeWorkerDispatcher,
+  getRawWorkers,
+  getAssistancePorts,
+  getWorkerNames,
+  clearRawWorkers,
+  runRemoteStdlibWarmupPhase,
+  type WorkerTopology,
+} from '../../src/server/WorkerCoordinator';
+import { CoordinatorAssistanceMediator } from '../../src/server/CoordinatorAssistanceMediator';
+import { createPrimaryAssistanceHandler } from '../../src/server/CoordinatorPrimaryAssistanceHandler';
+import { ResourceLoaderProxy } from '../../src/server/ResourceLoaderProxy';
+import {
+  getLogger,
+  enableConsoleLogging,
+  setLogLevel,
+  LoggerInterface,
+  type WorkerRole,
+} from '@salesforce/apex-lsp-shared';
+import {
+  DocumentChangeBatcher,
+  DocumentLifecycleState,
+  LSPQueueManager,
+  dispatchProcessOnChangeDocument,
+  dispatchProcessOnCloseDocument,
+  dispatchProcessOnOpenDocument,
+  withDocumentSessionEpoch,
+} from '@salesforce/apex-lsp-compliant-services';
+import { TextDocument } from 'vscode-languageserver-textdocument';
+import { Effect, Exit, Scope } from 'effect';
+
+const WORKER_ENTRY = path.resolve(__dirname, '../../dist/worker.platform.js');
+const LOG_LEVEL = 'error';
+const COMPILATION_POOL_SIZE = 2;
+const workerLayerFactory = (role: WorkerRole) =>
+  makeNodeWorkerLayer(WORKER_ENTRY, {
+    workerData: {
+      role,
+      compilationPoolSize: COMPILATION_POOL_SIZE,
+      compilationConcurrency: 1,
+    },
+  });
+
+const stubConnection = {
+  sendRequest: async () => null,
+  sendNotification: async () => undefined,
+};
+
+type Dispatcher = ReturnType<typeof makeWorkerDispatcher>;
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function docEvent(uri: string, version: number, text: string) {
+  return {
+    document: {
+      uri,
+      languageId: 'apex',
+      version,
+      getText: () => text,
+    },
+    textDocument: { uri },
+    text,
+  };
+}
+
+describe('document lifecycle through the worker topology (W-23631139)', () => {
+  let logger: LoggerInterface;
+  let scope: Scope.CloseableScope | undefined;
+  let dispatcher: Dispatcher;
+
+  const storedContent = async (
+    uri: string,
+    symbolName: string,
+  ): Promise<string | undefined> => {
+    const res = (await dispatcher.queryDataOwner('FindOccurrenceCandidates', {
+      symbolName,
+      skipTextFilter: true,
+    })) as { candidates: Array<{ uri: string; content: string }> };
+    return res.candidates.find((c) => c.uri === uri)?.content;
+  };
+
+  const ownerVersion = async (uri: string): Promise<number | undefined> => {
+    const res = (await dispatcher.queryDataOwner('QuerySymbolSubset', {
+      uris: [uri],
+      includeEntries: false,
+    })) as { versions: Record<string, number> };
+    return res.versions[uri];
+  };
+
+  // Mirrors dispatchProcessOnCloseDocument (lsp-compliant-services index):
+  // bump the coordinator-side epoch, cancel the debounced change, dispatch.
+  const closeLikeTheServer = (uri: string, batcher?: DocumentChangeBatcher) => {
+    const sessionEpoch = DocumentLifecycleState.getInstance().markClosed(uri);
+    batcher?.cancel(uri);
+    return dispatcher.dispatch('documentClose', {
+      document: { uri },
+      textDocument: { uri },
+      sessionEpoch,
+    } as never);
+  };
+
+  beforeAll(async () => {
+    enableConsoleLogging();
+    setLogLevel(LOG_LEVEL);
+    logger = getLogger();
+    DocumentLifecycleState.resetInstance();
+
+    const s = Effect.runSync(Scope.make());
+    scope = s;
+    const setup = Effect.gen(function* () {
+      const topology: WorkerTopology = yield* initializeTopology({
+        poolSize: 1,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const d = makeWorkerDispatcher(topology, logger);
+      const resourceLoaderProxy = topology.resourceLoader
+        ? new ResourceLoaderProxy(topology.resourceLoader, logger)
+        : undefined;
+      const mediator = new CoordinatorAssistanceMediator(
+        createPrimaryAssistanceHandler({
+          connection: stubConnection,
+          logger,
+          getResourceLoaderProxy: () => resourceLoaderProxy,
+        }),
+        logger,
+        (method, params) => d.queryDataOwner(method, params),
+      );
+      mediator.attachToWorkers(
+        getRawWorkers(),
+        getAssistancePorts(),
+        getWorkerNames(),
+      );
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
+      return d;
+    });
+    try {
+      dispatcher = await Effect.runPromise(
+        Effect.provideService(setup, Scope.Scope, s),
+      );
+    } catch (error) {
+      await Effect.runPromise(Scope.close(s, Exit.void));
+      scope = undefined;
+      clearRawWorkers();
+      throw error;
+    }
+  }, 120_000);
+
+  afterAll(async () => {
+    if (scope) {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+      scope = undefined;
+    }
+    clearRawWorkers();
+    DocumentLifecycleState.resetInstance();
+  }, 30_000);
+
+  it('keeps an opened-then-closed workspace file visible to FindOccurrenceCandidates', async () => {
+    const uri = 'file:///lifecycle/KeptConsumer.cls';
+    const src = `public class KeptConsumer {
+    public void run() { KeptTarget.go(); }
+}`;
+    await dispatcher.dispatch('documentOpen', docEvent(uri, 1, src) as never);
+    expect(await storedContent(uri, 'KeptTarget')).toBe(src);
+
+    await closeLikeTheServer(uri);
+
+    // The stored text survives the close (old behaviour: deleted).
+    expect(await storedContent(uri, 'KeptTarget')).toBe(src);
+    // Without the raw-text-skip flag too (find-references prefilter path).
+    const prefiltered = (await dispatcher.queryDataOwner(
+      'FindOccurrenceCandidates',
+      { symbolName: 'KeptTarget' },
+    )) as { candidates: Array<{ uri: string }> };
+    expect(prefiltered.candidates.map((c) => c.uri)).toContain(uri);
+  }, 60_000);
+
+  it('drops an untitled (in-memory-only) buffer on close', async () => {
+    const uri = 'untitled:Untitled-Lifecycle';
+    const src = 'public class UntitledScratch {}';
+    await dispatcher.dispatch('documentOpen', docEvent(uri, 1, src) as never);
+    expect(await storedContent(uri, 'UntitledScratch')).toBe(src);
+
+    await closeLikeTheServer(uri);
+
+    expect(await storedContent(uri, 'UntitledScratch')).toBeUndefined();
+  }, 60_000);
+
+  it('keeps an ingested workspace document on a non-filesystem scheme', async () => {
+    const uri = 'custom-ws:/lifecycle/Ingested.cls';
+    const src = 'public class IngestedOnly {}';
+    await dispatcher.createBatchIngestionDispatcher()('lifecycle-session', [
+      { uri, content: src, languageId: 'apex', version: 1 },
+    ]);
+    await dispatcher.dispatch('documentOpen', docEvent(uri, 2, src) as never);
+
+    await closeLikeTheServer(uri);
+
+    expect(await storedContent(uri, 'IngestedOnly')).toBe(src);
+  }, 60_000);
+
+  it('change → close: the debounced change never resurrects the URI (>200 ms later)', async () => {
+    const uri = 'file:///lifecycle/Debounced.cls';
+    const original = 'public class Debounced {}';
+    const edited = 'public class Debounced { public Integer resurrected; }';
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, original)) as never,
+    );
+    expect(await ownerVersion(uri)).toBe(1);
+
+    // Same wiring as dispatchProcessOnChangeDocument: 150 ms debounce whose
+    // flush dispatches the change through the topology.
+    const flushed: number[] = [];
+    const batcher = new DocumentChangeBatcher(logger, async (ev) => {
+      flushed.push(ev.document.version);
+      await dispatcher.dispatch('documentChange', ev as never);
+    });
+    try {
+      void batcher.enqueue(
+        withDocumentSessionEpoch(docEvent(uri, 2, edited)) as never,
+      );
+      await closeLikeTheServer(uri, batcher);
+
+      await sleep(300);
+
+      expect(flushed).toEqual([]);
+      expect(await storedContent(uri, 'Debounced')).toBe(original);
+      expect(await ownerVersion(uri)).toBe(1);
+    } finally {
+      batcher.dispose();
+    }
+  }, 60_000);
+
+  it('change → close through the real server dispatch path: nothing resurrected after 300 ms', async () => {
+    const uri = 'file:///lifecycle/RealPath.cls';
+    const original = 'public class RealPath {}';
+    const edited = 'public class RealPath { public Integer resurrected; }';
+    const queueManager = LSPQueueManager.getInstance();
+    queueManager.setWorkerDispatcher(dispatcher);
+    try {
+      await dispatchProcessOnOpenDocument({
+        document: TextDocument.create(uri, 'apex', 1, original),
+      });
+      expect(await ownerVersion(uri)).toBe(1);
+
+      // Typing then closing inside the 150 ms debounce window.
+      const change = dispatchProcessOnChangeDocument({
+        document: TextDocument.create(uri, 'apex', 2, edited),
+      });
+      await dispatchProcessOnCloseDocument({
+        document: TextDocument.create(uri, 'apex', 2, edited),
+      });
+      await change;
+      await sleep(300);
+
+      expect(await storedContent(uri, 'RealPath')).toBe(original);
+      expect(await ownerVersion(uri)).toBe(1);
+    } finally {
+      queueManager.setWorkerDispatcher(null);
+    }
+  }, 60_000);
+
+  it('rejects an in-flight change stamped before the close, and does not compile it', async () => {
+    const uri = 'file:///lifecycle/InFlight.cls';
+    const original = 'public class InFlight {}';
+    const edited = 'public class InFlight { public Integer resurrected; }';
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, original)) as never,
+    );
+    // Stamped (received) BEFORE the close but delivered AFTER it — the queue
+    // runs documentClose (Immediate) ahead of documentChange (Normal).
+    const lateChange = withDocumentSessionEpoch(docEvent(uri, 7, edited));
+    await closeLikeTheServer(uri);
+
+    const result = (await dispatcher.dispatch(
+      'documentChange',
+      lateChange as never,
+    )) as { accepted?: boolean } | undefined;
+    await sleep(250);
+
+    expect(result?.accepted).toBe(false);
+    expect(await storedContent(uri, 'InFlight')).toBe(original);
+    expect(await ownerVersion(uri)).toBe(1);
+
+    // A reopen starts a new session: its own changes apply, while the
+    // pre-close change is still rejected if it shows up again.
+    const reopened = 'public class InFlight { public Integer reopened; }';
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, original)) as never,
+    );
+    await dispatcher.dispatch(
+      'documentChange',
+      withDocumentSessionEpoch(docEvent(uri, 2, reopened)) as never,
+    );
+    const replay = (await dispatcher.dispatch(
+      'documentChange',
+      lateChange as never,
+    )) as { accepted?: boolean } | undefined;
+    expect(replay?.accepted).toBe(false);
+    expect(await storedContent(uri, 'InFlight')).toBe(reopened);
+    expect(await ownerVersion(uri)).toBe(2);
+  }, 60_000);
+});

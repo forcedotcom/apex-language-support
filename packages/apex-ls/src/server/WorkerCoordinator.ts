@@ -981,7 +981,18 @@ function createDispatcher(
         // result if a newer mutation wins while compilation is in flight.
         // A failed store is terminal for this dispatch: compiling content the
         // authoritative owner did not accept cannot produce a valid commit.
-        await callbacks.sendToDataOwner(dataOwnerMsg);
+        const stored = (await callbacks.sendToDataOwner(dataOwnerMsg)) as
+          { accepted?: boolean } | undefined;
+        // The data owner declines a mutation from an editor session that has
+        // already been closed (stale session epoch, W-23631139). Compiling it
+        // anyway would commit symbols for text the owner refused to store.
+        if (stored?.accepted === false) {
+          logger.debug(
+            () =>
+              `[WorkerDispatch] dataOwner declined stale ${type}; skipping compile`,
+          );
+          return stored as WorkerDispatchResult<T>;
+        }
         return callbacks.sendToDataOwner(compileMsg) as Promise<
           WorkerDispatchResult<T>
         >;
@@ -1360,6 +1371,11 @@ interface DocumentEventParams {
   };
   readonly textDocument?: { readonly uri: string; readonly version?: number };
   readonly text?: string;
+  /**
+   * Editor-session epoch stamped at notification receipt (W-23631139); see
+   * DocumentLifecycleState in lsp-compliant-services.
+   */
+  readonly sessionEpoch?: number;
 }
 
 type SemanticTokensParams = EnrichmentParams & {
@@ -1400,6 +1416,7 @@ function buildDataOwnerMessage(
         languageId: p.document?.languageId ?? 'apex',
         version: p.document?.version ?? 0,
         content: p.document?.getText?.() ?? p.text ?? '',
+        sessionEpoch: p.sessionEpoch,
       });
     case 'documentChange':
       return new DispatchDocumentChange({
@@ -1411,16 +1428,19 @@ function buildDataOwnerMessage(
         // like find-references' lexical prefilter) rather than a blank
         // placeholder (W-23272674).
         content: p.document?.getText?.() ?? p.text ?? '',
+        sessionEpoch: p.sessionEpoch,
       });
     case 'documentSave':
       return new DispatchDocumentSave({
         uri: p.document?.uri ?? p.textDocument?.uri ?? '',
         version: p.document?.version ?? 0,
         content: p.document?.getText?.() ?? p.text ?? '',
+        sessionEpoch: p.sessionEpoch,
       });
     case 'documentClose':
       return new DispatchDocumentClose({
         uri: p.document?.uri ?? p.textDocument?.uri ?? '',
+        sessionEpoch: p.sessionEpoch,
       });
     default:
       throw new Error(`No data-owner mapping for request type: ${type}`);

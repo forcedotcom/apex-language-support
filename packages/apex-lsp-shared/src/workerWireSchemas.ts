@@ -591,6 +591,14 @@ export class DispatchDocumentOpen extends Schema.TaggedRequest<DispatchDocumentO
       languageId: Schema.String,
       version: Schema.Number,
       content: Schema.String,
+      /**
+       * Editor-session epoch stamped by the coordinator at notification
+       * receipt (W-23631139). The data owner drops the mutation when a close
+       * for a later epoch has already been applied, so a reordered or
+       * debounced notification from an ended session cannot resurrect the
+       * URI. Absent ⇒ never rejected.
+       */
+      sessionEpoch: Schema.optional(Schema.Number),
       /** W3C traceparent for distributed tracing (optional) */
       traceContext: Schema.optional(Schema.String),
     },
@@ -612,6 +620,14 @@ export class DispatchDocumentChange extends Schema.TaggedRequest<DispatchDocumen
       // placeholder here silently drops the file out of any text-based scan
       // until the next full workspace ingest (W-23272674).
       content: Schema.String,
+      /**
+       * Editor-session epoch stamped by the coordinator at notification
+       * receipt (W-23631139). The data owner drops the mutation when a close
+       * for a later epoch has already been applied, so a reordered or
+       * debounced notification from an ended session cannot resurrect the
+       * URI. Absent ⇒ never rejected.
+       */
+      sessionEpoch: Schema.optional(Schema.Number),
       /** W3C traceparent for distributed tracing (optional) */
       traceContext: Schema.optional(Schema.String),
     },
@@ -628,6 +644,14 @@ export class DispatchDocumentSave extends Schema.TaggedRequest<DispatchDocumentS
       version: Schema.Number,
       // Full saved document text — see DispatchDocumentChange.content.
       content: Schema.String,
+      /**
+       * Editor-session epoch stamped by the coordinator at notification
+       * receipt (W-23631139). The data owner drops the mutation when a close
+       * for a later epoch has already been applied, so a reordered or
+       * debounced notification from an ended session cannot resurrect the
+       * URI. Absent ⇒ never rejected.
+       */
+      sessionEpoch: Schema.optional(Schema.Number),
       /** W3C traceparent for distributed tracing (optional) */
       traceContext: Schema.optional(Schema.String),
     },
@@ -641,6 +665,11 @@ export class DispatchDocumentClose extends Schema.TaggedRequest<DispatchDocument
     failure: DispatchError,
     payload: {
       uri: Schema.String,
+      /**
+       * Session epoch this close starts (W-23631139). Mutations stamped with an
+       * older epoch are dropped by the data owner. Absent ⇒ no epoch recorded.
+       */
+      sessionEpoch: Schema.optional(Schema.Number),
       /** W3C traceparent for distributed tracing (optional) */
       traceContext: Schema.optional(Schema.String),
     },
