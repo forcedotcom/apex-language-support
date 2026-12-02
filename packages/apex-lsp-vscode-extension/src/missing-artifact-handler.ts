@@ -65,7 +65,10 @@ export async function handleFindMissingArtifact(
     `🔍 Handling missing artifact request for: ${names}`,
     'debug',
   );
-  return resolveMissingArtifacts(params, createResolverProvider(dependencies));
+  return resolveMissingArtifacts(
+    params,
+    createResolverProvider(dependencies, params.origin.requestKind),
+  );
 }
 
 function createDefaultDependencies(): MissingArtifactHandlerDependencies {
@@ -87,6 +90,7 @@ function createDefaultDependencies(): MissingArtifactHandlerDependencies {
 
 function createResolverProvider(
   dependencies: MissingArtifactHandlerDependencies,
+  requestKind: FindMissingArtifactParams['origin']['requestKind'],
 ): OrgArtifactResolverProvider {
   return {
     isAvailable: dependencies.servicesAvailability.isAvailable,
@@ -108,7 +112,8 @@ function createResolverProvider(
       dependencies.sObjectAdapter.adapt(describe, generation),
     materializeSource: (input, generation) =>
       dependencies.fileSystem.materializeSource(input, generation)?.toString(),
-    openDocument: (uri, mode) => openDocument(vscode.Uri.parse(uri), mode),
+    openDocument: (uri, mode) =>
+      openDocument(vscode.Uri.parse(uri), mode, requestKind),
     generation: () => dependencies.fileSystem.generation,
     sameDocument: (left, right) => {
       try {
@@ -200,10 +205,12 @@ async function notifySalesforceServicesUnavailable(
 async function openDocument(
   uri: vscode.Uri,
   mode: FindMissingArtifactParams['mode'],
+  requestKind: FindMissingArtifactParams['origin']['requestKind'],
 ): Promise<boolean> {
   try {
     const document = await vscode.workspace.openTextDocument(uri);
-    if (mode === 'blocking') {
+    const revealDocument = mode === 'blocking' && requestKind === 'definition';
+    if (revealDocument) {
       await vscode.window.showTextDocument(document, { preview: false });
     }
     logToOutputChannel(`✅ Opened file: ${uri.toString()}`, 'debug');
