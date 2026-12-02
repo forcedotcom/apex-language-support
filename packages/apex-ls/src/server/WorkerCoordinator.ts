@@ -58,6 +58,10 @@ import {
   DispatchDocumentChange,
   DispatchDocumentSave,
   DispatchDocumentClose,
+  DispatchFilesDeleted,
+  DispatchFilesRenamed,
+  DispatchFilesCreated,
+  EvictFiles,
   DispatchGenericLspRequest,
   type LSPRequestType,
   type LoggerInterface,
@@ -747,6 +751,11 @@ const DISPATCH_ROUTING: Record<LSPRequestType, DispatchTarget> = {
   documentSave: 'dataOwner',
   documentClose: 'dataOwner',
   documentLoad: 'coordinatorOnly',
+  // workspace file operations (W-23631139): applied by the data owner, then
+  // relayed as an EvictFiles broadcast to every request-pool worker.
+  filesDeleted: 'dataOwner',
+  filesRenamed: 'dataOwner',
+  filesCreated: 'dataOwner',
   // LSP protocol operations
   // File-scoped symbol readers run on the request pool (each loads the file's
   // subset) so the coordinator holds no symbols.
@@ -824,7 +833,19 @@ interface DispatcherCallbacks {
   readonly compilationPoolSize: number;
   readonly getDocumentContent?: (uri: string) => string | undefined;
   readonly getDocumentVersion?: (uri: string) => number | undefined;
+  /**
+   * Deliver one message to EVERY request-pool worker (W-23631139 eviction).
+   * When absent, the dispatcher falls back to `poolSize` concurrent pool
+   * dispatches, which reaches each worker only on a best-effort basis.
+   */
+  readonly broadcastToPool?: (msg: LspRequestMessage) => Promise<unknown>;
 }
+
+const FILE_OPERATION_TYPES: ReadonlySet<LSPRequestType> = new Set([
+  'filesDeleted',
+  'filesRenamed',
+  'filesCreated',
+]);
 
 /**
  * Core factory — creates a WorkerDispatchStrategy from transport callbacks.
@@ -996,6 +1017,36 @@ function createDispatcher(
         return callbacks.sendToDataOwner(compileMsg) as Promise<
           WorkerDispatchResult<T>
         >;
+      }
+
+      if (FILE_OPERATION_TYPES.has(type)) {
+        // The data owner applies the operation on its write queue and reports
+        // the exact URIs it evicted; the coordinator only routes, then relays
+        // that list to every request-pool worker so none keeps resolving
+        // against a deleted file's symbols or text.
+        const msg = buildDataOwnerMessage(type, params);
+        injectTraceContextIntoMessage(
+          msg as unknown as Record<string, unknown>,
+        );
+        logger.debug(() => `[WorkerDispatch] → dataOwner: ${type}`);
+        const outcome = (await callbacks.sendToDataOwner(msg)) as {
+          evictedUris?: readonly string[];
+        };
+        const evictedUris = [...(outcome?.evictedUris ?? [])];
+        if (evictedUris.length > 0) {
+          const evict = new EvictFiles({ uris: evictedUris });
+          injectTraceContextIntoMessage(
+            evict as unknown as Record<string, unknown>,
+          );
+          await (callbacks.broadcastToPool
+            ? callbacks.broadcastToPool(evict)
+            : Promise.all(
+                Array.from({ length: Math.max(1, callbacks.poolSize) }, () =>
+                  callbacks.dispatchToPool(evict),
+                ),
+              ));
+        }
+        return outcome as WorkerDispatchResult<T>;
       }
 
       if (DATA_OWNER_TYPES.has(type)) {
@@ -1316,6 +1367,14 @@ export function makeWorkerDispatcher(
       },
       sendBatch: (msg) =>
         Effect.runPromise(topology.dataOwner.executeEffect(msg)),
+      broadcastToPool: (msg) =>
+        Effect.runPromise(
+          topology.requestPool.broadcast(msg) as Effect.Effect<
+            void,
+            unknown,
+            never
+          >,
+        ),
       poolSize: topology.requestPoolSize,
       hasResourceLoader: topology.resourceLoader !== null,
       compilationPoolSize: topology.compilationPoolSize,
@@ -1442,9 +1501,31 @@ function buildDataOwnerMessage(
         uri: p.document?.uri ?? p.textDocument?.uri ?? '',
         sessionEpoch: p.sessionEpoch,
       });
+    case 'filesDeleted':
+      return new DispatchFilesDeleted({
+        uris: fileOperationUris(params),
+      });
+    case 'filesCreated':
+      return new DispatchFilesCreated({
+        uris: fileOperationUris(params),
+      });
+    case 'filesRenamed':
+      return new DispatchFilesRenamed({
+        files: (
+          (params as { files?: Array<{ oldUri: string; newUri: string }> })
+            .files ?? []
+        ).map(({ oldUri, newUri }) => ({ oldUri, newUri })),
+      });
     default:
       throw new Error(`No data-owner mapping for request type: ${type}`);
   }
+}
+
+/** URIs of a DeleteFilesParams / CreateFilesParams payload. */
+function fileOperationUris(params: unknown): string[] {
+  return ((params as { files?: Array<{ uri: string }> }).files ?? []).map(
+    (file) => file.uri,
+  );
 }
 
 function buildCompileMessage(

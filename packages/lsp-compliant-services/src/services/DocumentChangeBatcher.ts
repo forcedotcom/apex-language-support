@@ -263,6 +263,19 @@ export class DocumentChangeBatcher {
   }
 
   /**
+   * {@link cancel} every URI with a not-yet-processed change that satisfies
+   * `matches` (e.g. everything under a deleted folder).
+   * @returns the URIs that were cancelled
+   */
+  cancelWhere(matches: (uri: string) => boolean): string[] {
+    const uris = new Set<string>([
+      ...this.pending.keys(),
+      ...this.waitQueue.map((waiting) => waiting.uri),
+    ]);
+    return [...uris].filter((uri) => matches(uri) && this.cancel(uri));
+  }
+
+  /**
    * Cancel all pending timers and discard events (for shutdown).
    */
   dispose(): void {

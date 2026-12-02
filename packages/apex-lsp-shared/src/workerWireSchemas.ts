@@ -542,6 +542,11 @@ export const LSP_REQUEST_TYPES = [
   'prerequisiteEnrichment',
   'resolve',
   'crossFileEnrichment',
+  // Workspace file operations (W-23631139): workspace/didDeleteFiles,
+  // workspace/didRenameFiles, workspace/didCreateFiles.
+  'filesDeleted',
+  'filesRenamed',
+  'filesCreated',
 ] as const;
 
 export type LSPRequestType = (typeof LSP_REQUEST_TYPES)[number];
@@ -670,6 +675,104 @@ export class DispatchDocumentClose extends Schema.TaggedRequest<DispatchDocument
        * older epoch are dropped by the data owner. Absent ⇒ no epoch recorded.
        */
       sessionEpoch: Schema.optional(Schema.Number),
+      /** W3C traceparent for distributed tracing (optional) */
+      traceContext: Schema.optional(Schema.String),
+    },
+  },
+) {}
+
+// -- Data-owner dispatch (workspace file operations, W-23631139) -------------
+//
+// The data owner applies every file operation on its serialized write queue
+// and is idempotent: an unknown or already-deleted URI is a no-op. Deleted
+// targets are matched as files AND folders (a stored URI equal to the target
+// or nested under `<target>/`; URI string matching only). URIs on synthetic /
+// non-workspace schemes (`apexlib`, `apex-sobject`, `sf-org-metadata`) are
+// ignored. Each deleted target is tombstoned so a late workspace-batch ingest
+// or debounced change cannot bring it back; a didOpen/didSave, a create, or
+// the new side of a rename re-admits the URI.
+
+const WireFileOperationResult = Schema.Struct({
+  /**
+   * Every stored / graph URI the data owner evicted (deleted targets expanded
+   * to the stored URIs nested under them). The coordinator relays exactly this
+   * list to the request-pool workers via {@link EvictFiles}.
+   */
+  evictedUris: Schema.Array(Schema.String),
+  /** URIs whose tombstones were cleared (rename targets / created files). */
+  admittedUris: Schema.Array(Schema.String),
+});
+
+export class DispatchFilesDeleted extends Schema.TaggedRequest<DispatchFilesDeleted>()(
+  'DispatchFilesDeleted',
+  {
+    success: WireFileOperationResult,
+    failure: DispatchError,
+    payload: {
+      uris: Schema.Array(Schema.String),
+      /** W3C traceparent for distributed tracing (optional) */
+      traceContext: Schema.optional(Schema.String),
+    },
+  },
+) {}
+
+/**
+ * Rename / move contract: inside ONE data-owner write, every `oldUri` is
+ * evicted exactly as {@link DispatchFilesDeleted} would (strictly BEFORE any
+ * ingest of a new URI — required for case-only renames, where old and new may
+ * normalize to the same graph key), then every `newUri` is admitted (its
+ * tombstones cleared). This message carries NO content: the renamed file's
+ * text is supplied afterwards by the client as a one-file
+ * `WorkspaceBatchIngest` for `newUri` (followed by the usual
+ * `WorkspaceBatchCompileOnDataOwner`), or by a didOpen if the editor reopens
+ * it. Until then the new URI is simply absent.
+ */
+export class DispatchFilesRenamed extends Schema.TaggedRequest<DispatchFilesRenamed>()(
+  'DispatchFilesRenamed',
+  {
+    success: WireFileOperationResult,
+    failure: DispatchError,
+    payload: {
+      files: Schema.Array(
+        Schema.Struct({ oldUri: Schema.String, newUri: Schema.String }),
+      ),
+      /** W3C traceparent for distributed tracing (optional) */
+      traceContext: Schema.optional(Schema.String),
+    },
+  },
+) {}
+
+/**
+ * Created files/folders: re-admit the URIs (clear tombstones) so a following
+ * one-file `WorkspaceBatchIngest` for them is accepted. Content is supplied by
+ * that ingest; this message stores nothing.
+ */
+export class DispatchFilesCreated extends Schema.TaggedRequest<DispatchFilesCreated>()(
+  'DispatchFilesCreated',
+  {
+    success: WireFileOperationResult,
+    failure: DispatchError,
+    payload: {
+      uris: Schema.Array(Schema.String),
+      /** W3C traceparent for distributed tracing (optional) */
+      traceContext: Schema.optional(Schema.String),
+    },
+  },
+) {}
+
+/**
+ * Request-pool eviction, broadcast by the coordinator to EVERY request-pool
+ * worker after the data owner applied a delete / rename. Each worker drops the
+ * URIs from its persistent local symbol manager, its full-detail cursor cache
+ * and its local document copies. Idempotent.
+ */
+export class EvictFiles extends Schema.TaggedRequest<EvictFiles>()(
+  'EvictFiles',
+  {
+    success: Schema.Struct({ evicted: Schema.Number }),
+    failure: DispatchError,
+    payload: {
+      uris: Schema.Array(Schema.String),
       /** W3C traceparent for distributed tracing (optional) */
       traceContext: Schema.optional(Schema.String),
     },
@@ -1418,6 +1521,9 @@ export const DataOwnerTags = [
   'DispatchDocumentChange',
   'DispatchDocumentSave',
   'DispatchDocumentClose',
+  'DispatchFilesDeleted',
+  'DispatchFilesRenamed',
+  'DispatchFilesCreated',
   'CompileDocument',
 ] as const;
 export type DataOwnerTag = (typeof DataOwnerTags)[number];
@@ -1442,6 +1548,7 @@ export const LspRequestTags = [
   'DispatchDiagnostic',
   'DispatchCrossFileEnrichment',
   'DispatchGenericLspRequest',
+  'EvictFiles',
 ] as const;
 export type LspRequestTag = (typeof LspRequestTags)[number];
 
@@ -1506,6 +1613,9 @@ export type DataOwnerRequest =
   | DispatchDocumentChange
   | DispatchDocumentSave
   | DispatchDocumentClose
+  | DispatchFilesDeleted
+  | DispatchFilesRenamed
+  | DispatchFilesCreated
   | CompileDocument;
 
 /** Request types the coordinator may send to an LSP-request pool worker */
@@ -1527,7 +1637,8 @@ export type LspRequestMessage =
   | DispatchCodeLens
   | DispatchDiagnostic
   | DispatchCrossFileEnrichment
-  | DispatchGenericLspRequest;
+  | DispatchGenericLspRequest
+  | EvictFiles;
 
 /** Request types the coordinator may send to a resource-loader worker */
 export type ResourceLoaderRequest =

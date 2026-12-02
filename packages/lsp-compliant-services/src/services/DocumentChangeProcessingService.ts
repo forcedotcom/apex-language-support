@@ -65,17 +65,17 @@ export class DocumentChangeProcessingService implements IDocumentChangeProcessor
     // belongs to an ended editor session (W-23631139): applying it would
     // resurrect the closed URI with edited text. The worker topology enforces
     // the same guard on the data owner; this covers the coordinator-local path.
+    // Likewise a change for a deleted (tombstoned) URI.
     const sessionEpoch = (event as { sessionEpoch?: number }).sessionEpoch;
+    const lifecycle = DocumentLifecycleState.getInstance();
     if (
-      DocumentLifecycleState.getInstance().isStaleSessionEpoch(
-        event.document.uri,
-        sessionEpoch,
-      )
+      lifecycle.isStaleSessionEpoch(event.document.uri, sessionEpoch) ||
+      lifecycle.isDeleted(event.document.uri)
     ) {
       this.logger.debug(
         () =>
           `Dropping stale document change for ${event.document.uri} ` +
-          `(session epoch ${sessionEpoch} closed)`,
+          `(session epoch ${sessionEpoch} closed, or file deleted)`,
       );
       return;
     }

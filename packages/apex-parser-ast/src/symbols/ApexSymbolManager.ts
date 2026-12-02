@@ -1386,6 +1386,32 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     // Clear cache entries for this file
     this.unifiedCache.invalidatePattern(normalizedUri);
     this.lastProcessedTableStateByFile.delete(normalizedUri);
+
+    // Name / FQN lookups and relationship results are cached under keys that
+    // do not contain the file URI, so the pattern above misses them: without
+    // this, findSymbolByName kept returning a deleted file's types (and
+    // ResolveDepUris / DataOwnerQuerySymbolByName kept pointing request
+    // workers at it) until the cache entry aged out (W-23631139).
+    if (symbolTable) {
+      const escape = (value: string) =>
+        value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const keys = new Set<string>();
+      for (const symbol of symbolTable.getAllSymbols()) {
+        keys.add(`symbol_name_${escape(symbol.name.toLowerCase())}$`);
+        if (symbol.fqn) {
+          keys.add(`symbol_fqn_${escape(symbol.fqn)}$`);
+        }
+      }
+      // One scan of the cache for all of the file's names / FQNs.
+      if (keys.size > 0) {
+        this.unifiedCache.invalidatePattern(`^(${[...keys].join('|')})`);
+      }
+      this.unifiedCache.invalidatePattern('^refs_(to|from)_');
+    }
+
+    // A file removed during a workspace-load session must not be resolved
+    // when the session ends (W-23631139).
+    this.deferredResolutions.delete(normalizedUri);
   }
 
   /**

@@ -8,7 +8,9 @@
 
 import {
   DocumentLifecycleState,
+  isWorkspaceFileOperationUri,
   shouldRetainStoredDocumentOnClose,
+  uriIsWithin,
   uriScheme,
   withDocumentSessionEpoch,
 } from '../../src/services/DocumentLifecycleState';
@@ -96,6 +98,49 @@ describe('DocumentLifecycleState (W-23631139)', () => {
         shouldRetainStoredDocumentOnClose('apexlib://x/String.cls', state),
       ).toBe(false);
     });
+  });
+
+  describe('tombstones', () => {
+    it('blocks a deleted file and everything under a deleted folder', () => {
+      state.markWorkspaceDocument('file:///ws/A.cls');
+      state.markDeleted('file:///ws/A.cls');
+      state.markDeleted('file:///ws/dir');
+      expect(state.isDeleted('file:///ws/A.cls')).toBe(true);
+      expect(state.isWorkspaceDocument('file:///ws/A.cls')).toBe(false);
+      expect(state.isDeleted('file:///ws/dir/sub/B.cls')).toBe(true);
+      expect(state.isDeleted('file:///ws/dir2/B.cls')).toBe(false);
+      expect(state.isDeleted('file:///ws/A.clsx')).toBe(false);
+    });
+
+    it('admit clears tombstones under and around the admitted URI', () => {
+      state.markDeleted('file:///ws/dir/A.cls');
+      state.markDeleted('file:///ws/other');
+      expect(state.admit('file:///ws/dir')).toBe(true);
+      expect(state.isDeleted('file:///ws/dir/A.cls')).toBe(false);
+      expect(state.isDeleted('file:///ws/other/X.cls')).toBe(true);
+      expect(state.admit('file:///ws/other/X.cls')).toBe(true);
+      expect(state.isDeleted('file:///ws/other/Y.cls')).toBe(false);
+      expect(state.admit('file:///ws/never.cls')).toBe(false);
+    });
+  });
+
+  it('matches URIs as files and folders', () => {
+    expect(uriIsWithin('file:///ws/a', 'file:///ws/a')).toBe(true);
+    expect(uriIsWithin('file:///ws/a/b.cls', 'file:///ws/a')).toBe(true);
+    expect(uriIsWithin('file:///ws/a/b.cls', 'file:///ws/a/')).toBe(true);
+    expect(uriIsWithin('file:///ws/ab.cls', 'file:///ws/a')).toBe(false);
+    expect(uriIsWithin('file:///ws/a', '')).toBe(false);
+  });
+
+  it('classifies file-operation URIs', () => {
+    expect(isWorkspaceFileOperationUri('file:///ws/A.cls')).toBe(true);
+    expect(isWorkspaceFileOperationUri('memfs:/ws/A.cls')).toBe(true);
+    expect(isWorkspaceFileOperationUri('apexlib://x/String.cls')).toBe(false);
+    expect(isWorkspaceFileOperationUri('apex-sobject://Account.cls')).toBe(
+      false,
+    );
+    expect(isWorkspaceFileOperationUri('sf-org-metadata:/A.cls')).toBe(false);
+    expect(isWorkspaceFileOperationUri('no-scheme')).toBe(false);
   });
 
   it('extracts and lower-cases the URI scheme', () => {

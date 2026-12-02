@@ -48,6 +48,10 @@ import {
   DispatchDocumentChange,
   DispatchDocumentSave,
   DispatchDocumentClose,
+  DispatchFilesDeleted,
+  DispatchFilesRenamed,
+  DispatchFilesCreated,
+  EvictFiles,
   DispatchHover,
   DispatchDefinition,
   DispatchCompletion,
@@ -78,6 +82,8 @@ import {
 } from '@salesforce/apex-lsp-shared';
 import {
   DocumentLifecycleState,
+  FileLifecycleService,
+  evictFilesFromRequestWorker,
   getDocumentStateCache,
   getLspRequestPreparationPolicy,
   isSearchingHover,
@@ -241,6 +247,9 @@ export const AllWorkerRequests = Schema.Union(
   DispatchDocumentChange,
   DispatchDocumentSave,
   DispatchDocumentClose,
+  DispatchFilesDeleted,
+  DispatchFilesRenamed,
+  DispatchFilesCreated,
   DispatchHover,
   DispatchDefinition,
   DispatchCompletion,
@@ -256,6 +265,7 @@ export const AllWorkerRequests = Schema.Union(
   DispatchDiagnostic,
   DispatchCrossFileEnrichment,
   DispatchGenericLspRequest,
+  EvictFiles,
   InitializeCompilationWorker,
   CompileApexFile,
 );
@@ -646,9 +656,22 @@ export type { DOQueueItem, DOQueues, ReadinessLatch };
 function rejectStaleSessionMutation(
   phase: string,
   req: { readonly uri: string; readonly sessionEpoch?: number },
+  options: { readonly rejectDeleted?: boolean } = {},
 ): Effect.Effect<boolean> {
   return Effect.gen(function* () {
     const lifecycle = DocumentLifecycleState.getInstance();
+    if (options.rejectDeleted && lifecycle.isDeleted(req.uri)) {
+      // Tombstoned by a workspace delete/rename (W-23631139): a debounced or
+      // in-flight change must not bring the file back.
+      yield* Effect.annotateCurrentSpan(
+        'document.lifecycle_outcome',
+        'rejected-deleted',
+      );
+      yield* Effect.logDebug(
+        `[DATA-OWNER] ${phase}: dropped mutation for deleted ${req.uri}`,
+      );
+      return true;
+    }
     if (!lifecycle.isStaleSessionEpoch(req.uri, req.sessionEpoch)) {
       return false;
     }
@@ -665,6 +688,30 @@ function rejectStaleSessionMutation(
     return true;
   });
 }
+
+/**
+ * Data-owner file-operation service (W-23631139): the authoritative store and
+ * graph, plus the worker-local readiness latches and symbol-state recorder the
+ * service cannot see. Always run inside `dataOwnerWrite`.
+ */
+function dataOwnerFileLifecycle(svc: DataOwnerServices): FileLifecycleService {
+  return new FileLifecycleService({
+    symbolManager: svc.symbolManager,
+    storageManager: svc.storageManager,
+    onEvicted: (uri) => {
+      clearReadiness(uri);
+      clearSymbolStateForUri(uri);
+    },
+  });
+}
+
+const fileOperationAttributes = (outcome: {
+  readonly evictedUris: readonly string[];
+  readonly admittedUris: readonly string[];
+}) => ({
+  'file_operation.evicted_count': outcome.evictedUris.length,
+  'file_operation.admitted_count': outcome.admittedUris.length,
+});
 
 export const dataOwnerDocHandler =
   <R, A>(
@@ -4521,7 +4568,16 @@ const untracedHandlers: SerializedWorkerHandlers = {
             const svc = yield* ensureDataOwnerServices;
 
             const storage = svc.storageManager.getStorage();
+            const lifecycle = DocumentLifecycleState.getInstance();
+            let skippedDeleted = 0;
             for (const entry of req.entries) {
+              // A late workspace-load batch must not resurrect a file deleted
+              // (or renamed away) since the batch was read (W-23631139). Its
+              // compile commit is then rejected as document-missing.
+              if (lifecycle.isDeleted(entry.uri)) {
+                skippedDeleted++;
+                continue;
+              }
               const doc: WorkerDocument = {
                 uri: entry.uri,
                 getText: () => entry.content,
@@ -4543,10 +4599,10 @@ const untracedHandlers: SerializedWorkerHandlers = {
               );
             }
             const elapsed = Date.now() - startTime;
-            yield* Effect.annotateCurrentSpan(
-              'workspace.ingest_elapsed_ms',
-              elapsed,
-            );
+            yield* Effect.annotateCurrentSpan({
+              'workspace.ingest_elapsed_ms': elapsed,
+              'workspace.skipped_deleted_count': skippedDeleted,
+            });
             const stats = (yield* Effect.promise(
               () =>
                 (svc.symbolManager as any).getStats?.() ??
@@ -4703,6 +4759,8 @@ const untracedHandlers: SerializedWorkerHandlers = {
         if (yield* rejectStaleSessionMutation('DispatchDocumentOpen', req)) {
           return { accepted: false };
         }
+        // An open re-admits a previously deleted URI (W-23631139).
+        DocumentLifecycleState.getInstance().admit(req.uri);
         const existingDocument = (yield* Effect.promise(() =>
           svc.storageManager.getStorage().getDocument(req.uri),
         )) as WorkerDocument | null;
@@ -4745,7 +4803,11 @@ const untracedHandlers: SerializedWorkerHandlers = {
     'DispatchDocumentChange',
     (svc, req) =>
       Effect.gen(function* () {
-        if (yield* rejectStaleSessionMutation('DispatchDocumentChange', req)) {
+        if (
+          yield* rejectStaleSessionMutation('DispatchDocumentChange', req, {
+            rejectDeleted: true,
+          })
+        ) {
           return { accepted: false };
         }
         const existingDocument = (yield* Effect.promise(() =>
@@ -4787,6 +4849,8 @@ const untracedHandlers: SerializedWorkerHandlers = {
         if (yield* rejectStaleSessionMutation('DispatchDocumentSave', req)) {
           return { accepted: false };
         }
+        // A save writes the file to disk again: re-admit it (W-23631139).
+        DocumentLifecycleState.getInstance().admit(req.uri);
         // Mirror DispatchDocumentChange: persist the authoritative saved text
         // before compilation and arm readiness at this version.
         const existingDocument = (yield* Effect.promise(() =>
@@ -4837,6 +4901,46 @@ const untracedHandlers: SerializedWorkerHandlers = {
         clearSymbolStateForUri(req.uri);
         return { accepted: true };
       }),
+  ),
+
+  // -- Workspace file operations (W-23631139) --------------------------------
+  //
+  // Serialized on the data-owner write queue (dataOwnerDocHandler), so each
+  // operation is atomic with respect to ingests, document mutations and
+  // compile commits. Idempotent; non-workspace schemes are ignored.
+
+  DispatchFilesDeleted: dataOwnerDocHandler(
+    'DispatchFilesDeleted',
+    (svc, req) =>
+      Effect.gen(function* () {
+        const outcome = yield* Effect.promise(() =>
+          dataOwnerFileLifecycle(svc).deleteFiles(req.uris),
+        );
+        yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
+        return outcome;
+      }),
+  ),
+
+  // Old URIs are evicted strictly before new URIs are admitted, inside this
+  // one write. New-URI content is supplied separately (one-file
+  // WorkspaceBatchIngest from the client, or a didOpen) — see the
+  // DispatchFilesRenamed wire contract.
+  DispatchFilesRenamed: dataOwnerDocHandler(
+    'DispatchFilesRenamed',
+    (svc, req) =>
+      Effect.gen(function* () {
+        const outcome = yield* Effect.promise(() =>
+          dataOwnerFileLifecycle(svc).renameFiles(req.files),
+        );
+        yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
+        return outcome;
+      }),
+  ),
+
+  DispatchFilesCreated: dataOwnerDocHandler(
+    'DispatchFilesCreated',
+    (svc, req) =>
+      Effect.sync(() => dataOwnerFileLifecycle(svc).createFiles(req.uris)),
   ),
 
   // -- Interactive compilation via the data-owner-managed Effect Worker pool ---
@@ -5009,6 +5113,25 @@ const untracedHandlers: SerializedWorkerHandlers = {
   // The `requestHandler` factory eliminates the repetition.
 
   ...requestHandlers,
+
+  // Request-pool eviction after a workspace delete/rename (W-23631139),
+  // broadcast by the coordinator to every pool worker.
+  EvictFiles: (req) =>
+    guardRole('EvictFiles').pipe(
+      Effect.flatMap(() =>
+        Effect.gen(function* () {
+          const svc = yield* ensureRequestServices;
+          const evicted = yield* Effect.promise(() =>
+            evictFilesFromRequestWorker(svc, req.uris),
+          );
+          yield* Effect.annotateCurrentSpan(
+            'file_operation.evicted_count',
+            evicted,
+          );
+          return { evicted };
+        }),
+      ),
+    ),
 
   DispatchGenericLspRequest: (req) =>
     guardRole('DispatchGenericLspRequest').pipe(

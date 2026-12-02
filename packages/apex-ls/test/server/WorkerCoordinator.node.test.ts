@@ -746,6 +746,112 @@ describe('WorkerCoordinator', () => {
       ]);
     });
 
+    describe('workspace file operations (W-23631139)', () => {
+      class FileOpTransport extends MockWorkerTransport {
+        constructor(private readonly evictedUris: string[]) {
+          super();
+        }
+        send<R>(
+          handle: WorkerHandle,
+          request: R,
+        ): Effect.Effect<unknown, TransportSendError> {
+          this.sendCalls.push({ role: handle.role, request });
+          return Effect.succeed({
+            evictedUris: this.evictedUris,
+            admittedUris: [],
+          });
+        }
+      }
+      const topologyFor = (transport: MockWorkerTransport) => ({
+        transport,
+        dataOwner: {
+          _tag: 'WorkerHandle' as const,
+          role: 'dataOwner' as const,
+        },
+        requestPool: {
+          _tag: 'PoolHandle' as const,
+          role: 'lspRequest' as const,
+          size: 2,
+        },
+        resourceLoader: null,
+        compilationPoolSize: 2,
+        compilationConcurrency: 1,
+      });
+
+      it('routes file operations to the data owner', () => {
+        const dispatcher = makeTransportDispatcher(
+          topologyFor(new MockWorkerTransport()),
+          createSpyLogger(),
+        );
+        for (const type of [
+          'filesDeleted',
+          'filesRenamed',
+          'filesCreated',
+        ] as const) {
+          expect(dispatcher.dispatchesToDataOwner?.(type)).toBe(true);
+          expect(dispatcher.dispatchesToPool?.(type)).toBe(false);
+        }
+      });
+
+      it('sends DispatchFilesDeleted, then relays EvictFiles with the evicted list to the pool', async () => {
+        const transport = new FileOpTransport([
+          'file:///ws/dir',
+          'file:///ws/dir/A.cls',
+        ]);
+        const dispatcher = makeTransportDispatcher(
+          topologyFor(transport),
+          createSpyLogger(),
+        );
+
+        const result = await dispatcher.dispatch('filesDeleted', {
+          files: [{ uri: 'file:///ws/dir' }],
+        });
+
+        expect(result).toEqual({
+          evictedUris: ['file:///ws/dir', 'file:///ws/dir/A.cls'],
+          admittedUris: [],
+        });
+        expect(transport.sendCalls).toMatchObject([
+          {
+            role: 'dataOwner',
+            request: { _tag: 'DispatchFilesDeleted', uris: ['file:///ws/dir'] },
+          },
+        ]);
+        // No pool broadcast on the transport: one eviction per pool slot.
+        expect(transport.poolDispatchCalls).toHaveLength(2);
+        expect(transport.poolDispatchCalls[0].request).toMatchObject({
+          _tag: 'EvictFiles',
+          uris: ['file:///ws/dir', 'file:///ws/dir/A.cls'],
+        });
+      });
+
+      it('carries rename pairs and skips the pool relay when nothing was evicted', async () => {
+        const transport = new FileOpTransport([]);
+        const dispatcher = makeTransportDispatcher(
+          topologyFor(transport),
+          createSpyLogger(),
+        );
+
+        await dispatcher.dispatch('filesRenamed', {
+          files: [{ oldUri: 'file:///ws/A.cls', newUri: 'file:///ws/a.cls' }],
+        });
+        await dispatcher.dispatch('filesCreated', {
+          files: [{ uri: 'file:///ws/N.cls' }],
+        });
+
+        expect(
+          transport.sendCalls.map((call) => call.request as never),
+        ).toMatchObject([
+          {
+            _tag: 'DispatchFilesRenamed',
+            files: [{ oldUri: 'file:///ws/A.cls', newUri: 'file:///ws/a.cls' }],
+          },
+          { _tag: 'DispatchFilesCreated', uris: ['file:///ws/N.cls'] },
+        ]);
+        expect(transport.poolDispatchCalls).toHaveLength(0);
+      });
+    });
+
     it('does not compile when the authoritative document store fails', async () => {
       class FailingStoreTransport extends MockWorkerTransport {
         send<R>(

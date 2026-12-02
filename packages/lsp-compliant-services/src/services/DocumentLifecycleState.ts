@@ -42,6 +42,14 @@ import {
  * can tell a workspace file (keep its stored text — rename / find-references
  * scan stored documents) from an in-memory-only buffer (drop it). See
  * {@link shouldRetainStoredDocumentOnClose}.
+ *
+ * ## Tombstones
+ *
+ * Deleted (or renamed-away) file and folder targets, so a late workspace-batch
+ * ingest or a debounced/in-flight change cannot resurrect them. Re-admitted by
+ * a create, the new side of a rename, or a didOpen/didSave. Known gap: an open
+ * or save received BEFORE the delete but applied after it re-admits the URI
+ * (the queue can reorder them); the client's next file event corrects it.
  */
 export class DocumentLifecycleState {
   private static instance: DocumentLifecycleState | undefined;
@@ -51,6 +59,9 @@ export class DocumentLifecycleState {
 
   /** URIs whose stored content came from workspace ingestion. */
   private readonly workspaceDocuments = new Set<string>();
+
+  /** Deleted targets, each acting as an exact-URI and folder-prefix match. */
+  private readonly tombstones = new Set<string>();
 
   static getInstance(): DocumentLifecycleState {
     if (!DocumentLifecycleState.instance) {
@@ -103,7 +114,85 @@ export class DocumentLifecycleState {
   isWorkspaceDocument(uri: string): boolean {
     return this.workspaceDocuments.has(uri);
   }
+
+  /**
+   * Tombstone a deleted file or folder target (W-23631139). A tombstoned
+   * target blocks the URI itself and everything nested under it (see
+   * {@link uriIsWithin}) from re-entering through a late workspace-batch
+   * ingest or a debounced/in-flight change.
+   */
+  markDeleted(uri: string): void {
+    this.tombstones.add(uri);
+    this.workspaceDocuments.delete(uri);
+  }
+
+  /** True when `uri` (or a folder containing it) was deleted and not re-admitted. */
+  isDeleted(uri: string): boolean {
+    if (this.tombstones.size === 0) {
+      return false;
+    }
+    for (const target of this.tombstones) {
+      if (uriIsWithin(uri, target)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Re-admit a URI after a positive "it exists again" signal (create, the new
+   * side of a rename, didOpen/didSave). Clears tombstones nested under `uri`
+   * (a re-created folder) and tombstones containing it (a file created inside
+   * a deleted folder implies the folder exists again).
+   * @returns true when any tombstone was cleared
+   */
+  admit(uri: string): boolean {
+    let cleared = false;
+    for (const target of [...this.tombstones]) {
+      if (uriIsWithin(target, uri) || uriIsWithin(uri, target)) {
+        this.tombstones.delete(target);
+        cleared = true;
+      }
+    }
+    return cleared;
+  }
 }
+
+/**
+ * True when `candidate` is `target` itself or nested under it as a folder
+ * (`<target>/...`). Pure URI string mechanics — used to expand folder deletes
+ * to the stored URIs beneath them.
+ */
+export function uriIsWithin(candidate: string, target: string): boolean {
+  if (!target) {
+    return false;
+  }
+  if (candidate === target) {
+    return true;
+  }
+  const folder = target.endsWith('/') ? target : `${target}/`;
+  return candidate.startsWith(folder);
+}
+
+/**
+ * True for URIs a workspace file operation (delete / rename / create) may act
+ * on. Synthetic read-only sources (`apexlib`, `apex-sobject`) and org-catalog
+ * artifacts (`sf-org-metadata`) are server- or org-owned, never workspace
+ * files, so file operations on them are ignored.
+ */
+export function isWorkspaceFileOperationUri(uri: string): boolean {
+  const scheme = uriScheme(uri);
+  if (!scheme) {
+    return false;
+  }
+  // Resolve lazily (see shouldRetainStoredDocumentOnClose).
+  return (
+    !READONLY_SYNTHETIC_SCHEMES.includes(scheme) &&
+    scheme !== ORG_CATALOG_SCHEME
+  );
+}
+
+const ORG_CATALOG_SCHEME = 'sf-org-metadata';
 
 /** URI scheme (the text before the first `:`), lower-cased. */
 export function uriScheme(uri: string): string {

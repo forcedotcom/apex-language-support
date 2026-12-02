@@ -335,6 +335,29 @@ describe('DocumentChangeBatcher', () => {
       expect(blockingProcessor).toHaveBeenCalledTimes(1);
     });
 
+    it('cancelWhere cancels every matching pending URI', () => {
+      batcher = new DocumentChangeBatcher(mockLogger, processor, {
+        debounceMs: 100,
+      });
+      batcher.enqueue(createMockEvent('file:///dir/A.cls', 1));
+      batcher.enqueue(createMockEvent('file:///dir/sub/B.cls', 1));
+      batcher.enqueue(createMockEvent('file:///other/C.cls', 1));
+
+      const cancelled = batcher.cancelWhere((uri) =>
+        uri.startsWith('file:///dir/'),
+      );
+      vi.advanceTimersByTime(150);
+
+      expect(cancelled.sort()).toEqual([
+        'file:///dir/A.cls',
+        'file:///dir/sub/B.cls',
+      ]);
+      expect(processor).toHaveBeenCalledTimes(1);
+      expect(processor.mock.calls[0][0].document.uri).toBe(
+        'file:///other/C.cls',
+      );
+    });
+
     it('is a no-op for a URI with nothing pending', () => {
       batcher = new DocumentChangeBatcher(mockLogger, processor);
       expect(batcher.cancel('file:///unknown.cls')).toBe(false);
