@@ -332,4 +332,97 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     expect(await storedContent(uri, 'InFlight')).toBe(reopened);
     expect(await ownerVersion(uri)).toBe(2);
   }, 60_000);
+
+  // One-file workspace ingest + compile, stamped the way WorkspaceBatchHandler
+  // stamps decoded entries (the coordinator's session epoch for the URI).
+  const ingestFromDisk = async (
+    uri: string,
+    content: string,
+    sessionId: string,
+  ): Promise<{ compiledCount: number }> => {
+    const entry = {
+      uri,
+      content,
+      languageId: 'apex',
+      version: 1,
+      sessionEpoch:
+        DocumentLifecycleState.getInstance().currentSessionEpoch(uri),
+    };
+    await dispatcher.createBatchIngestionDispatcher()(sessionId, [entry]);
+    return dispatcher.createDataOwnerCompileDispatcher()({
+      sessionId,
+      entries: [entry],
+    });
+  };
+
+  it('a workspace ingest never replaces an open editor buffer (content or symbols)', async () => {
+    const uri = 'file:///lifecycle/OpenWins.cls';
+    // VS Code versions start at 1, the same version the client stamps on a
+    // disk read — the version check alone cannot protect the buffer.
+    const buffer = 'public class OpenWins { public Integer fromBuffer; }';
+    const disk = 'public class OpenWins { public Integer fromDisk; }';
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, buffer)) as never,
+    );
+    expect(await storedContent(uri, 'OpenWins')).toBe(buffer);
+
+    const compiled = await ingestFromDisk(uri, disk, 'open-wins-session');
+
+    expect(compiled.compiledCount).toBe(0);
+    expect(await storedContent(uri, 'OpenWins')).toBe(buffer);
+    expect(await ownerVersion(uri)).toBe(1);
+  }, 60_000);
+
+  it('a re-push after close reverts discarded edits to the on-disk text', async () => {
+    const uri = 'file:///lifecycle/Discarded.cls';
+    const disk = 'public class Discarded { public Integer onDisk; }';
+    const unsaved = 'public class Discarded { public Integer unsaved; }';
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, disk)) as never,
+    );
+    await dispatcher.dispatch(
+      'documentChange',
+      withDocumentSessionEpoch(docEvent(uri, 2, unsaved)) as never,
+    );
+    expect(await storedContent(uri, 'Discarded')).toBe(unsaved);
+
+    await closeLikeTheServer(uri);
+    // Close keeps the last known (unsaved) text until the client re-pushes.
+    expect(await storedContent(uri, 'Discarded')).toBe(unsaved);
+
+    const compiled = await ingestFromDisk(uri, disk, 'discard-session');
+
+    expect(compiled.compiledCount).toBe(1);
+    expect(await storedContent(uri, 'Discarded')).toBe(disk);
+    expect(await ownerVersion(uri)).toBe(1);
+  }, 60_000);
+
+  it('a re-push that overtakes its in-flight close still reverts to disk', async () => {
+    const uri = 'file:///lifecycle/Overtaken.cls';
+    const disk = 'public class Overtaken { public Integer onDisk; }';
+    const unsaved = 'public class Overtaken { public Integer unsaved; }';
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, disk)) as never,
+    );
+    await dispatcher.dispatch(
+      'documentChange',
+      withDocumentSessionEpoch(docEvent(uri, 2, unsaved)) as never,
+    );
+
+    // The coordinator received the close (epoch bumped) but the data owner
+    // has not applied it yet when the client's re-push arrives.
+    const sessionEpoch = DocumentLifecycleState.getInstance().markClosed(uri);
+    const compiled = await ingestFromDisk(uri, disk, 'overtaken-session');
+    await dispatcher.dispatch('documentClose', {
+      document: { uri },
+      textDocument: { uri },
+      sessionEpoch,
+    } as never);
+
+    expect(compiled.compiledCount).toBe(1);
+    expect(await storedContent(uri, 'Overtaken')).toBe(disk);
+  }, 60_000);
 });

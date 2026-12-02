@@ -25,6 +25,38 @@ describe('DocumentLifecycleState (W-23631139)', () => {
 
   afterEach(() => DocumentLifecycleState.resetInstance());
 
+  describe('open editor sessions vs workspace ingest', () => {
+    const uri = 'file:///Open.cls';
+
+    it('never skips an ingest for a URI that is not open', () => {
+      expect(state.isOpen(uri)).toBe(false);
+      expect(state.shouldSkipWorkspaceIngest(uri)).toBe(false);
+      expect(state.shouldSkipWorkspaceIngest(uri, 0)).toBe(false);
+    });
+
+    it('skips an unstamped or same-epoch ingest while the URI is open', () => {
+      state.markOpened(uri);
+      expect(state.isOpen(uri)).toBe(true);
+      expect(state.shouldSkipWorkspaceIngest(uri)).toBe(true);
+      expect(state.shouldSkipWorkspaceIngest(uri, 0)).toBe(true);
+    });
+
+    it('applies an ingest stamped after a close this process has not applied yet', () => {
+      state.markOpened(uri);
+      // The coordinator saw the close (epoch 1) before the client re-pushed.
+      expect(state.shouldSkipWorkspaceIngest(uri, 1)).toBe(false);
+    });
+
+    it('a close ends the open session; a reopen protects the buffer again', () => {
+      state.markOpened(uri);
+      state.markClosed(uri, 1);
+      expect(state.isOpen(uri)).toBe(false);
+      expect(state.shouldSkipWorkspaceIngest(uri, 1)).toBe(false);
+      state.markOpened(uri);
+      expect(state.shouldSkipWorkspaceIngest(uri, 1)).toBe(true);
+    });
+  });
+
   describe('session epochs', () => {
     const uri = 'file:///A.cls';
 

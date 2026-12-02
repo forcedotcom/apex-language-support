@@ -309,6 +309,16 @@ export class WorkspaceBatchIngest extends Schema.TaggedRequest<WorkspaceBatchIng
           languageId: Schema.String,
           version: Schema.Number,
           namespace: Schema.optional(Schema.String),
+          /**
+           * Coordinator editor-session epoch for `uri` when the batch was
+           * decoded (W-23631139). The data owner skips the CONTENT of an entry
+           * whose URI is open in an editor session the coordinator had not
+           * closed by then — the open buffer is authoritative — but applies it
+           * when this epoch is newer than the data owner's (the client closed
+           * the editor; the close is still in flight). Absent ⇒ an open
+           * document always wins.
+           */
+          sessionEpoch: Schema.optional(Schema.Number),
         }),
       ),
       /** W3C traceparent for distributed tracing (optional) */
@@ -376,6 +386,8 @@ export class WorkspaceBatchCompileOnDataOwner extends Schema.TaggedRequest<Works
           content: Schema.String,
           languageId: Schema.String,
           version: Schema.Number,
+          /** See WorkspaceBatchIngest entries (W-23631139). */
+          sessionEpoch: Schema.optional(Schema.Number),
         }),
       ),
       /** W3C traceparent for distributed tracing (optional) */

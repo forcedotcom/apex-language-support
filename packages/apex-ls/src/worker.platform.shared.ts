@@ -4460,18 +4460,34 @@ const untracedHandlers: SerializedWorkerHandlers = {
                   const currentDocument = yield* Effect.promise(() =>
                     storage.getDocument(entry.uri),
                   );
+                  // Same guard as WorkspaceBatchIngest: the on-disk text must
+                  // not overwrite an open editor buffer's symbols (VS Code
+                  // versions start at 1, so the version check alone cannot
+                  // tell a freshly opened buffer from the disk ingest).
+                  const openDocumentWins =
+                    DocumentLifecycleState.getInstance().shouldSkipWorkspaceIngest(
+                      entry.uri,
+                      entry.sessionEpoch,
+                    );
                   if (
                     !currentDocument ||
-                    currentDocument.version !== entry.version
+                    currentDocument.version !== entry.version ||
+                    openDocumentWins
                   ) {
                     yield* Effect.annotateCurrentSpan({
                       'workspace.merge_outcome': !currentDocument
                         ? 'rejected-document-missing'
-                        : 'rejected-version-mismatch',
+                        : openDocumentWins
+                          ? 'rejected-open-document'
+                          : 'rejected-version-mismatch',
                       'document.current_version':
                         currentDocument?.version ?? -1,
                     });
-                    resolveReadiness(entry.uri, entry.version);
+                    // An open buffer's latch is settled by its own compile,
+                    // not by this rejected disk ingest at a coincident version.
+                    if (!openDocumentWins) {
+                      resolveReadiness(entry.uri, entry.version);
+                    }
                     return { outcome: 'rejected' as const };
                   }
 
@@ -4570,12 +4586,46 @@ const untracedHandlers: SerializedWorkerHandlers = {
             const storage = svc.storageManager.getStorage();
             const lifecycle = DocumentLifecycleState.getInstance();
             let skippedDeleted = 0;
+            let skippedOpen = 0;
             for (const entry of req.entries) {
               // A late workspace-load batch must not resurrect a file deleted
               // (or renamed away) since the batch was read (W-23631139). Its
               // compile commit is then rejected as document-missing.
               if (lifecycle.isDeleted(entry.uri)) {
                 skippedDeleted++;
+                continue;
+              }
+              // An open editor buffer is authoritative over the on-disk text
+              // (W-23631139): keep its content and version, adopt only the
+              // workspace metadata (namespace, workspace origin). The compile
+              // commit for this entry is rejected the same way.
+              if (
+                lifecycle.shouldSkipWorkspaceIngest(
+                  entry.uri,
+                  entry.sessionEpoch,
+                )
+              ) {
+                skippedOpen++;
+                const openDocument = (yield* Effect.promise(() =>
+                  storage.getDocument(entry.uri),
+                )) as WorkerDocument | null;
+                if (
+                  openDocument &&
+                  entry.namespace !== undefined &&
+                  openDocument.namespace !== entry.namespace
+                ) {
+                  const withNamespace: WorkerDocument = {
+                    uri: openDocument.uri,
+                    getText: () => openDocument.getText(),
+                    languageId: openDocument.languageId,
+                    version: openDocument.version,
+                    namespace: entry.namespace,
+                  };
+                  yield* Effect.promise(() =>
+                    storage.setDocument(entry.uri, withNamespace as never),
+                  );
+                }
+                lifecycle.markWorkspaceDocument(entry.uri);
                 continue;
               }
               const doc: WorkerDocument = {
@@ -4602,6 +4652,7 @@ const untracedHandlers: SerializedWorkerHandlers = {
             yield* Effect.annotateCurrentSpan({
               'workspace.ingest_elapsed_ms': elapsed,
               'workspace.skipped_deleted_count': skippedDeleted,
+              'workspace.skipped_open_count': skippedOpen,
             });
             const stats = (yield* Effect.promise(
               () =>
@@ -4759,8 +4810,11 @@ const untracedHandlers: SerializedWorkerHandlers = {
         if (yield* rejectStaleSessionMutation('DispatchDocumentOpen', req)) {
           return { accepted: false };
         }
-        // An open re-admits a previously deleted URI (W-23631139).
+        // An open re-admits a previously deleted URI and makes the editor
+        // buffer authoritative over workspace ingests until closed
+        // (W-23631139).
         DocumentLifecycleState.getInstance().admit(req.uri);
+        DocumentLifecycleState.getInstance().markOpened(req.uri);
         const existingDocument = (yield* Effect.promise(() =>
           svc.storageManager.getStorage().getDocument(req.uri),
         )) as WorkerDocument | null;

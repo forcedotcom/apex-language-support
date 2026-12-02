@@ -819,6 +819,8 @@ export interface BatchIngestEntry {
   languageId: string;
   version: number;
   namespace?: string;
+  /** Coordinator session epoch at decode (W-23631139); see WorkspaceBatchIngest. */
+  sessionEpoch?: number;
 }
 
 /** Callbacks that parameterize the dispatcher for different transport backends. */
@@ -1149,6 +1151,7 @@ function createDispatcher(
           content: string;
           languageId: string;
           version: number;
+          sessionEpoch?: number;
         }>;
         traceContext?: string;
       }) => {

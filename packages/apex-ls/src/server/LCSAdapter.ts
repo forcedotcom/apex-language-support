@@ -101,12 +101,14 @@ import {
   getDiagnosticRefreshService,
   decodeFindMissingArtifactResult,
   SEMANTIC_TOKEN_LEGEND,
+  DocumentLifecycleState,
 } from '@salesforce/apex-lsp-compliant-services';
 
 import {
   handleWorkspaceBatchRequest,
   handleProcessWorkspaceBatchesRequest,
   setBatchIngestionDispatcher,
+  setBatchSessionEpochResolver,
   setCrossFileEnrichmentDispatcher,
   setWorkspaceLoadSessionDispatcher,
   setDataOwnerCompileDispatcher,
@@ -3010,6 +3012,12 @@ export class LCSAdapter {
       this.workerDispatcher = dispatcher;
 
       setBatchIngestionDispatcher(dispatcher.createBatchIngestionDispatcher());
+      // Stamp ingested entries with this coordinator's session epoch so the
+      // data owner can let a post-close re-push through while still protecting
+      // open editor buffers from disk text (W-23631139).
+      setBatchSessionEpochResolver((uri) =>
+        DocumentLifecycleState.getInstance().currentSessionEpoch(uri),
+      );
       setCrossFileEnrichmentDispatcher(
         dispatcher.createCrossFileEnrichmentDispatcher(),
       );

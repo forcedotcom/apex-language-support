@@ -50,6 +50,13 @@ import {
  * a create, the new side of a rename, or a didOpen/didSave. Known gap: an open
  * or save received BEFORE the delete but applied after it re-admits the URI
  * (the queue can reorder them); the client's next file event corrects it.
+ *
+ * ## Open editor sessions
+ *
+ * URIs with an applied didOpen whose close has not been applied yet. While a
+ * URI is open its editor buffer is authoritative, so a workspace ingest of the
+ * on-disk text (initial load, or the client's one-file push after a rename /
+ * create / close) must not replace it — see {@link shouldSkipWorkspaceIngest}.
  */
 export class DocumentLifecycleState {
   private static instance: DocumentLifecycleState | undefined;
@@ -62,6 +69,9 @@ export class DocumentLifecycleState {
 
   /** Deleted targets, each acting as an exact-URI and folder-prefix match. */
   private readonly tombstones = new Set<string>();
+
+  /** URIs whose editor session is open (didOpen applied, no close since). */
+  private readonly openDocuments = new Set<string>();
 
   static getInstance(): DocumentLifecycleState {
     if (!DocumentLifecycleState.instance) {
@@ -87,6 +97,7 @@ export class DocumentLifecycleState {
    * only ever moves forward, so a reordered older close cannot rewind it.
    */
   markClosed(uri: string, epoch?: number): number {
+    this.openDocuments.delete(uri);
     const current = this.currentSessionEpoch(uri);
     const next = epoch ?? current + 1;
     if (next > current) {
@@ -101,6 +112,31 @@ export class DocumentLifecycleState {
    */
   isStaleSessionEpoch(uri: string, epoch: number | undefined): boolean {
     return epoch !== undefined && epoch < this.currentSessionEpoch(uri);
+  }
+
+  /** Record an applied didOpen: the editor buffer is now authoritative. */
+  markOpened(uri: string): void {
+    this.openDocuments.add(uri);
+  }
+
+  isOpen(uri: string): boolean {
+    return this.openDocuments.has(uri);
+  }
+
+  /**
+   * True when a workspace ingest of `uri`'s on-disk text must NOT replace the
+   * stored content (W-23631139): the URI is open here and the ingest was not
+   * stamped by a coordinator that had already seen a later close
+   * (`ingestEpoch` greater than this process's epoch means the client closed
+   * the editor before pushing, and that close is still in flight).
+   */
+  shouldSkipWorkspaceIngest(uri: string, ingestEpoch?: number): boolean {
+    if (!this.openDocuments.has(uri)) {
+      return false;
+    }
+    return !(
+      ingestEpoch !== undefined && ingestEpoch > this.currentSessionEpoch(uri)
+    );
   }
 
   markWorkspaceDocument(uri: string): void {

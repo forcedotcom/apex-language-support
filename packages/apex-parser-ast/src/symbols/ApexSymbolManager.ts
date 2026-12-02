@@ -291,8 +291,11 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     new Map();
   // Track files in cross-file resolution to skip concurrent/redundant calls (e.g. multiple LSP requests)
   private resolvingCrossFileRefs: Set<string> = new Set();
-  // Workspace session tracking for deferred resolution during batch load
-  private workspaceLoadSessionId: string | null = null;
+  // Workspace session tracking for deferred resolution during batch load.
+  // Sessions nest (W-23631139): a one-file ingest pushed by the client after a
+  // rename/create/close may begin while the initial workspace load is still
+  // running; deferred resolutions drain only when the LAST session ends.
+  private readonly workspaceLoadSessionIds: Set<string> = new Set();
   private deferredResolutions: Set<string> = new Set();
   // Cache for isStaticReference results to avoid recomputing
   private readonly isStaticCache = new WeakMap<SymbolReference, boolean>();
@@ -1275,24 +1278,40 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
    * Begin a workspace load session - defers cross-file resolution for all
    * subsequent UpdateSymbolSubset write-backs until endWorkspaceLoadSession()
    * is called. Called once by the coordinator before the first ingest chunk.
+   * Sessions may overlap; the deferred set is only reset when no other session
+   * is active, so a short session cannot drop an outer session's deferrals.
    */
   beginWorkspaceLoadSession(sessionId: string): void {
     this.logger.info(
       () => `[SYMBOL-MANAGER] Begin workspace load session: ${sessionId}`,
     );
-    this.workspaceLoadSessionId = sessionId;
-    this.deferredResolutions.clear();
+    if (this.workspaceLoadSessionIds.size === 0) {
+      this.deferredResolutions.clear();
+    }
+    this.workspaceLoadSessionIds.add(sessionId);
   }
 
   /**
-   * End workspace load session and process all deferred resolutions.
-   * Returns count of files resolved.
+   * End workspace load session and process all deferred resolutions once no
+   * other session is active. Returns count of files resolved (0 while another
+   * session is still open — its end drains them).
    */
   async endWorkspaceLoadSession(sessionId: string): Promise<number> {
-    if (this.workspaceLoadSessionId !== sessionId) {
+    if (!this.workspaceLoadSessionIds.has(sessionId)) {
       this.logger.warn(
         () =>
-          `[SYMBOL-MANAGER] Workspace load session mismatch: active=${this.workspaceLoadSessionId}, end=${sessionId}`,
+          '[SYMBOL-MANAGER] Workspace load session mismatch: active=' +
+          `${[...this.workspaceLoadSessionIds].join(',') || 'none'}, end=${sessionId}`,
+      );
+      return 0;
+    }
+    this.workspaceLoadSessionIds.delete(sessionId);
+    if (this.workspaceLoadSessionIds.size > 0) {
+      this.logger.info(
+        () =>
+          `[SYMBOL-MANAGER] End workspace load session ${sessionId}: ` +
+          `${this.workspaceLoadSessionIds.size} other session(s) still active, ` +
+          'deferring resolution',
       );
       return 0;
     }
@@ -1317,8 +1336,8 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     // throws (and the batch-compile drain's catchAll swallows it), the session is
     // still closed — subsequent interactive write-backs will resolve eagerly again
     // (fallback to eager when session inactive). Without this, a failed drain leaves
-    // workspaceLoadSessionId non-null and all future write-backs skip resolution silently.
-    this.workspaceLoadSessionId = null;
+    // the session open and all future write-backs skip resolution silently. (The
+    // last session id was already removed above.)
     this.deferredResolutions.clear();
 
     await Promise.all(resolutions);
@@ -1329,7 +1348,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
    * Check if a workspace load session is currently active.
    */
   isWorkspaceLoadSessionActive(): boolean {
-    return this.workspaceLoadSessionId !== null;
+    return this.workspaceLoadSessionIds.size > 0;
   }
 
   /**
