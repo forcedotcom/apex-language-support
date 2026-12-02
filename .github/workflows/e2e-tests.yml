@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # Keep this tag in sync with the Playwright version resolved by pnpm-lock.yaml.
-      image: mcr.microsoft.com/playwright:v1.62.1-noble
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
     timeout-minutes: 20
     if: ${{ github.event.inputs.test_mode != 'desktop' }}
     continue-on-error: true
@@ -53,7 +53,8 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Enable Corepack
-        run: corepack enable
+        # The Playwright image's Node no longer bundles corepack.
+        run: command -v corepack >/dev/null || npm install -g --force corepack; corepack enable
 
       - name: Setup Node.js
         uses: actions/setup-node@v6

@@ -88,7 +88,8 @@
       "command": "tsc --build || tsc --build",
       "clean": "if-file-deleted",
       "dependencies": [
-        "precompile"
+        "precompile",
+        "../apex-lsp-shared:compile"
       ],
       "output": [
         "out/**"
@@ -121,6 +122,7 @@
       "command": "tsx esbuild.config.ts",
       "dependencies": [
         "compile:tsc",
+        "../apex-lsp-shared:compile",
         "generate:stdlib-cache"
       ],
       "output": [

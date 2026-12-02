@@ -2102,15 +2102,19 @@ export async function resolveMemberInContext(
                 ? ((await self.findSymbolByFQN(qualifiedTypeName)) ??
                   (await self.resolveStandardApexClass(qualifiedTypeName)))
                 : boundType;
-              if (!authoritativeType) return null;
-              typeInfo.resolvedSymbol = authoritativeType;
-              return resolveMemberInContext(
-                self,
-                { type: 'symbol', symbol: authoritativeType },
-                memberName,
-                memberType,
-                receiverTypeSubstitutions,
-              );
+              if (authoritativeType) {
+                typeInfo.resolvedSymbol = authoritativeType;
+                return resolveMemberInContext(
+                  self,
+                  { type: 'symbol', symbol: authoritativeType },
+                  memberName,
+                  memberType,
+                  receiverTypeSubstitutions,
+                );
+              }
+              // A qualified name can miss the FQN index when the project
+              // namespace is omitted from its source declaration. Preserve the
+              // normal resolver as the fallback for that case.
             }
             if (
               !typeInfo.isArray &&

@@ -20,7 +20,7 @@
 
 import * as WorkerRunner from '@effect/platform/WorkerRunner';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
-import { Cause, Effect, Schema, Schedule, Deferred } from 'effect';
+import { Cause, Deferred, Effect, Runtime, Schema, Schedule } from 'effect';
 import {
   WorkerInit,
   PingWorker,
@@ -806,12 +806,6 @@ export function loadSymbolDataForEnrichment(
     : undefined;
 
   return Effect.gen(function* () {
-    if (content !== undefined) {
-      // Completion needs offsetAt/positionAt for live-buffer analysis.
-      const doc = makeWorkerDocument(uri, content);
-      svc.storageManager.getStorage().setDocument(uri, doc as never);
-    }
-
     if (
       options.allowOwnerQuerySkip &&
       options.reuseCompiledCursor &&
@@ -868,6 +862,15 @@ export function loadSymbolDataForEnrichment(
 
     version = response?.versions?.[uri] ?? -1;
     detailLevel = response?.detailLevels?.[uri] ?? 'public-api';
+
+    if (content !== undefined) {
+      // Keep local prerequisite/cache keys aligned with the data owner's
+      // version, so a rejected write-back invalidates the completed run that
+      // created it. Completion also needs offsetAt/positionAt for live-buffer
+      // analysis.
+      const doc = makeWorkerDocument(uri, content, version);
+      svc.storageManager.getStorage().setDocument(uri, doc as never);
+    }
 
     if (!ownerMetadataOnly && response?.entries) {
       const { SymbolTable, ReferenceContext } = yield* Effect.tryPromise({
@@ -1063,6 +1066,13 @@ export function loadSymbolDataForEnrichment(
         if (options.telemetry) {
           options.telemetry.reusedLocalTables = reusedLocalTables;
           options.telemetry.ingestedTables = ingestedTables;
+        }
+        if (content !== undefined) {
+          // No owner version was available. Retain the live buffer with the
+          // explicit unknown-version sentinel rather than silently treating it
+          // as version zero.
+          const doc = makeWorkerDocument(uri, content, version);
+          svc.storageManager.getStorage().setDocument(uri, doc as never);
         }
         return {
           version,
@@ -1453,7 +1463,17 @@ function loadCursorTargetDependencies(
       // type token. Preserve that parser-owned type reference for the same
       // sObject probe used when the cursor is directly on a type. Stdlib flags
       // do not disambiguate a declared name that can also denote an org type.
-      if (!type.isArray && !type.isCollection && type.typeReferenceId) {
+      if (
+        !type.isArray &&
+        !type.isCollection &&
+        // Standard Apex classes and standard sObjects can share a name (for
+        // example, BusinessHours). When the parser cannot resolve the selected
+        // member, retain its declared type reference as an sObject candidate so
+        // coordinator-side metadata can disambiguate it. Resolved primitive
+        // member access remains excluded.
+        (!type.isPrimitive || hasUnresolvedMemberTarget) &&
+        type.typeReferenceId
+      ) {
         for (const reference of symbolTable.getAllReferences()) {
           const range = reference.location.identifierRange;
           const identity =
@@ -3264,25 +3284,79 @@ const requestHandlers = {
             {
               textDocument: { uri: req.textDocument.uri },
             },
-            { waitForDocumentCache: false },
+            {
+              waitForDocumentCache: false,
+              // The request worker has no coordinator-only queue handler.
+              // It runs the background semantic step below and asks the
+              // coordinator to refresh only after the data owner accepts it.
+              queuePrerequisiteEnrichment: false,
+            },
           ),
         );
 
-        const table = yield* Effect.promise(() =>
-          svc.symbolManager.getSymbolTableForFile(req.textDocument.uri),
-        );
-        const achievedSymbolCollectionLevel = table?.getDetailLevel() ?? null;
-        if (
-          achievedSymbolCollectionLevel !== null &&
-          shouldEnrich(detailLevel, achievedSymbolCollectionLevel)
-        ) {
-          yield* writeBackEnrichedSymbols(
-            svc,
-            req.textDocument.uri,
-            version,
-            achievedSymbolCollectionLevel,
+        // The request worker owns the locally enriched table; this asynchronous
+        // follow-up commits it to the data owner before the coordinator asks the
+        // client to re-pull diagnostics. The parser-owned result remains the
+        // response to the current request.
+        const runtime = yield* Effect.runtime();
+        const backgroundEnrichment = Effect.gen(function* () {
+          const prerequisitesChanged = yield* Effect.tryPromise({
+            try: () =>
+              svc.diagnosticService.runDiagnosticPrerequisiteEnrichment(
+                req.textDocument.uri,
+              ),
+            catch: (cause) => cause,
+          }).pipe(Effect.catchAll(() => Effect.succeed(false)));
+          if (!prerequisitesChanged) return;
+
+          const table = yield* Effect.promise(() =>
+            svc.symbolManager.getSymbolTableForFile(req.textDocument.uri),
           );
-        }
+          const achievedSymbolCollectionLevel = table?.getDetailLevel() ?? null;
+          const canWriteBack =
+            achievedSymbolCollectionLevel !== null &&
+            shouldEnrich(detailLevel, achievedSymbolCollectionLevel);
+          const wroteBack = canWriteBack
+            ? yield* writeBackEnrichedSymbols(
+                svc,
+                req.textDocument.uri,
+                version,
+                achievedSymbolCollectionLevel,
+              )
+            : false;
+
+          if (canWriteBack && !wroteBack) {
+            svc.diagnosticService.invalidateCompletedDiagnosticPrerequisites(
+              req.textDocument.uri,
+              version,
+            );
+            yield* Effect.logDebug(
+              `[DIAGNOSTICS] Enriched symbol write-back rejected for ${req.textDocument.uri} ` +
+                `at version ${version}; invalidated prerequisite cache for retry`,
+            );
+          }
+
+          if (wroteBack) {
+            yield* Effect.tryPromise({
+              try: () =>
+                requestCoordinatorAssistancePromiseShared(
+                  'coordinator:SignalDiagnosticRefresh',
+                  {},
+                  false,
+                ),
+              catch: (cause) => cause,
+            }).pipe(Effect.catchAll(() => Effect.void));
+          }
+        });
+        // Worker request scopes close as soon as their response is serialized.
+        // Start this follow-up with the worker runtime so returning parser
+        // diagnostics cannot interrupt the enrichment, accepted write-back, or
+        // refresh signal.
+        yield* Effect.sync(() => {
+          void Runtime.runPromise(runtime)(backgroundEnrichment).catch(
+            () => {},
+          );
+        });
 
         return result;
       }),
