@@ -1464,7 +1464,12 @@ function loadCursorTargetDependencies(
       if (
         !type.isArray &&
         !type.isCollection &&
-        !type.isPrimitive &&
+        // Standard Apex classes and standard sObjects can share a name (for
+        // example, BusinessHours). When the parser cannot resolve the selected
+        // member, retain its declared type reference as an sObject candidate so
+        // coordinator-side metadata can disambiguate it. Resolved primitive
+        // member access remains excluded.
+        (!type.isPrimitive || hasUnresolvedMemberTarget) &&
         type.typeReferenceId
       ) {
         for (const reference of symbolTable.getAllReferences()) {
