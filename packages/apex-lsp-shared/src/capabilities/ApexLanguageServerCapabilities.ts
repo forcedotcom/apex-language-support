@@ -10,6 +10,8 @@ import {
   ServerCapabilities,
   ClientCapabilities,
   CodeActionKind,
+  type FileOperationOptions,
+  type FileOperationRegistrationOptions,
   type SemanticTokensClientCapabilities,
   type SemanticTokensOptions,
 } from 'vscode-languageserver-protocol';
@@ -22,6 +24,31 @@ const SEMANTIC_TOKENS_PROVIDER: SemanticTokensOptions = {
     tokenModifiers: [...SEMANTIC_TOKEN_LEGEND.tokenModifiers],
   },
   full: true,
+};
+
+/**
+ * Workspace file operations the server tracks (W-23631139): didCreate,
+ * didRename and didDelete notifications for Apex source files and for folders
+ * (a folder operation implies every Apex file under it). No `scheme` is set so
+ * both `file:` (desktop) and `memfs:`/web schemes match. willCreate/willRename/
+ * willDelete are deliberately not advertised: the server never needs to edit
+ * the workspace before the operation happens.
+ *
+ * vscode-languageclient matches these globs against the URI's fsPath (the OLD
+ * URI for renames) and stats it to honour `matches`; the rename feature caches
+ * the stat in onWillRenameFiles so the moved-away path still resolves.
+ */
+const APEX_FILE_OPERATION_FILTERS: FileOperationRegistrationOptions = {
+  filters: [
+    { pattern: { glob: '**/*.{cls,trigger}', matches: 'file' } },
+    { pattern: { glob: '**/*', matches: 'folder' } },
+  ],
+};
+
+const APEX_FILE_OPERATIONS: FileOperationOptions = {
+  didCreate: APEX_FILE_OPERATION_FILTERS,
+  didRename: APEX_FILE_OPERATION_FILTERS,
+  didDelete: APEX_FILE_OPERATION_FILTERS,
 };
 
 /**
@@ -208,6 +235,7 @@ export const PRODUCTION_WEB_CAPABILITIES: ExtendedServerCapabilities = {
       supported: true,
       changeNotifications: true,
     },
+    fileOperations: APEX_FILE_OPERATIONS,
   },
   completionProvider: undefined, // Not ready for production
   referencesProvider: true, // ENABLED: References implementation
@@ -288,6 +316,7 @@ export const PRODUCTION_DESKTOP_CAPABILITIES: ExtendedServerCapabilities = {
       supported: true,
       changeNotifications: true,
     },
+    fileOperations: APEX_FILE_OPERATIONS,
   },
 };
 

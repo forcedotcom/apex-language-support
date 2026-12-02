@@ -2150,8 +2150,9 @@ export class LCSAdapter {
     // Workspace file operations (W-23631139). Each routes to the data owner
     // through the worker dispatcher (which relays the eviction to every
     // request-pool worker) and always cleans this process's own copies — the
-    // only implementation when workers are disabled. The fileOperations
-    // capability is not advertised yet, so clients only send these once it is.
+    // only implementation when workers are disabled. Clients send these because
+    // the initialize result advertises workspace.fileOperations (Apex file and
+    // folder filters; see APEX_FILE_OPERATIONS in apex-lsp-shared).
     this.connection.workspace.onDidDeleteFiles(async (event) => {
       try {
         this.logger.debug(
