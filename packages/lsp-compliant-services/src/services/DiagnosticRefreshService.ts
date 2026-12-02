@@ -92,6 +92,20 @@ export class DiagnosticRefreshService {
    * Is a no-op when any guard condition is unmet.
    */
   signalEnrichmentComplete(): Effect.Effect<void, never, never> {
+    return this.requestRefresh();
+  }
+
+  /**
+   * Signal that workspace files were deleted or renamed (W-23631139). Files
+   * that depended on the removed types must re-pull diagnostics (pull model:
+   * nothing is published), so this asks the client to refresh. Shares the
+   * debounce and guards of {@link signalEnrichmentComplete}.
+   */
+  signalWorkspaceFilesChanged(): Effect.Effect<void, never, never> {
+    return this.requestRefresh();
+  }
+
+  private requestRefresh(): Effect.Effect<void, never, never> {
     const self = this;
     return Effect.gen(function* () {
       if (

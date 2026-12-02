@@ -31,6 +31,8 @@ import {
   withDocumentSessionEpoch,
 } from './services/DocumentLifecycleState';
 import { DocumentDeleteProcessingService } from './services/DocumentDeleteProcessingService';
+import { getDiagnosticRefreshService } from './services/DiagnosticRefreshService';
+import { Effect } from 'effect';
 
 // Export storage interfaces and classes
 export * from './storage/ApexStorageBase';
@@ -415,6 +417,21 @@ async function dispatchFileOperation(
 }
 
 /**
+ * Dependents of a deleted / renamed-away type now carry stale diagnostics.
+ * Diagnostics are pull-model, so ask the client to re-pull (debounced; a
+ * no-op unless diagnostics and client refresh support are enabled).
+ */
+function refreshDiagnosticsAfterFileOperation(): void {
+  try {
+    Effect.runFork(getDiagnosticRefreshService().signalWorkspaceFilesChanged());
+  } catch (error) {
+    getLogger().debug(
+      () => `Diagnostic refresh after file operation failed: ${error}`,
+    );
+  }
+}
+
+/**
  * At receipt of a delete/rename: tombstone the removed URIs in this process
  * immediately (so a change received after this point is dropped) and discard
  * their debounced changes.
@@ -445,6 +462,7 @@ export const dispatchProcessOnDeleteDocument = async (
     const handler = HandlerFactory.createDidDeleteDocumentHandler();
     return handler.handleDocumentDelete(event);
   });
+  refreshDiagnosticsAfterFileOperation();
 };
 
 /**
@@ -460,6 +478,7 @@ export const dispatchProcessOnRenameFiles = async (
   await dispatchFileOperation('filesRenamed', event, () =>
     new DocumentDeleteProcessingService(getLogger()).renameFiles(event.files),
   );
+  refreshDiagnosticsAfterFileOperation();
 };
 
 /**

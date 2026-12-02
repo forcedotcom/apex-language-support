@@ -12,9 +12,11 @@ import {
   dispatchProcessOnDeleteDocument,
   dispatchProcessOnRenameFiles,
   DocumentDeleteProcessingService,
+  DiagnosticRefreshService,
   DocumentLifecycleState,
   LSPQueueManager,
 } from '../src';
+import { Effect } from 'effect';
 import { HandlerFactory } from '../src/factories/HandlerFactory';
 
 describe('workspace file-operation dispatch (W-23631139)', () => {
@@ -57,6 +59,28 @@ describe('workspace file-operation dispatch (W-23631139)', () => {
     expect(
       DocumentLifecycleState.getInstance().isDeleted('file:///ws/A.cls'),
     ).toBe(true);
+  });
+
+  it('asks the client to re-pull diagnostics after delete and rename, not create', async () => {
+    useDispatcher(true);
+    const signal = vi
+      .spyOn(DiagnosticRefreshService.prototype, 'signalWorkspaceFilesChanged')
+      .mockReturnValue(Effect.void);
+
+    await dispatchProcessOnDeleteDocument({
+      files: [{ uri: 'file:///ws/A.cls' }],
+    });
+    expect(signal).toHaveBeenCalledTimes(1);
+
+    await dispatchProcessOnRenameFiles({
+      files: [{ oldUri: 'file:///ws/B.cls', newUri: 'file:///ws/C.cls' }],
+    });
+    expect(signal).toHaveBeenCalledTimes(2);
+
+    await dispatchProcessOnCreateFiles({
+      files: [{ uri: 'file:///ws/D.cls' }],
+    });
+    expect(signal).toHaveBeenCalledTimes(2);
   });
 
   it('falls back to the local path only when workers are off', async () => {
