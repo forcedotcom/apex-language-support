@@ -289,6 +289,58 @@ describe('workspace file operations through the worker topology (W-23631139)', (
     });
   }, 120_000);
 
+  it('a field rename after a file rename edits the consumer at its new URI only', async () => {
+    const MODEL_URI = 'file:///ws/classes/FoModel.cls';
+    const MODEL_SRC = `public class FoModel {
+    public Integer weight = 0;
+}`;
+    const CONSUMER_URI = 'file:///ws/classes/FoConsumer.cls';
+    const MOVED_URI = 'file:///ws/classes/FoConsumerMoved.cls';
+    const CONSUMER_SRC = `public class FoConsumer {
+    public Integer read() {
+        FoModel model = new FoModel();
+        return model.weight;
+    }
+}`;
+    await withTopology(logger, async (dispatcher) => {
+      // Never opened: both files come from workspace ingestion only.
+      await loadWorkspace(dispatcher, 'fo-field-load', [
+        entry(MODEL_URI, MODEL_SRC),
+        entry(CONSUMER_URI, CONSUMER_SRC),
+      ]);
+      await dispatcher.dispatch('filesRenamed', {
+        files: [{ oldUri: CONSUMER_URI, newUri: MOVED_URI }],
+      });
+      // The client's post-rename push of the new URI's disk text.
+      await loadWorkspace(dispatcher, 'fo-field-push', [
+        entry(MOVED_URI, CONSUMER_SRC),
+      ]);
+      await dispatcher.dispatch('documentOpen', {
+        document: {
+          uri: MODEL_URI,
+          languageId: 'apex',
+          version: 1,
+          getText: () => MODEL_SRC,
+        },
+        textDocument: { uri: MODEL_URI },
+        text: MODEL_SRC,
+      } as never);
+
+      const edit = (await dispatcher.dispatch('rename', {
+        textDocument: { uri: MODEL_URI },
+        position: { line: 1, character: 20 }, // on `weight`
+        newName: 'mass',
+        content: MODEL_SRC,
+      } as never)) as {
+        changes?: Record<string, Array<{ newText: string }>>;
+      } | null;
+
+      expect(edit?.changes?.[MODEL_URI]?.length).toBeGreaterThan(0);
+      expect(edit?.changes?.[MOVED_URI]?.length).toBe(1);
+      expect(edit?.changes?.[CONSUMER_URI]).toBeUndefined();
+    });
+  }, 120_000);
+
   it('case-only rename keeps the new URI', async () => {
     await withTopology(logger, async (dispatcher) => {
       await loadWorkspace(dispatcher, 'fo-case', ENTRIES);
