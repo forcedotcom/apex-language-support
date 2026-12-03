@@ -26,7 +26,7 @@ test.describe.configure({ mode: 'serial' });
 
 /**
  * Advanced Go-to-Definition tests with test data files.
- * These tests use the test-data files for more complex scenarios.
+ * These tests use the test-workspace fixtures for more complex scenarios.
  */
 test.describe('Apex Go-to-Definition - Advanced Scenarios', () => {
   /**

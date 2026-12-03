@@ -7,6 +7,7 @@
  */
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
 import type { SampleFile } from './test-helpers';
 
 /**
@@ -59,15 +60,14 @@ export async function setupTestWorkspace(
     enableLspTraceExperiment = false,
   } = options;
 
-  // Determine workspace path
+  // Determine workspace path. The tracked fixture project lives in
+  // e2e-tests/test-workspace and is only ever the SEED: each run copies it into
+  // a temp directory so test edits and renames never touch the repository, and
+  // no second copy of the fixtures sits inside the repo (a duplicate copy under
+  // an opened folder makes type rename decline as an ambiguous duplicate).
   const workspacePath =
     customWorkspacePath ||
-    (process.env.CI
-      ? path.join(
-          process.env.RUNNER_TEMP || process.env.TMPDIR || '/tmp',
-          'apex-e2e-workspace',
-        )
-      : path.resolve(__dirname, '../test-workspace'));
+    path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'apex-e2e-workspace');
 
   // Ensure workspace directory exists
   fs.mkdirSync(workspacePath, { recursive: true });
@@ -85,10 +85,7 @@ export async function setupTestWorkspace(
   // force-app layout, and every .cls-meta.xml companion. ComponentSet-based
   // workspace discovery intentionally consumes metadata components rather
   // than treating loose .cls files as a project.
-  const testDataProjectDir = path.resolve(
-    __dirname,
-    '../test-data/apex-samples',
-  );
+  const testDataProjectDir = path.resolve(__dirname, '../test-workspace');
   if (fs.existsSync(testDataProjectDir)) {
     // Remove the previous flat-fixture shape from persistent local workspaces
     // so the memfs seeder receives only the DX project fixture.
@@ -107,6 +104,8 @@ export async function setupTestWorkspace(
     fs.cpSync(testDataProjectDir, workspacePath, {
       recursive: true,
       force: true,
+      // The per-run .vscode/settings.json is generated above; README.md is docs.
+      filter: (src) => !['.vscode', 'README.md'].includes(path.basename(src)),
     });
   }
 
