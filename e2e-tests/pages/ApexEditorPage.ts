@@ -151,7 +151,7 @@ export class ApexEditorPage extends BasePage {
    * issuing F12 against an incomplete workspace — the race this gate exists to
    * eliminate.
    *
-   * @param timeout - Max wait in ms (defaults to 45s desktop / 30s web)
+   * @param timeout - Max wait in ms (defaults to 45s desktop / 90s web)
    */
   async waitForWorkspaceReady(timeout?: number): Promise<void> {
     await waitForWorkspaceIngestion(this.page, { timeout, strict: true });
