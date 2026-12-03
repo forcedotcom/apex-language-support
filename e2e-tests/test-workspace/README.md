@@ -1,19 +1,28 @@
-# Test Data Directory
+# Test Workspace (e2e fixture project)
 
-This directory contains Apex sample files and expected results for e2e tests.
+This directory is the tracked **seed** of the Apex DX project used by the e2e
+tests. Each e2e run copies it into a temp directory (`$RUNNER_TEMP` or the OS
+temp dir, `apex-e2e-workspace`), so tests never modify these files and no second
+copy of the fixtures lives inside the repository.
+
+To try the fixtures by hand, open **this folder** in the Extension Development
+Host (not the repository root, which would also index unrelated Apex files and
+make type rename decline on duplicates). Manual edits and renames change tracked
+files; reset them with `git checkout -- e2e-tests/test-workspace` and
+`git clean -fd e2e-tests/test-workspace`. Turn on `apex.loadWorkspace.enabled`
+in the host's settings so classes you have not opened are indexed.
 
 ## Directory Structure
 
 ```
-test-data/
-└── apex-samples/          # Complete Salesforce DX project fixture
-    ├── sfdx-project.json
-    └── force-app/main/default/classes/
-        ├── ComplexClass.cls
-        ├── ComplexClass.cls-meta.xml
-        ├── AccountHandler.cls
-        ├── AccountHandler.cls-meta.xml
-        └── ...
+test-workspace/
+├── sfdx-project.json
+└── force-app/main/default/classes/
+    ├── ComplexClass.cls
+    ├── ComplexClass.cls-meta.xml
+    ├── AccountHandler.cls
+    ├── AccountHandler.cls-meta.xml
+    └── ...
 ```
 
 ## Apex Samples
@@ -97,7 +106,7 @@ symbol names, hover content, and definition navigation targets). There is no
 
 ## Adding New Test Data
 
-1. Create the Apex file in `apex-samples/force-app/main/default/classes/`
+1. Create the Apex file in `force-app/main/default/classes/`
 2. Add its matching `.cls-meta.xml` metadata file
 3. Add or update assertions in the relevant test spec
 4. Document the file purpose in this README

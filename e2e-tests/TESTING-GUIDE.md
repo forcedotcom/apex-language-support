@@ -755,7 +755,7 @@ pnpm run compile && pnpm run bundle
 - [README.md](README.md) - Test suite overview
 - [DESKTOP-TESTING.md](DESKTOP-TESTING.md) - Desktop mode guide
 - [PERFORMANCE-BASELINES.md](PERFORMANCE-BASELINES.md) - Performance testing
-- [Test Data README](test-data/README.md) - Sample files guide
+- [Test Data README](test-workspace/README.md) - Sample files guide
 
 ### Test Files
 
