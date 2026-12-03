@@ -9,6 +9,7 @@
 const { runTests } = require('@vscode/test-web');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const {
   readLocalVSCodeVersion,
   resolveVscodeWebBuildOptions,
@@ -20,12 +21,12 @@ async function startTestServer() {
       __dirname,
       '../packages/apex-lsp-vscode-extension',
     );
-    const workspacePath = process.env.CI
-      ? path.join(
-          process.env.RUNNER_TEMP || process.env.TMPDIR || '/tmp',
-          'apex-e2e-workspace',
-        )
-      : path.resolve(__dirname, './test-workspace');
+    // e2e-tests/test-workspace is the tracked SEED; the served workspace is a
+    // per-run temp copy so tests never modify the repository.
+    const workspacePath = path.join(
+      process.env.RUNNER_TEMP || os.tmpdir(),
+      'apex-e2e-workspace',
+    );
     const workspaceSeederPath = path.resolve(
       __dirname,
       './test-extensions/services-workspace-seeder',
@@ -87,7 +88,7 @@ async function startTestServer() {
     // loose root-level classes are not complete metadata components.
     const testDataProjectDir = path.resolve(
       __dirname,
-      './test-data/apex-samples',
+      './test-workspace',
     );
     if (fs.existsSync(testDataProjectDir)) {
       console.log(
@@ -108,11 +109,13 @@ async function startTestServer() {
       fs.cpSync(testDataProjectDir, workspacePath, {
         recursive: true,
         force: true,
+        filter: (src) =>
+          !['.vscode', 'README.md'].includes(path.basename(src)),
       });
       console.log('✅ Apex DX project copied successfully');
     } else {
       console.warn(
-        '⚠️ test-data/apex-samples not found — workspace will be empty',
+        '⚠️ test-workspace fixture project not found — workspace will be empty',
       );
     }
 

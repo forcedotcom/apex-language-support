@@ -95,15 +95,12 @@ e2e-tests/
 │   ├── test-orchestration.ts            # High-level setup
 │   ├── test-reporting.ts                # Result reporting
 │   └── setup.ts                         # Workspace setup
-├── test-data/                      # Sample Apex files
-│   └── apex-samples/                # Complete Salesforce DX project fixture
-│       ├── sfdx-project.json
-│       └── force-app/main/default/classes/
-│           ├── ComplexClass.cls
-│           ├── ComplexClass.cls-meta.xml
-│           ├── AccountHandler.cls
-│           ├── AccountHandler.cls-meta.xml
-│           └── ...
+├── test-workspace/                 # Sample Apex DX project (tracked seed; copied to a temp dir per run)
+│   ├── sfdx-project.json
+│   └── force-app/main/default/classes/
+│       ├── ComplexClass.cls
+│       ├── ComplexClass.cls-meta.xml
+│       └── ...
 ├── playwright.config.ts            # Default config (re-exports web)
 ├── playwright.config.web.ts        # Web-only configuration
 ├── playwright.config.desktop.ts    # Desktop (Electron) configuration
@@ -458,9 +455,9 @@ test('should do something', async ({ apexEditor, outlineView }) => {
 
 ### Adding Test Data
 
-1. Create the Apex file in `test-data/apex-samples/force-app/main/default/classes/`
+1. Create the Apex file in `test-workspace/force-app/main/default/classes/`
 2. Add its matching `.cls-meta.xml` metadata file
-3. Document purpose in `test-data/README.md`
+3. Document purpose in `test-workspace/README.md`
 4. Reference it in tests by filename
 
 **Example:**
@@ -590,7 +587,7 @@ Tests provide real-time console output with:
 
 ## Documentation
 
-- [Test Data README](test-data/README.md) - Sample files guide
+- [Test Data README](test-workspace/README.md) - Sample files guide
 - [TESTING-GUIDE.md](TESTING-GUIDE.md) - Comprehensive testing guide
 - [DESKTOP-TESTING.md](DESKTOP-TESTING.md) - Desktop mode details
 - [PERFORMANCE-BASELINES.md](PERFORMANCE-BASELINES.md) - Performance baseline guide
