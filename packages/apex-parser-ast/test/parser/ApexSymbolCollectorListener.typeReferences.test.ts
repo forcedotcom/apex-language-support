@@ -404,6 +404,60 @@ describe('ApexSymbolCollectorListener with Type References', () => {
       expect(listDeclaration?.isSObject).toBeUndefined();
     });
 
+    it('uses the root FROM type despite a singular query limit', () => {
+      const references = compileReferences(`
+        public class SoqlEvidence {
+          public void run() {
+            BusinessHours hours = [SELECT Id, Name FROM BusinessHours LIMIT 2];
+          }
+        }
+      `);
+
+      expect(
+        references.some(
+          (ref) =>
+            ref.name === 'BusinessHours' &&
+            ref.context === ReferenceContext.SOQL_FROM_TYPE &&
+            ref.isSObject === true,
+        ),
+      ).toBe(true);
+      expect(
+        references.some(
+          (ref) =>
+            ref.name === 'BusinessHours' &&
+            ref.context === ReferenceContext.TYPE_DECLARATION &&
+            ref.isSObject === true,
+        ),
+      ).toBe(true);
+    });
+
+    it('does not assign the root FROM type to an incompatible declaration', () => {
+      const references = compileReferences(`
+        public class SoqlEvidence {
+          public void run() {
+            Contact contact = [SELECT Id FROM BusinessHours];
+          }
+        }
+      `);
+
+      expect(
+        references.some(
+          (ref) =>
+            ref.name === 'BusinessHours' &&
+            ref.context === ReferenceContext.SOQL_FROM_TYPE &&
+            ref.isSObject === true,
+        ),
+      ).toBe(true);
+      expect(
+        references.some(
+          (ref) =>
+            ref.name === 'Contact' &&
+            ref.context === ReferenceContext.TYPE_DECLARATION &&
+            ref.isSObject === true,
+        ),
+      ).toBe(false);
+    });
+
     it('marks a SOQL-for-loop declaration type', () => {
       const references = compileReferences(`
         public class SoqlEvidence {
@@ -538,6 +592,26 @@ describe('ApexSymbolCollectorListener with Type References', () => {
       expect(constructors[0].isSObject).toBe(true);
       expect(constructors[1].isSObject).toBeUndefined();
       expect(constructors[2].isSObject).toBeUndefined();
+    });
+
+    it('treats named-field construction as sObject evidence despite a standard-class collision', () => {
+      const references = compileReferences(`
+        public class SObjectEvidence {
+          public void run() {
+            BusinessHours named = new BusinessHours(Name = 'Support');
+            BusinessHours bare = new BusinessHours();
+          }
+        }
+      `);
+      const constructors = references.filter(
+        (ref) =>
+          ref.name === 'BusinessHours' &&
+          ref.context === ReferenceContext.CONSTRUCTOR_CALL,
+      );
+
+      expect(constructors).toHaveLength(2);
+      expect(constructors[0].isSObject).toBe(true);
+      expect(constructors[1].isSObject).toBeUndefined();
     });
 
     it('marks only a Map value type whose constructor argument is SOQL', () => {
@@ -1968,6 +2042,89 @@ describe('ApexSymbolCollectorListener with Type References', () => {
           targetIdentifier: 'existingValue',
         }),
       );
+    });
+
+    it('does not assign a result target to calls nested in another expression', () => {
+      const sourceCode = `public class NestedInvocationTargets {
+  public Integer count() { return 1; }
+  public NestedInvocationTargets getObj() { return this; }
+  public void run() {
+    Integer direct = count();
+    Integer member = getObj().count();
+    Boolean comparison = getObj() == null;
+    Integer existing;
+    existing = getObj().count();
+  }
+      }`;
+      const listener = new ApexSymbolCollectorListener();
+      compilerService.compile(
+        sourceCode,
+        'NestedInvocationTargets.cls',
+        listener,
+      );
+      const calls = listener
+        .getResult()
+        .getAllReferences()
+        .filter(
+          (reference) =>
+            reference.context === ReferenceContext.METHOD_CALL &&
+            ['count', 'getObj'].includes(reference.name),
+        );
+
+      const callsWithResultTargets = calls.filter(
+        (reference) => reference.semanticContext?.invocation?.resultTarget,
+      );
+      expect(callsWithResultTargets).toHaveLength(1);
+      expect(
+        callsWithResultTargets[0].semanticContext?.invocation?.resultTarget,
+      ).toEqual(
+        expect.objectContaining({
+          kind: 'declared-variable',
+          targetIdentifier: 'direct',
+        }),
+      );
+
+      for (const call of calls.filter(
+        (reference) => reference !== callsWithResultTargets[0],
+      )) {
+        expect(call.semanticContext?.invocation?.resultTarget).toBeUndefined();
+      }
+    });
+
+    it('preserves result targets through parentheses but not compound assignments', () => {
+      const sourceCode = `public class ParenthesizedInvocationTargets {
+  public Integer count() { return 1; }
+  public void run() {
+    Integer parenthesized = (count());
+    Integer total = 0;
+    total += count();
+  }
+}`;
+      const listener = new ApexSymbolCollectorListener();
+      compilerService.compile(
+        sourceCode,
+        'ParenthesizedInvocationTargets.cls',
+        listener,
+      );
+      const calls = listener
+        .getResult()
+        .getAllReferences()
+        .filter(
+          (reference) =>
+            reference.name === 'count' &&
+            reference.context === ReferenceContext.METHOD_CALL,
+        );
+
+      expect(calls).toHaveLength(2);
+      expect(calls[0].semanticContext?.invocation?.resultTarget).toEqual(
+        expect.objectContaining({
+          kind: 'declared-variable',
+          targetIdentifier: 'parenthesized',
+        }),
+      );
+      expect(
+        calls[1].semanticContext?.invocation?.resultTarget,
+      ).toBeUndefined();
     });
   });
 

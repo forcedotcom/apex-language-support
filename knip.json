@@ -2,29 +2,17 @@
   "$schema": "https://unpkg.com/knip@5/schema.json",
   "workspaces": {
     ".": {
-      "entry": [
-        ".github/scripts/**/*.{js,ts,mjs}"
-      ],
-      "ignoreDependencies": [
-        "@types/vscode"
-      ]
+      "entry": [".github/scripts/**/*.{js,ts,mjs}"],
+      "ignoreDependencies": ["@types/vscode"]
     },
     "packages/apex-ls": {
       "entry": [
         "src/server.*.ts",
-        "src/server.ts",
-        "src/server/webWorkerServer.ts",
-        "src/worker.platform.ts",
-        "src/worker.platform.web.ts",
-        "test/vitest-setup.ts",
-        "test/setup-web.js",
         "test/fixtures/browserCompilationPoolHarness.ts",
-        "test/fixtures/compilerLifecycleWorker.ts"
+        "test/fixtures/compilerLifecycleWorker.js",
+        "src/server/webWorkerServer.ts"
       ],
       "ignoreDependencies": [
-        "@effect/platform",
-        "@effect/platform-browser",
-        "@effect/platform-node",
         "assert",
         "buffer",
         "events",
@@ -52,26 +40,20 @@
       ]
     },
     "packages/apex-lsp-shared": {
-      "entry": [
-        "src/observability/tracing.browser.ts"
-      ]
+      "entry": ["src/observability/tracing.browser.ts"]
     },
     "packages/apex-lsp-vscode-extension": {
       "entry": [
         "src/index.ts",
         "src/utils.js",
         "src/logging/VSCodeLogNotificationHandler.ts",
-        "src/webviews/graphScript.ts",
         "src/webviews/graphRenderer.ts",
-        "src/webviews/performanceSettingsScript.ts",
         "src/webviews/queueStateScript.ts",
         "src/observability/extensionTracing.browser.ts",
         "src/apexlib/index.ts",
         "test/**/*.ts"
       ],
       "ignoreDependencies": [
-        "@salesforce/apex-tmlanguage",
-        "@vscode/vsce",
         "vscode-jsonrpc",
         "buffer",
         "events",
@@ -91,9 +73,7 @@
         "test/**/*.ts",
         "test/helpers/**/*.ts"
       ],
-      "ignoreDependencies": [
-        "@protobuf-ts/plugin"
-      ]
+      "ignoreDependencies": ["@protobuf-ts/plugin", "@protobuf-ts/protoc"]
     },
     "packages/lsp-compliant-services": {
       "entry": [
@@ -107,31 +87,17 @@
         "tests/**/*.spec.ts",
         "utils/**/*.ts",
         "fixtures/workspaceFixtures.ts",
-        "shared/index.ts"
-      ]
+        "shared/index.ts",
+        "test-extensions/*/src/*.js"
+      ],
+      "ignoreDependencies": ["vscode"]
+    },
+    "packages/apex-language-server-extension-api": {
+      "ignoreDependencies": ["effect"]
     }
   },
-  "ignoreBinaries": [
-    "ovsx",
-    "gh",
-    "playwright"
-  ],
+  "ignoreBinaries": ["playwright", "vsce", "sf"],
   "ignore": [
-    "**/*.d.ts",
-    "coverage/**",
-    "dist/**",
-    "out/**",
-    "node_modules/**",
-    ".wireit/**",
-    "**/.wireit/**",
-    ".wireit",
-    "**/*.tsbuildinfo",
-    "**/*.config.{js,cjs,mjs,mts}",
-    "**/vitest.config*.{js,cjs,mjs,mts}",
-    ".releaserc.json",
-    "tsconfig*.json",
-    "packages/apex-lsp-testbed/scripts/vitest-setup-windows.ts",
-    "packages/apex-lsp-testbed/test/fixtures/eda/**",
     "packages/apex-parser-ast/src/generated/zipResourceLoader.ts",
     "scripts/test-extensions/**",
     ".claude/workflows/**"
