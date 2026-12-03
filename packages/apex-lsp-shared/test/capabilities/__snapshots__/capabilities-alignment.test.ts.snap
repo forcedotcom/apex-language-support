@@ -123,14 +123,7 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
         "filters": [
           {
             "pattern": {
-              "glob": "**/*.{cls,trigger}",
-              "matches": "file",
-            },
-          },
-          {
-            "pattern": {
               "glob": "**/*",
-              "matches": "folder",
             },
           },
         ],
@@ -139,14 +132,7 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
         "filters": [
           {
             "pattern": {
-              "glob": "**/*.{cls,trigger}",
-              "matches": "file",
-            },
-          },
-          {
-            "pattern": {
               "glob": "**/*",
-              "matches": "folder",
             },
           },
         ],
@@ -155,14 +141,7 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
         "filters": [
           {
             "pattern": {
-              "glob": "**/*.{cls,trigger}",
-              "matches": "file",
-            },
-          },
-          {
-            "pattern": {
               "glob": "**/*",
-              "matches": "folder",
             },
           },
         ],
@@ -279,14 +258,7 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
         "filters": [
           {
             "pattern": {
-              "glob": "**/*.{cls,trigger}",
-              "matches": "file",
-            },
-          },
-          {
-            "pattern": {
               "glob": "**/*",
-              "matches": "folder",
             },
           },
         ],
@@ -295,14 +267,7 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
         "filters": [
           {
             "pattern": {
-              "glob": "**/*.{cls,trigger}",
-              "matches": "file",
-            },
-          },
-          {
-            "pattern": {
               "glob": "**/*",
-              "matches": "folder",
             },
           },
         ],
@@ -311,14 +276,7 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
         "filters": [
           {
             "pattern": {
-              "glob": "**/*.{cls,trigger}",
-              "matches": "file",
-            },
-          },
-          {
-            "pattern": {
               "glob": "**/*",
-              "matches": "folder",
             },
           },
         ],
@@ -397,14 +355,7 @@ exports[`Capabilities Alignment Tests > Capability Feature Alignment > should ha
       "filters": [
         {
           "pattern": {
-            "glob": "**/*.{cls,trigger}",
-            "matches": "file",
-          },
-        },
-        {
-          "pattern": {
             "glob": "**/*",
-            "matches": "folder",
           },
         },
       ],
@@ -413,14 +364,7 @@ exports[`Capabilities Alignment Tests > Capability Feature Alignment > should ha
       "filters": [
         {
           "pattern": {
-            "glob": "**/*.{cls,trigger}",
-            "matches": "file",
-          },
-        },
-        {
-          "pattern": {
             "glob": "**/*",
-            "matches": "folder",
           },
         },
       ],
@@ -429,14 +373,7 @@ exports[`Capabilities Alignment Tests > Capability Feature Alignment > should ha
       "filters": [
         {
           "pattern": {
-            "glob": "**/*.{cls,trigger}",
-            "matches": "file",
-          },
-        },
-        {
-          "pattern": {
             "glob": "**/*",
-            "matches": "folder",
           },
         },
       ],
@@ -456,14 +393,7 @@ exports[`Capabilities Alignment Tests > Capability Feature Alignment > should ha
       "filters": [
         {
           "pattern": {
-            "glob": "**/*.{cls,trigger}",
-            "matches": "file",
-          },
-        },
-        {
-          "pattern": {
             "glob": "**/*",
-            "matches": "folder",
           },
         },
       ],
@@ -472,14 +402,7 @@ exports[`Capabilities Alignment Tests > Capability Feature Alignment > should ha
       "filters": [
         {
           "pattern": {
-            "glob": "**/*.{cls,trigger}",
-            "matches": "file",
-          },
-        },
-        {
-          "pattern": {
             "glob": "**/*",
-            "matches": "folder",
           },
         },
       ],
@@ -488,14 +411,7 @@ exports[`Capabilities Alignment Tests > Capability Feature Alignment > should ha
       "filters": [
         {
           "pattern": {
-            "glob": "**/*.{cls,trigger}",
-            "matches": "file",
-          },
-        },
-        {
-          "pattern": {
             "glob": "**/*",
-            "matches": "folder",
           },
         },
       ],
@@ -2072,14 +1988,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
             "filters": [
               {
                 "pattern": {
-                  "glob": "**/*.{cls,trigger}",
-                  "matches": "file",
-                },
-              },
-              {
-                "pattern": {
                   "glob": "**/*",
-                  "matches": "folder",
                 },
               },
             ],
@@ -2088,14 +1997,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
             "filters": [
               {
                 "pattern": {
-                  "glob": "**/*.{cls,trigger}",
-                  "matches": "file",
-                },
-              },
-              {
-                "pattern": {
                   "glob": "**/*",
-                  "matches": "folder",
                 },
               },
             ],
@@ -2104,14 +2006,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
             "filters": [
               {
                 "pattern": {
-                  "glob": "**/*.{cls,trigger}",
-                  "matches": "file",
-                },
-              },
-              {
-                "pattern": {
                   "glob": "**/*",
-                  "matches": "folder",
                 },
               },
             ],
@@ -2490,14 +2385,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
             "filters": [
               {
                 "pattern": {
-                  "glob": "**/*.{cls,trigger}",
-                  "matches": "file",
-                },
-              },
-              {
-                "pattern": {
                   "glob": "**/*",
-                  "matches": "folder",
                 },
               },
             ],
@@ -2506,14 +2394,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
             "filters": [
               {
                 "pattern": {
-                  "glob": "**/*.{cls,trigger}",
-                  "matches": "file",
-                },
-              },
-              {
-                "pattern": {
                   "glob": "**/*",
-                  "matches": "folder",
                 },
               },
             ],
@@ -2522,14 +2403,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
             "filters": [
               {
                 "pattern": {
-                  "glob": "**/*.{cls,trigger}",
-                  "matches": "file",
-                },
-              },
-              {
-                "pattern": {
                   "glob": "**/*",
-                  "matches": "folder",
                 },
               },
             ],
@@ -3519,14 +3393,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
               "filters": [
                 {
                   "pattern": {
-                    "glob": "**/*.{cls,trigger}",
-                    "matches": "file",
-                  },
-                },
-                {
-                  "pattern": {
                     "glob": "**/*",
-                    "matches": "folder",
                   },
                 },
               ],
@@ -3535,14 +3402,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
               "filters": [
                 {
                   "pattern": {
-                    "glob": "**/*.{cls,trigger}",
-                    "matches": "file",
-                  },
-                },
-                {
-                  "pattern": {
                     "glob": "**/*",
-                    "matches": "folder",
                   },
                 },
               ],
@@ -3551,14 +3411,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
               "filters": [
                 {
                   "pattern": {
-                    "glob": "**/*.{cls,trigger}",
-                    "matches": "file",
-                  },
-                },
-                {
-                  "pattern": {
                     "glob": "**/*",
-                    "matches": "folder",
                   },
                 },
               ],
@@ -3672,14 +3525,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
               "filters": [
                 {
                   "pattern": {
-                    "glob": "**/*.{cls,trigger}",
-                    "matches": "file",
-                  },
-                },
-                {
-                  "pattern": {
                     "glob": "**/*",
-                    "matches": "folder",
                   },
                 },
               ],
@@ -3688,14 +3534,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
               "filters": [
                 {
                   "pattern": {
-                    "glob": "**/*.{cls,trigger}",
-                    "matches": "file",
-                  },
-                },
-                {
-                  "pattern": {
                     "glob": "**/*",
-                    "matches": "folder",
                   },
                 },
               ],
@@ -3704,14 +3543,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
               "filters": [
                 {
                   "pattern": {
-                    "glob": "**/*.{cls,trigger}",
-                    "matches": "file",
-                  },
-                },
-                {
-                  "pattern": {
                     "glob": "**/*",
-                    "matches": "folder",
                   },
                 },
               ],
@@ -3779,14 +3611,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
               "filters": [
                 {
                   "pattern": {
-                    "glob": "**/*.{cls,trigger}",
-                    "matches": "file",
-                  },
-                },
-                {
-                  "pattern": {
                     "glob": "**/*",
-                    "matches": "folder",
                   },
                 },
               ],
@@ -3795,14 +3620,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
               "filters": [
                 {
                   "pattern": {
-                    "glob": "**/*.{cls,trigger}",
-                    "matches": "file",
-                  },
-                },
-                {
-                  "pattern": {
                     "glob": "**/*",
-                    "matches": "folder",
                   },
                 },
               ],
@@ -3811,14 +3629,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
               "filters": [
                 {
                   "pattern": {
-                    "glob": "**/*.{cls,trigger}",
-                    "matches": "file",
-                  },
-                },
-                {
-                  "pattern": {
                     "glob": "**/*",
-                    "matches": "folder",
                   },
                 },
               ],
@@ -3955,14 +3766,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
             "filters": [
               {
                 "pattern": {
-                  "glob": "**/*.{cls,trigger}",
-                  "matches": "file",
-                },
-              },
-              {
-                "pattern": {
                   "glob": "**/*",
-                  "matches": "folder",
                 },
               },
             ],
@@ -3971,14 +3775,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
             "filters": [
               {
                 "pattern": {
-                  "glob": "**/*.{cls,trigger}",
-                  "matches": "file",
-                },
-              },
-              {
-                "pattern": {
                   "glob": "**/*",
-                  "matches": "folder",
                 },
               },
             ],
@@ -3987,14 +3784,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
             "filters": [
               {
                 "pattern": {
-                  "glob": "**/*.{cls,trigger}",
-                  "matches": "file",
-                },
-              },
-              {
-                "pattern": {
                   "glob": "**/*",
-                  "matches": "folder",
                 },
               },
             ],
@@ -4108,14 +3898,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
             "filters": [
               {
                 "pattern": {
-                  "glob": "**/*.{cls,trigger}",
-                  "matches": "file",
-                },
-              },
-              {
-                "pattern": {
                   "glob": "**/*",
-                  "matches": "folder",
                 },
               },
             ],
@@ -4124,14 +3907,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
             "filters": [
               {
                 "pattern": {
-                  "glob": "**/*.{cls,trigger}",
-                  "matches": "file",
-                },
-              },
-              {
-                "pattern": {
                   "glob": "**/*",
-                  "matches": "folder",
                 },
               },
             ],
@@ -4140,14 +3916,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
             "filters": [
               {
                 "pattern": {
-                  "glob": "**/*.{cls,trigger}",
-                  "matches": "file",
-                },
-              },
-              {
-                "pattern": {
                   "glob": "**/*",
-                  "matches": "folder",
                 },
               },
             ],
@@ -4340,14 +4109,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
           "filters": [
             {
               "pattern": {
-                "glob": "**/*.{cls,trigger}",
-                "matches": "file",
-              },
-            },
-            {
-              "pattern": {
                 "glob": "**/*",
-                "matches": "folder",
               },
             },
           ],
@@ -4356,14 +4118,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
           "filters": [
             {
               "pattern": {
-                "glob": "**/*.{cls,trigger}",
-                "matches": "file",
-              },
-            },
-            {
-              "pattern": {
                 "glob": "**/*",
-                "matches": "folder",
               },
             },
           ],
@@ -4372,14 +4127,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
           "filters": [
             {
               "pattern": {
-                "glob": "**/*.{cls,trigger}",
-                "matches": "file",
-              },
-            },
-            {
-              "pattern": {
                 "glob": "**/*",
-                "matches": "folder",
               },
             },
           ],
@@ -4493,14 +4241,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
           "filters": [
             {
               "pattern": {
-                "glob": "**/*.{cls,trigger}",
-                "matches": "file",
-              },
-            },
-            {
-              "pattern": {
                 "glob": "**/*",
-                "matches": "folder",
               },
             },
           ],
@@ -4509,14 +4250,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
           "filters": [
             {
               "pattern": {
-                "glob": "**/*.{cls,trigger}",
-                "matches": "file",
-              },
-            },
-            {
-              "pattern": {
                 "glob": "**/*",
-                "matches": "folder",
               },
             },
           ],
@@ -4525,14 +4259,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
           "filters": [
             {
               "pattern": {
-                "glob": "**/*.{cls,trigger}",
-                "matches": "file",
-              },
-            },
-            {
-              "pattern": {
                 "glob": "**/*",
-                "matches": "folder",
               },
             },
           ],
@@ -4600,14 +4327,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
           "filters": [
             {
               "pattern": {
-                "glob": "**/*.{cls,trigger}",
-                "matches": "file",
-              },
-            },
-            {
-              "pattern": {
                 "glob": "**/*",
-                "matches": "folder",
               },
             },
           ],
@@ -4616,14 +4336,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
           "filters": [
             {
               "pattern": {
-                "glob": "**/*.{cls,trigger}",
-                "matches": "file",
-              },
-            },
-            {
-              "pattern": {
                 "glob": "**/*",
-                "matches": "folder",
               },
             },
           ],
@@ -4632,14 +4345,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
           "filters": [
             {
               "pattern": {
-                "glob": "**/*.{cls,trigger}",
-                "matches": "file",
-              },
-            },
-            {
-              "pattern": {
                 "glob": "**/*",
-                "matches": "folder",
               },
             },
           ],
@@ -4777,14 +4483,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
         "filters": [
           {
             "pattern": {
-              "glob": "**/*.{cls,trigger}",
-              "matches": "file",
-            },
-          },
-          {
-            "pattern": {
               "glob": "**/*",
-              "matches": "folder",
             },
           },
         ],
@@ -4793,14 +4492,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
         "filters": [
           {
             "pattern": {
-              "glob": "**/*.{cls,trigger}",
-              "matches": "file",
-            },
-          },
-          {
-            "pattern": {
               "glob": "**/*",
-              "matches": "folder",
             },
           },
         ],
@@ -4809,14 +4501,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
         "filters": [
           {
             "pattern": {
-              "glob": "**/*.{cls,trigger}",
-              "matches": "file",
-            },
-          },
-          {
-            "pattern": {
               "glob": "**/*",
-              "matches": "folder",
             },
           },
         ],
@@ -4933,14 +4618,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
         "filters": [
           {
             "pattern": {
-              "glob": "**/*.{cls,trigger}",
-              "matches": "file",
-            },
-          },
-          {
-            "pattern": {
               "glob": "**/*",
-              "matches": "folder",
             },
           },
         ],
@@ -4949,14 +4627,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
         "filters": [
           {
             "pattern": {
-              "glob": "**/*.{cls,trigger}",
-              "matches": "file",
-            },
-          },
-          {
-            "pattern": {
               "glob": "**/*",
-              "matches": "folder",
             },
           },
         ],
@@ -4965,14 +4636,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
         "filters": [
           {
             "pattern": {
-              "glob": "**/*.{cls,trigger}",
-              "matches": "file",
-            },
-          },
-          {
-            "pattern": {
               "glob": "**/*",
-              "matches": "folder",
             },
           },
         ],

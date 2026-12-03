@@ -34,15 +34,15 @@ const SEMANTIC_TOKENS_PROVIDER: SemanticTokensOptions = {
  * willDelete are deliberately not advertised: the server never needs to edit
  * the workspace before the operation happens.
  *
- * vscode-languageclient matches these globs against the URI's fsPath (the OLD
- * URI for renames) and stats it to honour `matches`; the rename feature caches
- * the stat in onWillRenameFiles so the moved-away path still resolves.
+ * The filters deliberately set no `matches` kind: vscode-languageclient stats
+ * the URI (the OLD URI for renames and deletes) to honour `matches`, and that
+ * path no longer exists after an undo or an external move, so the client logs
+ * "Failed to determine file type" and pops an error. One kindless `**\/*` glob
+ * forwards every file operation; the server and the client middleware ignore
+ * non-Apex URIs (folder operations match by URI prefix).
  */
 const APEX_FILE_OPERATION_FILTERS: FileOperationRegistrationOptions = {
-  filters: [
-    { pattern: { glob: '**/*.{cls,trigger}', matches: 'file' } },
-    { pattern: { glob: '**/*', matches: 'folder' } },
-  ],
+  filters: [{ pattern: { glob: '**/*' } }],
 };
 
 const APEX_FILE_OPERATIONS: FileOperationOptions = {

@@ -593,10 +593,8 @@ describe('LCSAdapter Capabilities Alignment', () => {
 
 describe('LCSAdapter initialize: workspace.fileOperations (W-23631139)', () => {
   const expectedFileOperationFilters = {
-    filters: [
-      { pattern: { glob: '**/*.{cls,trigger}', matches: 'file' } },
-      { pattern: { glob: '**/*', matches: 'folder' } },
-    ],
+    // No `matches` kind: the client would stat the (possibly already gone) URI.
+    filters: [{ pattern: { glob: '**/*' } }],
   };
 
   const initializeWith = async (
