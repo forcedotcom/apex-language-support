@@ -144,15 +144,58 @@ describe('DocumentLifecycleState (W-23631139)', () => {
       expect(state.isDeleted('file:///ws/A.clsx')).toBe(false);
     });
 
-    it('admit clears tombstones under and around the admitted URI', () => {
+    it('admit clears tombstones at or under the admitted URI', () => {
       state.markDeleted('file:///ws/dir/A.cls');
       state.markDeleted('file:///ws/other');
       expect(state.admit('file:///ws/dir')).toBe(true);
       expect(state.isDeleted('file:///ws/dir/A.cls')).toBe(false);
       expect(state.isDeleted('file:///ws/other/X.cls')).toBe(true);
-      expect(state.admit('file:///ws/other/X.cls')).toBe(true);
-      expect(state.isDeleted('file:///ws/other/Y.cls')).toBe(false);
       expect(state.admit('file:///ws/never.cls')).toBe(false);
+    });
+
+    it('admitting one child keeps the deleted folder blocking its siblings', () => {
+      state.markDeleted('file:///ws/dir');
+      expect(state.admit('file:///ws/dir/New.cls')).toBe(true);
+      expect(state.isDeleted('file:///ws/dir/New.cls')).toBe(false);
+      expect(state.isDeleted('file:///ws/dir/Old.cls')).toBe(true);
+      expect(state.isDeleted('file:///ws/dir/sub/Deep.cls')).toBe(true);
+    });
+
+    it('admitting a folder inside a deleted folder exempts only its subtree', () => {
+      state.markDeleted('file:///ws/dir');
+      state.admit('file:///ws/dir/sub');
+      expect(state.isDeleted('file:///ws/dir/sub/B.cls')).toBe(false);
+      expect(state.isDeleted('file:///ws/dir/sub/deeper/C.cls')).toBe(false);
+      expect(state.isDeleted('file:///ws/dir/Old.cls')).toBe(true);
+      expect(state.isDeleted('file:///ws/dir/sub2/D.cls')).toBe(true);
+    });
+
+    it('is idempotent for an already admitted child', () => {
+      state.markDeleted('file:///ws/dir');
+      expect(state.admit('file:///ws/dir/New.cls')).toBe(true);
+      expect(state.admit('file:///ws/dir/New.cls')).toBe(false);
+    });
+
+    it('re-deleting an admitted child blocks it again', () => {
+      state.markDeleted('file:///ws/dir');
+      state.admit('file:///ws/dir/New.cls');
+      state.markDeleted('file:///ws/dir/New.cls');
+      expect(state.isDeleted('file:///ws/dir/New.cls')).toBe(true);
+    });
+
+    it('deleting an ancestor of an admitted child blocks it again', () => {
+      state.markDeleted('file:///ws/dir');
+      state.admit('file:///ws/dir/New.cls');
+      state.markDeleted('file:///ws');
+      expect(state.isDeleted('file:///ws/dir/New.cls')).toBe(true);
+    });
+
+    it('a delete inside an admitted folder is not excused by the outer exemption', () => {
+      state.markDeleted('file:///ws/dir');
+      state.admit('file:///ws/dir/sub');
+      state.markDeleted('file:///ws/dir/sub/gone');
+      expect(state.isDeleted('file:///ws/dir/sub/gone/X.cls')).toBe(true);
+      expect(state.isDeleted('file:///ws/dir/sub/kept/Y.cls')).toBe(false);
     });
   });
 

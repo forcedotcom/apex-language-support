@@ -47,9 +47,12 @@ import {
  *
  * Deleted (or renamed-away) file and folder targets, so a late workspace-batch
  * ingest or a debounced/in-flight change cannot resurrect them. Re-admitted by
- * a create, the new side of a rename, or a didOpen/didSave. Known gap: an open
- * or save received BEFORE the delete but applied after it re-admits the URI
- * (the queue can reorder them); the client's next file event corrects it.
+ * a create, the new side of a rename, or a didOpen/didSave. Admitting a URI
+ * inside a still-deleted folder exempts only that URI (and anything under it):
+ * the folder's tombstone stays, so its deleted siblings stay blocked. Known
+ * gap: an open or save received BEFORE the delete but applied after it
+ * re-admits the URI (the queue can reorder them); the client's next file event
+ * corrects it.
  *
  * ## Open editor sessions
  *
@@ -69,6 +72,12 @@ export class DocumentLifecycleState {
 
   /** Deleted targets, each acting as an exact-URI and folder-prefix match. */
   private readonly tombstones = new Set<string>();
+
+  /**
+   * URIs re-admitted INSIDE a tombstoned folder. Each exempts itself and
+   * everything under it from the enclosing tombstone, never its siblings.
+   */
+  private readonly admittedUnderTombstone = new Set<string>();
 
   /** URIs whose editor session is open (didOpen applied, no close since). */
   private readonly openDocuments = new Set<string>();
@@ -160,15 +169,18 @@ export class DocumentLifecycleState {
   markDeleted(uri: string): void {
     this.tombstones.add(uri);
     this.workspaceDocuments.delete(uri);
+    // A fresh delete supersedes any earlier re-admission at or under it.
+    for (const admitted of [...this.admittedUnderTombstone]) {
+      if (uriIsWithin(admitted, uri)) {
+        this.admittedUnderTombstone.delete(admitted);
+      }
+    }
   }
 
   /** True when `uri` (or a folder containing it) was deleted and not re-admitted. */
   isDeleted(uri: string): boolean {
-    if (this.tombstones.size === 0) {
-      return false;
-    }
     for (const target of this.tombstones) {
-      if (uriIsWithin(uri, target)) {
+      if (uriIsWithin(uri, target) && !this.isExemptFrom(uri, target)) {
         return true;
       }
     }
@@ -177,20 +189,40 @@ export class DocumentLifecycleState {
 
   /**
    * Re-admit a URI after a positive "it exists again" signal (create, the new
-   * side of a rename, didOpen/didSave). Clears tombstones nested under `uri`
-   * (a re-created folder) and tombstones containing it (a file created inside
-   * a deleted folder implies the folder exists again).
-   * @returns true when any tombstone was cleared
+   * side of a rename, didOpen/didSave). Clears tombstones at or under `uri` (a
+   * re-created file or folder). A tombstoned folder that CONTAINS `uri` is kept
+   * and `uri` is exempted from it instead: one child existing again says
+   * nothing about its deleted siblings.
+   * @returns true when a tombstone was cleared or an exemption recorded
    */
   admit(uri: string): boolean {
-    let cleared = false;
+    let changed = false;
     for (const target of [...this.tombstones]) {
-      if (uriIsWithin(target, uri) || uriIsWithin(uri, target)) {
+      if (uriIsWithin(target, uri)) {
         this.tombstones.delete(target);
-        cleared = true;
+        changed = true;
+      } else if (uriIsWithin(uri, target) && !this.isExemptFrom(uri, target)) {
+        this.admittedUnderTombstone.add(uri);
+        changed = true;
       }
     }
-    return cleared;
+    // Exemptions nested under `uri` are now redundant.
+    for (const admitted of [...this.admittedUnderTombstone]) {
+      if (admitted !== uri && uriIsWithin(admitted, uri)) {
+        this.admittedUnderTombstone.delete(admitted);
+      }
+    }
+    return changed;
+  }
+
+  /** True when an admitted URI at or above `uri` sits inside tombstone `target`. */
+  private isExemptFrom(uri: string, target: string): boolean {
+    for (const admitted of this.admittedUnderTombstone) {
+      if (uriIsWithin(uri, admitted) && uriIsWithin(admitted, target)) {
+        return true;
+      }
+    }
+    return false;
   }
 }
 

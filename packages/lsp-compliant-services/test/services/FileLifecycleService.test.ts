@@ -186,6 +186,17 @@ describe('FileLifecycleService (W-23631139)', () => {
     service.createFiles(['file:///ws/dir/New.cls']);
     expect(lifecycle.isDeleted('file:///ws/dir/New.cls')).toBe(false);
   });
+
+  it('creating one file in a deleted folder keeps its deleted siblings blocked', async () => {
+    const { service } = make(['file:///ws/dir/Old.cls']);
+    await service.deleteFiles(['file:///ws/dir']);
+
+    service.createFiles(['file:///ws/dir/New.cls']);
+
+    // A late workspace batch carrying the deleted sibling must still be refused.
+    expect(lifecycle.isDeleted('file:///ws/dir/New.cls')).toBe(false);
+    expect(lifecycle.isDeleted('file:///ws/dir/Old.cls')).toBe(true);
+  });
 });
 
 describe('evictFilesFromRequestWorker (W-23631139)', () => {
