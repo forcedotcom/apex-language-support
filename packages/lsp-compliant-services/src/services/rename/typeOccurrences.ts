@@ -292,3 +292,14 @@ export function hasOverlappingRanges(
   }
   return false;
 }
+
+/** True when `table` declares any non-block symbol named `name` (case-insensitive). */
+export function declaresSymbolNamed(table: SymbolTable, name: string): boolean {
+  const lower = name.toLowerCase();
+  return table
+    .getAllSymbols()
+    .some(
+      (sym) =>
+        sym.kind !== SymbolKind.Block && sym.name?.toLowerCase() === lower,
+    );
+}

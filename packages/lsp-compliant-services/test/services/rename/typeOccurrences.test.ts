@@ -12,6 +12,7 @@ import {
   SymbolTable,
 } from '@salesforce/apex-lsp-parser-ast';
 import {
+  declaresSymbolNamed,
   hasOverlappingRanges,
   scanTypeOccurrences,
 } from '../../../src/services/rename/typeOccurrences';
@@ -199,6 +200,18 @@ describe('scanTypeOccurrences (W-23631144)', () => {
     const r = scan(src, 'Foo');
     expect(r.unsafe).toEqual([]);
     expect(starts(r.edits)).toEqual(['4:2']);
+  });
+});
+
+describe('declaresSymbolNamed', () => {
+  it('finds nested types, members and locals case-insensitively', () => {
+    const t = parse(
+      'public class A {\n  public class Inner {}\n  Integer val;\n  void m() { Integer loc; }\n}',
+    );
+    expect(declaresSymbolNamed(t, 'inner')).toBe(true);
+    expect(declaresSymbolNamed(t, 'VAL')).toBe(true);
+    expect(declaresSymbolNamed(t, 'loc')).toBe(true);
+    expect(declaresSymbolNamed(t, 'nope')).toBe(false);
   });
 });
 
