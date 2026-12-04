@@ -1016,6 +1016,77 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       expect(otherEdits).toBeUndefined();
     }, 120_000);
 
+    it('still edits a consumer that was opened then closed before the rename (W-23631139)', async () => {
+      // Reproduction: open the consumer, close it ("Close All Editors"), then
+      // rename from the declaring file. didClose used to delete the consumer's
+      // stored document on the data owner, so stored-document discovery
+      // (FindOccurrenceCandidates) no longer saw it: the declaration was
+      // renamed and the consumer left referencing the old name. A close now
+      // keeps a workspace file's stored text.
+      const program = Effect.gen(function* () {
+        const topology = yield* initializeTopology({
+          poolSize: 1,
+          enableResourceLoader: true,
+          logger,
+          logLevel: LOG_LEVEL,
+          compilationPoolSize: COMPILATION_POOL_SIZE,
+          compilationConcurrency: 1,
+          workerLayerFactory,
+        });
+        const dispatcher = makeWorkerDispatcher(
+          topology,
+          logger,
+          // Only the declaring file is still open in the editor.
+          (uri) => (uri === ACCOUNT_URI ? ACCOUNT_SRC : undefined),
+        );
+        wireProductionMediator(topology, dispatcher, logger);
+        yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+        for (const uri of [ACCOUNT_URI, CALLER_URI]) {
+          yield* Effect.promise(() =>
+            dispatcher.dispatch('documentOpen', {
+              document: {
+                uri,
+                languageId: 'apex',
+                version: 1,
+                getText: () => FIELD_SOURCES[uri],
+              },
+              textDocument: { uri },
+              text: FIELD_SOURCES[uri],
+            }),
+          );
+        }
+        yield* Effect.promise(() =>
+          dispatcher.dispatch('documentClose', {
+            document: { uri: CALLER_URI },
+            textDocument: { uri: CALLER_URI },
+          } as never),
+        );
+
+        const result = yield* Effect.promise(() =>
+          dispatcher.dispatch('rename', {
+            textDocument: { uri: ACCOUNT_URI },
+            position: { line: 1, character: 23 }, // on Account.total decl
+            newName: 'amount',
+            content: ACCOUNT_SRC,
+          }),
+        );
+        return { result };
+      }).pipe(Effect.scoped);
+
+      const { result } = await Effect.runPromise(program);
+      const edit = result as {
+        changes?: Record<string, Array<{ range: any; newText: string }>>;
+        error?: unknown;
+      } | null;
+      expect(edit?.error).toBeUndefined();
+      expect(edit!.changes![ACCOUNT_URI]?.length).toBeGreaterThan(0);
+      // The closed consumer is still edited: both `acct.total` usages.
+      const callerEdits = edit!.changes![CALLER_URI];
+      expect(callerEdits).toHaveLength(2);
+      callerEdits.forEach((e) => expect(e.newText).toBe('amount'));
+    }, 120_000);
+
     it('renames despite an unrelated unparseable file that never mentions the field (W-23631084 review)', async () => {
       // renameField now scans EVERY stored doc (no raw-text prefilter). The
       // phase-2 "broken candidate → decline" guard is narrowed by a LEXER check:

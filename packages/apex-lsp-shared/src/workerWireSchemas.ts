@@ -309,6 +309,16 @@ export class WorkspaceBatchIngest extends Schema.TaggedRequest<WorkspaceBatchIng
           languageId: Schema.String,
           version: Schema.Number,
           namespace: Schema.optional(Schema.String),
+          /**
+           * Coordinator editor-session epoch for `uri` when the batch was
+           * decoded (W-23631139). The data owner skips the CONTENT of an entry
+           * whose URI is open in an editor session the coordinator had not
+           * closed by then — the open buffer is authoritative — but applies it
+           * when this epoch is newer than the data owner's (the client closed
+           * the editor; the close is still in flight). Absent ⇒ an open
+           * document always wins.
+           */
+          sessionEpoch: Schema.optional(Schema.Number),
         }),
       ),
       /** W3C traceparent for distributed tracing (optional) */
@@ -376,6 +386,8 @@ export class WorkspaceBatchCompileOnDataOwner extends Schema.TaggedRequest<Works
           content: Schema.String,
           languageId: Schema.String,
           version: Schema.Number,
+          /** See WorkspaceBatchIngest entries (W-23631139). */
+          sessionEpoch: Schema.optional(Schema.Number),
         }),
       ),
       /** W3C traceparent for distributed tracing (optional) */
@@ -542,6 +554,11 @@ export const LSP_REQUEST_TYPES = [
   'prerequisiteEnrichment',
   'resolve',
   'crossFileEnrichment',
+  // Workspace file operations (W-23631139): workspace/didDeleteFiles,
+  // workspace/didRenameFiles, workspace/didCreateFiles.
+  'filesDeleted',
+  'filesRenamed',
+  'filesCreated',
 ] as const;
 
 export type LSPRequestType = (typeof LSP_REQUEST_TYPES)[number];
@@ -591,6 +608,14 @@ export class DispatchDocumentOpen extends Schema.TaggedRequest<DispatchDocumentO
       languageId: Schema.String,
       version: Schema.Number,
       content: Schema.String,
+      /**
+       * Editor-session epoch stamped by the coordinator at notification
+       * receipt (W-23631139). The data owner drops the mutation when a close
+       * for a later epoch has already been applied, so a reordered or
+       * debounced notification from an ended session cannot resurrect the
+       * URI. Absent ⇒ never rejected.
+       */
+      sessionEpoch: Schema.optional(Schema.Number),
       /** W3C traceparent for distributed tracing (optional) */
       traceContext: Schema.optional(Schema.String),
     },
@@ -612,6 +637,14 @@ export class DispatchDocumentChange extends Schema.TaggedRequest<DispatchDocumen
       // placeholder here silently drops the file out of any text-based scan
       // until the next full workspace ingest (W-23272674).
       content: Schema.String,
+      /**
+       * Editor-session epoch stamped by the coordinator at notification
+       * receipt (W-23631139). The data owner drops the mutation when a close
+       * for a later epoch has already been applied, so a reordered or
+       * debounced notification from an ended session cannot resurrect the
+       * URI. Absent ⇒ never rejected.
+       */
+      sessionEpoch: Schema.optional(Schema.Number),
       /** W3C traceparent for distributed tracing (optional) */
       traceContext: Schema.optional(Schema.String),
     },
@@ -628,6 +661,14 @@ export class DispatchDocumentSave extends Schema.TaggedRequest<DispatchDocumentS
       version: Schema.Number,
       // Full saved document text — see DispatchDocumentChange.content.
       content: Schema.String,
+      /**
+       * Editor-session epoch stamped by the coordinator at notification
+       * receipt (W-23631139). The data owner drops the mutation when a close
+       * for a later epoch has already been applied, so a reordered or
+       * debounced notification from an ended session cannot resurrect the
+       * URI. Absent ⇒ never rejected.
+       */
+      sessionEpoch: Schema.optional(Schema.Number),
       /** W3C traceparent for distributed tracing (optional) */
       traceContext: Schema.optional(Schema.String),
     },
@@ -641,6 +682,109 @@ export class DispatchDocumentClose extends Schema.TaggedRequest<DispatchDocument
     failure: DispatchError,
     payload: {
       uri: Schema.String,
+      /**
+       * Session epoch this close starts (W-23631139). Mutations stamped with an
+       * older epoch are dropped by the data owner. Absent ⇒ no epoch recorded.
+       */
+      sessionEpoch: Schema.optional(Schema.Number),
+      /** W3C traceparent for distributed tracing (optional) */
+      traceContext: Schema.optional(Schema.String),
+    },
+  },
+) {}
+
+// -- Data-owner dispatch (workspace file operations, W-23631139) -------------
+//
+// The data owner applies every file operation on its serialized write queue
+// and is idempotent: an unknown or already-deleted URI is a no-op. Deleted
+// targets are matched as files AND folders (a stored URI equal to the target
+// or nested under `<target>/`; URI string matching only). URIs on synthetic /
+// non-workspace schemes (`apexlib`, `apex-sobject`, `sf-org-metadata`) are
+// ignored. Each deleted target is tombstoned so a late workspace-batch ingest
+// or debounced change cannot bring it back; a didOpen/didSave, a create, or
+// the new side of a rename re-admits the URI.
+
+const WireFileOperationResult = Schema.Struct({
+  /**
+   * Every stored / graph URI the data owner evicted (deleted targets expanded
+   * to the stored URIs nested under them). The coordinator relays exactly this
+   * list to the request-pool workers via {@link EvictFiles}.
+   */
+  evictedUris: Schema.Array(Schema.String),
+  /** URIs whose tombstones were cleared (rename targets / created files). */
+  admittedUris: Schema.Array(Schema.String),
+});
+
+export class DispatchFilesDeleted extends Schema.TaggedRequest<DispatchFilesDeleted>()(
+  'DispatchFilesDeleted',
+  {
+    success: WireFileOperationResult,
+    failure: DispatchError,
+    payload: {
+      uris: Schema.Array(Schema.String),
+      /** W3C traceparent for distributed tracing (optional) */
+      traceContext: Schema.optional(Schema.String),
+    },
+  },
+) {}
+
+/**
+ * Rename / move contract: inside ONE data-owner write, every `oldUri` is
+ * evicted exactly as {@link DispatchFilesDeleted} would (strictly BEFORE any
+ * ingest of a new URI — required for case-only renames, where old and new may
+ * normalize to the same graph key), then every `newUri` is admitted (its
+ * tombstones cleared). This message carries NO content: the renamed file's
+ * text is supplied afterwards by the client as a one-file
+ * `WorkspaceBatchIngest` for `newUri` (followed by the usual
+ * `WorkspaceBatchCompileOnDataOwner`), or by a didOpen if the editor reopens
+ * it. Until then the new URI is simply absent.
+ */
+export class DispatchFilesRenamed extends Schema.TaggedRequest<DispatchFilesRenamed>()(
+  'DispatchFilesRenamed',
+  {
+    success: WireFileOperationResult,
+    failure: DispatchError,
+    payload: {
+      files: Schema.Array(
+        Schema.Struct({ oldUri: Schema.String, newUri: Schema.String }),
+      ),
+      /** W3C traceparent for distributed tracing (optional) */
+      traceContext: Schema.optional(Schema.String),
+    },
+  },
+) {}
+
+/**
+ * Created files/folders: re-admit the URIs (clear tombstones) so a following
+ * one-file `WorkspaceBatchIngest` for them is accepted. Content is supplied by
+ * that ingest; this message stores nothing.
+ */
+export class DispatchFilesCreated extends Schema.TaggedRequest<DispatchFilesCreated>()(
+  'DispatchFilesCreated',
+  {
+    success: WireFileOperationResult,
+    failure: DispatchError,
+    payload: {
+      uris: Schema.Array(Schema.String),
+      /** W3C traceparent for distributed tracing (optional) */
+      traceContext: Schema.optional(Schema.String),
+    },
+  },
+) {}
+
+/**
+ * Request-pool eviction, broadcast by the coordinator to EVERY request-pool
+ * worker after the data owner applied a delete / rename. Each worker drops the
+ * URIs from its persistent local symbol manager, its full-detail cursor cache
+ * and its local document copies. Idempotent.
+ */
+export class EvictFiles extends Schema.TaggedRequest<EvictFiles>()(
+  'EvictFiles',
+  {
+    success: Schema.Struct({ evicted: Schema.Number }),
+    failure: DispatchError,
+    payload: {
+      uris: Schema.Array(Schema.String),
       /** W3C traceparent for distributed tracing (optional) */
       traceContext: Schema.optional(Schema.String),
     },
@@ -784,6 +928,13 @@ export class DispatchRename extends Schema.TaggedRequest<DispatchRename>()(
       textDocument: WireTextDocumentId,
       position: WirePosition,
       newName: Schema.String,
+      /** Client workspaceEdit capabilities; gates RenameFile ops (W-23631139). */
+      workspaceEditCapabilities: Schema.optional(
+        Schema.Struct({
+          documentChanges: Schema.optional(Schema.Boolean),
+          resourceOperations: Schema.optional(Schema.Array(Schema.String)),
+        }),
+      ),
       // Live (possibly unsaved) document text, threaded in for the same reason
       // as DispatchReferences: the stateless request-pool worker has no document
       // in local storage unless we pass the text, so cursor→symbol resolution
@@ -1382,6 +1533,9 @@ export const DataOwnerTags = [
   'DispatchDocumentChange',
   'DispatchDocumentSave',
   'DispatchDocumentClose',
+  'DispatchFilesDeleted',
+  'DispatchFilesRenamed',
+  'DispatchFilesCreated',
   'CompileDocument',
 ] as const;
 export type DataOwnerTag = (typeof DataOwnerTags)[number];
@@ -1406,6 +1560,7 @@ export const LspRequestTags = [
   'DispatchDiagnostic',
   'DispatchCrossFileEnrichment',
   'DispatchGenericLspRequest',
+  'EvictFiles',
 ] as const;
 export type LspRequestTag = (typeof LspRequestTags)[number];
 
@@ -1470,6 +1625,9 @@ export type DataOwnerRequest =
   | DispatchDocumentChange
   | DispatchDocumentSave
   | DispatchDocumentClose
+  | DispatchFilesDeleted
+  | DispatchFilesRenamed
+  | DispatchFilesCreated
   | CompileDocument;
 
 /** Request types the coordinator may send to an LSP-request pool worker */
@@ -1491,7 +1649,8 @@ export type LspRequestMessage =
   | DispatchCodeLens
   | DispatchDiagnostic
   | DispatchCrossFileEnrichment
-  | DispatchGenericLspRequest;
+  | DispatchGenericLspRequest
+  | EvictFiles;
 
 /** Request types the coordinator may send to a resource-loader worker */
 export type ResourceLoaderRequest =

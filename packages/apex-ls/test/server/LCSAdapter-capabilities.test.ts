@@ -10,6 +10,7 @@ import type { Mock, Mocked } from 'vitest';
 import { vi } from 'vitest';
 import { LCSAdapter } from '../../src/server/LCSAdapter';
 import { LSPConfigurationManager } from '@salesforce/apex-lsp-shared';
+import { BackgroundProcessingInitializationService } from '@salesforce/apex-lsp-compliant-services';
 import {
   ClientCapabilities,
   ServerCapabilities,
@@ -38,6 +39,7 @@ vi.mock('@salesforce/apex-lsp-shared', () => ({
     tokenModifiers: [],
   },
   runWithSpan: vi.fn((_name: string, fn: () => any) => fn()),
+  negotiateSemanticTokensProvider: vi.fn((provider: unknown) => provider),
   LSP_SPAN_NAMES: {},
   CommandPerformanceAggregator: class {
     record = vi.fn();
@@ -587,4 +589,97 @@ describe('LCSAdapter Capabilities Alignment', () => {
       );
     });
   });
+});
+
+describe('LCSAdapter initialize: workspace.fileOperations (W-23631139)', () => {
+  const expectedFileOperationFilters = {
+    // No `matches` kind: the client would stat the (possibly already gone) URI.
+    filters: [{ pattern: { glob: '**/*' } }],
+  };
+
+  const initializeWith = async (
+    capabilities: ServerCapabilities,
+  ): Promise<ServerCapabilities> => {
+    const configManager = {
+      getCapabilities: vi.fn().mockReturnValue(capabilities),
+      setInitialSettings: vi.fn(),
+      setClientCapabilities: vi.fn(),
+      setConnection: vi.fn(),
+      syncCapabilitiesWithSettings: vi.fn(),
+      getCapabilitiesManager: vi.fn().mockReturnValue({
+        getMode: vi.fn().mockReturnValue('production'),
+        getFeatureStates: vi.fn().mockReturnValue({}),
+      }),
+      getSettings: vi.fn().mockReturnValue({
+        apex: { environment: { additionalDocumentSchemes: undefined } },
+      }),
+    };
+    (LSPConfigurationManager.getInstance as Mock).mockReturnValue(
+      configManager,
+    );
+    // @ts-expect-error - private constructor, intentional direct construction
+    const adapter = new LCSAdapter({
+      connection: mockConnection,
+      logger: {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        log: vi.fn(),
+        alwaysLog: vi.fn(),
+      },
+    });
+    // Topology bring-up and handler registration are covered elsewhere; this
+    // pins only the capability shape returned to the client.
+    vi.spyOn(adapter as any, 'startWorkerTopologyIfEnabled').mockResolvedValue(
+      undefined,
+    );
+    vi.spyOn(adapter as any, 'setupProtocolHandlers').mockImplementation(
+      () => undefined,
+    );
+    vi.spyOn(adapter as any, 'registerHoverHandler').mockImplementation(
+      () => undefined,
+    );
+    vi.spyOn(
+      BackgroundProcessingInitializationService,
+      'getInstance',
+    ).mockReturnValue({ initialize: vi.fn() } as any);
+    const result = await (adapter as any).handleInitialize({
+      processId: null,
+      rootUri: null,
+      capabilities: {},
+    });
+    return result.capabilities;
+  };
+
+  it.each(['production', 'productionDesktop', 'development'] as const)(
+    'advertises didCreate/didRename/didDelete filters statically (%s)',
+    async (mode) => {
+      const actual = await vi.importActual<
+        typeof import('@salesforce/apex-lsp-shared')
+      >('@salesforce/apex-lsp-shared');
+      const result = await initializeWith(
+        actual.CAPABILITIES_CONFIGURATION[mode],
+      );
+
+      expect(result.workspace?.fileOperations).toEqual({
+        didCreate: expectedFileOperationFilters,
+        didRename: expectedFileOperationFilters,
+        didDelete: expectedFileOperationFilters,
+      });
+      // No scheme: file: (desktop) and memfs:/web URIs must both match.
+      for (const filter of result.workspace!.fileOperations!.didRename!
+        .filters) {
+        expect(filter.scheme).toBeUndefined();
+      }
+      // The server never edits the workspace ahead of a file operation.
+      for (const key of ['willCreate', 'willRename', 'willDelete']) {
+        expect(result.workspace?.fileOperations).not.toHaveProperty(key);
+      }
+      expect(result.workspace?.workspaceFolders).toEqual({
+        supported: true,
+        changeNotifications: true,
+      });
+    },
+  );
 });

@@ -101,6 +101,8 @@ const mockConnection: MockConnection & {
   workspace?: {
     onDidChangeWorkspaceFolders?: Mock;
     onDidDeleteFiles?: Mock;
+    onDidRenameFiles?: Mock;
+    onDidCreateFiles?: Mock;
   };
   client?: {
     register?: Mock;
@@ -145,6 +147,8 @@ const mockConnection: MockConnection & {
   workspace: {
     onDidChangeWorkspaceFolders: vi.fn(),
     onDidDeleteFiles: vi.fn(),
+    onDidRenameFiles: vi.fn(),
+    onDidCreateFiles: vi.fn(),
   },
   client: {
     register: vi.fn(),

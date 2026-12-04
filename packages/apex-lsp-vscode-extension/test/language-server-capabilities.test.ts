@@ -259,6 +259,7 @@ describe('VSCode Extension Capabilities Alignment', () => {
           executeCommand: productionCaps.workspace?.executeCommand,
           configuration: productionCaps.workspace?.configuration,
           workspaceFolders: productionCaps.workspace?.workspaceFolders,
+          fileOperations: productionCaps.workspace?.fileOperations,
         },
         development: {
           applyEdit: developmentCaps.workspace?.applyEdit,
@@ -271,6 +272,7 @@ describe('VSCode Extension Capabilities Alignment', () => {
           executeCommand: developmentCaps.workspace?.executeCommand,
           configuration: developmentCaps.workspace?.configuration,
           workspaceFolders: developmentCaps.workspace?.workspaceFolders,
+          fileOperations: developmentCaps.workspace?.fileOperations,
         },
       };
 

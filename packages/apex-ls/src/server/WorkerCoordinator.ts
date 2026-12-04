@@ -58,6 +58,10 @@ import {
   DispatchDocumentChange,
   DispatchDocumentSave,
   DispatchDocumentClose,
+  DispatchFilesDeleted,
+  DispatchFilesRenamed,
+  DispatchFilesCreated,
+  EvictFiles,
   DispatchGenericLspRequest,
   type LSPRequestType,
   type LoggerInterface,
@@ -66,6 +70,7 @@ import {
   type ResourceLoaderRequest,
   type WorkerRole,
   type MissingArtifactPayload,
+  LSPConfigurationManager,
 } from '@salesforce/apex-lsp-shared';
 import type {
   WorkerDispatchStrategy,
@@ -76,6 +81,7 @@ import type {
   WorkerDispatchArgs,
   WorkerDispatchResult,
 } from '@salesforce/apex-lsp-compliant-services';
+import { extractWorkspaceEditCapabilities } from '@salesforce/apex-lsp-compliant-services';
 import { injectTraceContextFromOtelSpan } from './traceContextInjection';
 
 // ---------------------------------------------------------------------------
@@ -745,6 +751,11 @@ const DISPATCH_ROUTING: Record<LSPRequestType, DispatchTarget> = {
   documentSave: 'dataOwner',
   documentClose: 'dataOwner',
   documentLoad: 'coordinatorOnly',
+  // workspace file operations (W-23631139): applied by the data owner, then
+  // relayed as an EvictFiles broadcast to every request-pool worker.
+  filesDeleted: 'dataOwner',
+  filesRenamed: 'dataOwner',
+  filesCreated: 'dataOwner',
   // LSP protocol operations
   // File-scoped symbol readers run on the request pool (each loads the file's
   // subset) so the coordinator holds no symbols.
@@ -808,6 +819,8 @@ export interface BatchIngestEntry {
   languageId: string;
   version: number;
   namespace?: string;
+  /** Coordinator session epoch at decode (W-23631139); see WorkspaceBatchIngest. */
+  sessionEpoch?: number;
 }
 
 /** Callbacks that parameterize the dispatcher for different transport backends. */
@@ -822,7 +835,19 @@ interface DispatcherCallbacks {
   readonly compilationPoolSize: number;
   readonly getDocumentContent?: (uri: string) => string | undefined;
   readonly getDocumentVersion?: (uri: string) => number | undefined;
+  /**
+   * Deliver one message to EVERY request-pool worker (W-23631139 eviction).
+   * When absent, the dispatcher falls back to `poolSize` concurrent pool
+   * dispatches, which reaches each worker only on a best-effort basis.
+   */
+  readonly broadcastToPool?: (msg: LspRequestMessage) => Promise<unknown>;
 }
+
+const FILE_OPERATION_TYPES: ReadonlySet<LSPRequestType> = new Set([
+  'filesDeleted',
+  'filesRenamed',
+  'filesCreated',
+]);
 
 /**
  * Core factory — creates a WorkerDispatchStrategy from transport callbacks.
@@ -979,10 +1004,51 @@ function createDispatcher(
         // result if a newer mutation wins while compilation is in flight.
         // A failed store is terminal for this dispatch: compiling content the
         // authoritative owner did not accept cannot produce a valid commit.
-        await callbacks.sendToDataOwner(dataOwnerMsg);
+        const stored = (await callbacks.sendToDataOwner(dataOwnerMsg)) as
+          { accepted?: boolean } | undefined;
+        // The data owner declines a mutation from an editor session that has
+        // already been closed (stale session epoch, W-23631139). Compiling it
+        // anyway would commit symbols for text the owner refused to store.
+        if (stored?.accepted === false) {
+          logger.debug(
+            () =>
+              `[WorkerDispatch] dataOwner declined stale ${type}; skipping compile`,
+          );
+          return stored as WorkerDispatchResult<T>;
+        }
         return callbacks.sendToDataOwner(compileMsg) as Promise<
           WorkerDispatchResult<T>
         >;
+      }
+
+      if (FILE_OPERATION_TYPES.has(type)) {
+        // The data owner applies the operation on its write queue and reports
+        // the exact URIs it evicted; the coordinator only routes, then relays
+        // that list to every request-pool worker so none keeps resolving
+        // against a deleted file's symbols or text.
+        const msg = buildDataOwnerMessage(type, params);
+        injectTraceContextIntoMessage(
+          msg as unknown as Record<string, unknown>,
+        );
+        logger.debug(() => `[WorkerDispatch] → dataOwner: ${type}`);
+        const outcome = (await callbacks.sendToDataOwner(msg)) as {
+          evictedUris?: readonly string[];
+        };
+        const evictedUris = [...(outcome?.evictedUris ?? [])];
+        if (evictedUris.length > 0) {
+          const evict = new EvictFiles({ uris: evictedUris });
+          injectTraceContextIntoMessage(
+            evict as unknown as Record<string, unknown>,
+          );
+          await (callbacks.broadcastToPool
+            ? callbacks.broadcastToPool(evict)
+            : Promise.all(
+                Array.from({ length: Math.max(1, callbacks.poolSize) }, () =>
+                  callbacks.dispatchToPool(evict),
+                ),
+              ));
+        }
+        return outcome as WorkerDispatchResult<T>;
       }
 
       if (DATA_OWNER_TYPES.has(type)) {
@@ -1085,6 +1151,7 @@ function createDispatcher(
           content: string;
           languageId: string;
           version: number;
+          sessionEpoch?: number;
         }>;
         traceContext?: string;
       }) => {
@@ -1303,6 +1370,14 @@ export function makeWorkerDispatcher(
       },
       sendBatch: (msg) =>
         Effect.runPromise(topology.dataOwner.executeEffect(msg)),
+      broadcastToPool: (msg) =>
+        Effect.runPromise(
+          topology.requestPool.broadcast(msg) as Effect.Effect<
+            void,
+            unknown,
+            never
+          >,
+        ),
       poolSize: topology.requestPoolSize,
       hasResourceLoader: topology.resourceLoader !== null,
       compilationPoolSize: topology.compilationPoolSize,
@@ -1358,6 +1433,11 @@ interface DocumentEventParams {
   };
   readonly textDocument?: { readonly uri: string; readonly version?: number };
   readonly text?: string;
+  /**
+   * Editor-session epoch stamped at notification receipt (W-23631139); see
+   * DocumentLifecycleState in lsp-compliant-services.
+   */
+  readonly sessionEpoch?: number;
 }
 
 type SemanticTokensParams = EnrichmentParams & {
@@ -1398,6 +1478,7 @@ function buildDataOwnerMessage(
         languageId: p.document?.languageId ?? 'apex',
         version: p.document?.version ?? 0,
         content: p.document?.getText?.() ?? p.text ?? '',
+        sessionEpoch: p.sessionEpoch,
       });
     case 'documentChange':
       return new DispatchDocumentChange({
@@ -1409,20 +1490,45 @@ function buildDataOwnerMessage(
         // like find-references' lexical prefilter) rather than a blank
         // placeholder (W-23272674).
         content: p.document?.getText?.() ?? p.text ?? '',
+        sessionEpoch: p.sessionEpoch,
       });
     case 'documentSave':
       return new DispatchDocumentSave({
         uri: p.document?.uri ?? p.textDocument?.uri ?? '',
         version: p.document?.version ?? 0,
         content: p.document?.getText?.() ?? p.text ?? '',
+        sessionEpoch: p.sessionEpoch,
       });
     case 'documentClose':
       return new DispatchDocumentClose({
         uri: p.document?.uri ?? p.textDocument?.uri ?? '',
+        sessionEpoch: p.sessionEpoch,
+      });
+    case 'filesDeleted':
+      return new DispatchFilesDeleted({
+        uris: fileOperationUris(params),
+      });
+    case 'filesCreated':
+      return new DispatchFilesCreated({
+        uris: fileOperationUris(params),
+      });
+    case 'filesRenamed':
+      return new DispatchFilesRenamed({
+        files: (
+          (params as { files?: Array<{ oldUri: string; newUri: string }> })
+            .files ?? []
+        ).map(({ oldUri, newUri }) => ({ oldUri, newUri })),
       });
     default:
       throw new Error(`No data-owner mapping for request type: ${type}`);
   }
+}
+
+/** URIs of a DeleteFilesParams / CreateFilesParams payload. */
+function fileOperationUris(params: unknown): string[] {
+  return ((params as { files?: Array<{ uri: string }> }).files ?? []).map(
+    (file) => file.uri,
+  );
 }
 
 function buildCompileMessage(
@@ -1520,6 +1626,9 @@ function buildLspRequestMessage(
         textDocument: { uri: rn.textDocument.uri },
         position: rn.position,
         newName: rn.newName,
+        workspaceEditCapabilities: extractWorkspaceEditCapabilities(
+          LSPConfigurationManager.getInstance().getClientCapabilities(),
+        ),
         // Same as DispatchReferences: the pool worker resolves the cursor to a
         // symbol via its local document, so carry the live text or the rename
         // scan finds nothing on the pool.
