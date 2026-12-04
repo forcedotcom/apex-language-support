@@ -3236,14 +3236,14 @@ const requestHandlers = {
   // this parses the cursor file standalone rather than running the workspace
   // scan (which would surface same-named locals in other files). A cursor that
   // doesn't resolve to a renamable local returns `null` (LSP: "nothing to
-  // rename"); the field/method/type kinds land in later groups.
+  // rename"). Field, method and top-level type (and constructor) renames are
+  // resolved by the same chain (local → field → method → type).
   DispatchRename: requestHandler<RenameReq>('DispatchRename', (svc, req) =>
     svc.renameService.resolveRename(req),
   ),
-  // Generalized prepareRename (W-23631152): local → field → method, mirroring
-  // the DispatchRename resolve chain so F2 opens the rename box on every kind
-  // that rename can service. TYPE prepareRename is deferred to Group 6
-  // (renameType).
+  // Generalized prepareRename (W-23631152): local → field → method → type,
+  // mirroring the DispatchRename resolve chain so F2 opens the rename box on
+  // every kind that rename can service.
   DispatchPrepareRename: requestHandler<PositionReq>(
     'DispatchPrepareRename',
     (svc, req) => svc.renameService.resolvePrepareRename(req),
