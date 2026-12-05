@@ -72,7 +72,7 @@
   "devDependencies": {
     "@commitlint/cli": "^20.5.3",
     "@commitlint/config-conventional": "^20.5.3",
-    "@effect/language-service": "^0.87.2",
+    "@effect/language-service": "^0.87.5",
     "@semantic-release/changelog": "^6.0.3",
     "@semantic-release/git": "^10.0.1",
     "@tony.ganchev/eslint-plugin-header": "^3.4.4",
