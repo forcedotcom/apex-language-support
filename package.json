@@ -111,7 +111,7 @@
   },
   "optionalDependencies": {
     "@rollup/rollup-linux-x64-gnu": "^4.67.5",
-    "@rollup/rollup-linux-x64-musl": "^4.66.0"
+    "@rollup/rollup-linux-x64-musl": "^4.68.8"
   },
   "dependencies": {
     "vscode-languageserver-protocol": "3.17.5",
