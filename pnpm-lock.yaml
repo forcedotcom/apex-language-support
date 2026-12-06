@@ -705,8 +705,8 @@ importers:
   packages/apex-parser-ast:
     dependencies:
       '@apexdevtools/apex-parser':
-        specifier: 5.2.0
-        version: 5.2.0
+        specifier: 5.3.0
+        version: 5.3.0
       '@protobuf-ts/runtime':
         specifier: ^2.9.4
         version: 2.11.1
@@ -761,8 +761,8 @@ importers:
   packages/lsp-compliant-services:
     dependencies:
       '@apexdevtools/apex-parser':
-        specifier: 5.2.0
-        version: 5.2.0
+        specifier: 5.3.0
+        version: 5.3.0
       '@salesforce/apex-lsp-parser-ast':
         specifier: workspace:*
         version: link:../apex-parser-ast
@@ -809,8 +809,8 @@ packages:
   '@actions/io@3.0.2':
     resolution: {integrity: sha512-nRBchcMM+QK1pdjO7/idu86rbJI5YHUKCvKs0KxnSYbVe3F51UfGxuZX4Qy/fWlp6l7gWFwIkrOzN+oUK03kfw==}
 
-  '@apexdevtools/apex-parser@5.2.0':
-    resolution: {integrity: sha512-6OwE46CAi6Y8q1Wz1k5dMrQR/awPqI4ryXcgYZaVx4tMUbfv4+n2ezUF7Tm0EOypXleuPwKqaZuDxlP486HXlA==}
+  '@apexdevtools/apex-parser@5.3.0':
+    resolution: {integrity: sha512-+5AjYajC/C1ch46BjGi4rTov/EcmEeEjzmSaXmb847G7myy9xk4ATYwRpCBPUIMPQkzjVpimDt7dZ/q5o3LcBw==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
     bundledDependencies:
       - antlr4
@@ -6940,7 +6940,7 @@ snapshots:
 
   '@actions/io@3.0.2': {}
 
-  '@apexdevtools/apex-parser@5.2.0': {}
+  '@apexdevtools/apex-parser@5.3.0': {}
 
   '@asamuzakjp/css-color@3.2.0':
     dependencies:
