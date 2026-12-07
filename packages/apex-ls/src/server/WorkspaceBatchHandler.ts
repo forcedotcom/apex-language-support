@@ -234,6 +234,7 @@ export type BatchIngestionDispatcher = (
     languageId: string;
     version: number;
     namespace?: string;
+    sessionEpoch?: number;
   }>,
 ) => Promise<{ processedCount: number }>;
 
@@ -292,6 +293,7 @@ export type DataOwnerCompileDispatcher = (params: {
     languageId: string;
     version: number;
     namespace?: string;
+    sessionEpoch?: number;
   }>;
   traceContext?: string;
 }) => Promise<{ compiledCount: number; errorCount: number; elapsedMs: number }>;
@@ -332,6 +334,23 @@ export function getCrossFileEnrichmentDispatcher(): CrossFileEnrichmentDispatche
 
 let ingestionCompleteCallback: (() => void) | null = null;
 
+/**
+ * Resolves the editor-session epoch the coordinator currently holds for a URI
+ * (W-23631139). Every decoded entry is stamped with it so the data owner can
+ * tell an ingest of a document the client has since CLOSED (apply: the
+ * on-disk text is authoritative again) from one racing an editor session that
+ * is still OPEN (skip: the open buffer is authoritative). Null ⇒ unstamped.
+ */
+export type BatchSessionEpochResolver = (uri: string) => number;
+
+let sessionEpochResolver: BatchSessionEpochResolver | null = null;
+
+export function setBatchSessionEpochResolver(
+  resolver: BatchSessionEpochResolver | null,
+): void {
+  sessionEpochResolver = resolver;
+}
+
 export function setIngestionCompleteCallback(cb: () => void): void {
   ingestionCompleteCallback = cb;
 }
@@ -360,6 +379,8 @@ type BatchEntry = {
   languageId: string;
   version: number;
   namespace?: string;
+  /** See {@link setBatchSessionEpochResolver}. */
+  sessionEpoch?: number;
 };
 
 function extractBatchEntries(compressedDataBase64: string): BatchEntry[] {
@@ -451,7 +472,9 @@ function processStoredBatches(
             `[BATCH-PROCESSING] Processing ${batches.length} stored batches for session ${sessionId}`,
         );
 
-        const entries = yield* decodeBatches(batches, logger);
+        const entries = stampSessionEpochs(
+          yield* decodeBatches(batches, logger),
+        );
         // The decoded entries now own the source content. Release the now
         // redundant base64/ZIP session payload before compilation begins.
         batchStorage.removeSession(sessionId);
@@ -528,6 +551,22 @@ function processStoredBatches(
       }),
     ),
   );
+}
+
+/**
+ * Stamp each entry with the coordinator's current session epoch for its URI.
+ * Stamped at decode time rather than request receipt: epochs only grow, and a
+ * close seen by then still means the on-disk text is authoritative.
+ */
+function stampSessionEpochs(entries: BatchEntry[]): BatchEntry[] {
+  const resolve = sessionEpochResolver;
+  if (!resolve) {
+    return entries;
+  }
+  return entries.map((entry) => ({
+    ...entry,
+    sessionEpoch: resolve(entry.uri),
+  }));
 }
 
 function decodeBatches(

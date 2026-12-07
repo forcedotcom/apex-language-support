@@ -34,6 +34,7 @@ import { getOrgArtifactSourceDocumentSelectors } from './services/org-artifact-f
 import type { TextDocumentFilter } from 'vscode-languageserver-protocol';
 import type { CodeLensCallbackRegistry } from '@salesforce/apex-lsp-client';
 import { createLanguageClientMiddleware } from './languageClientMiddleware';
+import type { WorkspaceFileSyncMiddleware } from './workspaceFileSync';
 
 /**
  * Determines debug options based on VS Code configuration
@@ -312,6 +313,7 @@ export const createServerOptions = (
 export const createClientOptions = (
   initializationOptions: ApexLanguageServerSettings,
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
+  workspaceFileSync?: WorkspaceFileSyncMiddleware,
 ): LanguageClientOptions => {
   const rawChannel = getWorkerServerOutputChannel();
   // The shared selector builder returns only text-document filters for this
@@ -332,7 +334,10 @@ export const createClientOptions = (
       error: handleClientError,
       closed: () => handleClientClosed(),
     },
-    middleware: createLanguageClientMiddleware(codeLensCallbacks),
+    middleware: createLanguageClientMiddleware(
+      codeLensCallbacks,
+      workspaceFileSync,
+    ),
     initializationOptions,
     workspaceFolder: vscode.workspace.workspaceFolders?.[0],
   };

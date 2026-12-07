@@ -75,6 +75,9 @@ const expected: Record<
     priority: Priority.Normal,
     enrichmentRequirement: 'none',
   },
+  filesDeleted: { priority: Priority.Immediate, enrichmentRequirement: 'none' },
+  filesRenamed: { priority: Priority.Immediate, enrichmentRequirement: 'none' },
+  filesCreated: { priority: Priority.Immediate, enrichmentRequirement: 'none' },
 };
 
 describe('LSP request matrix consumers', () => {

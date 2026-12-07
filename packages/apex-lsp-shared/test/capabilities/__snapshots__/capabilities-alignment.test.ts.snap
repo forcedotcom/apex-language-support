@@ -118,6 +118,35 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
   "typeDefinitionProvider": undefined,
   "typeHierarchyProvider": undefined,
   "workspace": {
+    "fileOperations": {
+      "didCreate": {
+        "filters": [
+          {
+            "pattern": {
+              "glob": "**/*",
+            },
+          },
+        ],
+      },
+      "didDelete": {
+        "filters": [
+          {
+            "pattern": {
+              "glob": "**/*",
+            },
+          },
+        ],
+      },
+      "didRename": {
+        "filters": [
+          {
+            "pattern": {
+              "glob": "**/*",
+            },
+          },
+        ],
+      },
+    },
     "workspaceFolders": {
       "changeNotifications": true,
       "supported": true,
@@ -224,6 +253,35 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
   "typeDefinitionProvider": undefined,
   "typeHierarchyProvider": undefined,
   "workspace": {
+    "fileOperations": {
+      "didCreate": {
+        "filters": [
+          {
+            "pattern": {
+              "glob": "**/*",
+            },
+          },
+        ],
+      },
+      "didDelete": {
+        "filters": [
+          {
+            "pattern": {
+              "glob": "**/*",
+            },
+          },
+        ],
+      },
+      "didRename": {
+        "filters": [
+          {
+            "pattern": {
+              "glob": "**/*",
+            },
+          },
+        ],
+      },
+    },
     "workspaceFolders": {
       "changeNotifications": true,
       "supported": true,
@@ -292,6 +350,35 @@ exports[`Capabilities Alignment Tests > Capability Feature Alignment > should ha
 
 exports[`Capabilities Alignment Tests > Capability Feature Alignment > should have consistent workspace capabilities > development-workspace-capabilities 1`] = `
 {
+  "fileOperations": {
+    "didCreate": {
+      "filters": [
+        {
+          "pattern": {
+            "glob": "**/*",
+          },
+        },
+      ],
+    },
+    "didDelete": {
+      "filters": [
+        {
+          "pattern": {
+            "glob": "**/*",
+          },
+        },
+      ],
+    },
+    "didRename": {
+      "filters": [
+        {
+          "pattern": {
+            "glob": "**/*",
+          },
+        },
+      ],
+    },
+  },
   "workspaceFolders": {
     "changeNotifications": true,
     "supported": true,
@@ -301,6 +388,35 @@ exports[`Capabilities Alignment Tests > Capability Feature Alignment > should ha
 
 exports[`Capabilities Alignment Tests > Capability Feature Alignment > should have consistent workspace capabilities > production-workspace-capabilities 1`] = `
 {
+  "fileOperations": {
+    "didCreate": {
+      "filters": [
+        {
+          "pattern": {
+            "glob": "**/*",
+          },
+        },
+      ],
+    },
+    "didDelete": {
+      "filters": [
+        {
+          "pattern": {
+            "glob": "**/*",
+          },
+        },
+      ],
+    },
+    "didRename": {
+      "filters": [
+        {
+          "pattern": {
+            "glob": "**/*",
+          },
+        },
+      ],
+    },
+  },
   "workspaceFolders": {
     "changeNotifications": true,
     "supported": true,
@@ -500,6 +616,12 @@ exports[`Capabilities Alignment Tests > Client Capabilities Configuration > shou
       "executeCommand": {
         "dynamicRegistration": true,
       },
+      "fileOperations": {
+        "didCreate": true,
+        "didDelete": true,
+        "didRename": true,
+        "dynamicRegistration": true,
+      },
       "symbol": {
         "dynamicRegistration": true,
         "symbolKind": {
@@ -672,6 +794,12 @@ exports[`Capabilities Alignment Tests > Client Capabilities Configuration > shou
         "dynamicRegistration": true,
       },
       "executeCommand": {
+        "dynamicRegistration": true,
+      },
+      "fileOperations": {
+        "didCreate": true,
+        "didDelete": true,
+        "didRename": true,
         "dynamicRegistration": true,
       },
       "symbol": {
@@ -913,6 +1041,12 @@ exports[`Capabilities Alignment Tests > Client Capabilities Configuration > shou
     "executeCommand": {
       "dynamicRegistration": true,
     },
+    "fileOperations": {
+      "didCreate": true,
+      "didDelete": true,
+      "didRename": true,
+      "dynamicRegistration": true,
+    },
     "symbol": {
       "dynamicRegistration": true,
       "symbolKind": {
@@ -1088,6 +1222,12 @@ exports[`Capabilities Alignment Tests > Client Capabilities Configuration > shou
       "dynamicRegistration": true,
     },
     "executeCommand": {
+      "dynamicRegistration": true,
+    },
+    "fileOperations": {
+      "didCreate": true,
+      "didDelete": true,
+      "didRename": true,
       "dynamicRegistration": true,
     },
     "symbol": {
@@ -1328,6 +1468,12 @@ exports[`Capabilities Alignment Tests > Client Capabilities Configuration > shou
     "executeCommand": {
       "dynamicRegistration": true,
     },
+    "fileOperations": {
+      "didCreate": true,
+      "didDelete": true,
+      "didRename": true,
+      "dynamicRegistration": true,
+    },
     "symbol": {
       "dynamicRegistration": true,
       "symbolKind": {
@@ -1503,6 +1649,12 @@ exports[`Capabilities Alignment Tests > Client Capabilities Configuration > shou
       "dynamicRegistration": true,
     },
     "executeCommand": {
+      "dynamicRegistration": true,
+    },
+    "fileOperations": {
+      "didCreate": true,
+      "didDelete": true,
+      "didRename": true,
       "dynamicRegistration": true,
     },
     "symbol": {
@@ -1684,6 +1836,12 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
         "executeCommand": {
           "dynamicRegistration": true,
         },
+        "fileOperations": {
+          "didCreate": true,
+          "didDelete": true,
+          "didRename": true,
+          "dynamicRegistration": true,
+        },
         "symbol": {
           "dynamicRegistration": true,
           "symbolKind": {
@@ -1825,6 +1983,35 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
       "typeDefinitionProvider": undefined,
       "typeHierarchyProvider": undefined,
       "workspace": {
+        "fileOperations": {
+          "didCreate": {
+            "filters": [
+              {
+                "pattern": {
+                  "glob": "**/*",
+                },
+              },
+            ],
+          },
+          "didDelete": {
+            "filters": [
+              {
+                "pattern": {
+                  "glob": "**/*",
+                },
+              },
+            ],
+          },
+          "didRename": {
+            "filters": [
+              {
+                "pattern": {
+                  "glob": "**/*",
+                },
+              },
+            ],
+          },
+        },
         "workspaceFolders": {
           "changeNotifications": true,
           "supported": true,
@@ -2025,6 +2212,12 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
         "executeCommand": {
           "dynamicRegistration": true,
         },
+        "fileOperations": {
+          "didCreate": true,
+          "didDelete": true,
+          "didRename": true,
+          "dynamicRegistration": true,
+        },
         "symbol": {
           "dynamicRegistration": true,
           "symbolKind": {
@@ -2187,6 +2380,35 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
       "typeDefinitionProvider": undefined,
       "typeHierarchyProvider": undefined,
       "workspace": {
+        "fileOperations": {
+          "didCreate": {
+            "filters": [
+              {
+                "pattern": {
+                  "glob": "**/*",
+                },
+              },
+            ],
+          },
+          "didDelete": {
+            "filters": [
+              {
+                "pattern": {
+                  "glob": "**/*",
+                },
+              },
+            ],
+          },
+          "didRename": {
+            "filters": [
+              {
+                "pattern": {
+                  "glob": "**/*",
+                },
+              },
+            ],
+          },
+        },
         "workspaceFolders": {
           "changeNotifications": true,
           "supported": true,
@@ -2392,6 +2614,12 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
         "executeCommand": {
           "dynamicRegistration": true,
         },
+        "fileOperations": {
+          "didCreate": true,
+          "didDelete": true,
+          "didRename": true,
+          "dynamicRegistration": true,
+        },
         "symbol": {
           "dynamicRegistration": true,
           "symbolKind": {
@@ -2564,6 +2792,12 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
           "dynamicRegistration": true,
         },
         "executeCommand": {
+          "dynamicRegistration": true,
+        },
+        "fileOperations": {
+          "didCreate": true,
+          "didDelete": true,
+          "didRename": true,
           "dynamicRegistration": true,
         },
         "symbol": {
@@ -2804,6 +3038,12 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
           "executeCommand": {
             "dynamicRegistration": true,
           },
+          "fileOperations": {
+            "didCreate": true,
+            "didDelete": true,
+            "didRename": true,
+            "dynamicRegistration": true,
+          },
           "symbol": {
             "dynamicRegistration": true,
             "symbolKind": {
@@ -2978,6 +3218,12 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
           "executeCommand": {
             "dynamicRegistration": true,
           },
+          "fileOperations": {
+            "didCreate": true,
+            "didDelete": true,
+            "didRename": true,
+            "dynamicRegistration": true,
+          },
           "symbol": {
             "dynamicRegistration": true,
             "symbolKind": {
@@ -3142,6 +3388,35 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
         "typeDefinitionProvider": undefined,
         "typeHierarchyProvider": undefined,
         "workspace": {
+          "fileOperations": {
+            "didCreate": {
+              "filters": [
+                {
+                  "pattern": {
+                    "glob": "**/*",
+                  },
+                },
+              ],
+            },
+            "didDelete": {
+              "filters": [
+                {
+                  "pattern": {
+                    "glob": "**/*",
+                  },
+                },
+              ],
+            },
+            "didRename": {
+              "filters": [
+                {
+                  "pattern": {
+                    "glob": "**/*",
+                  },
+                },
+              ],
+            },
+          },
           "workspaceFolders": {
             "changeNotifications": true,
             "supported": true,
@@ -3245,6 +3520,35 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
         "typeDefinitionProvider": undefined,
         "typeHierarchyProvider": undefined,
         "workspace": {
+          "fileOperations": {
+            "didCreate": {
+              "filters": [
+                {
+                  "pattern": {
+                    "glob": "**/*",
+                  },
+                },
+              ],
+            },
+            "didDelete": {
+              "filters": [
+                {
+                  "pattern": {
+                    "glob": "**/*",
+                  },
+                },
+              ],
+            },
+            "didRename": {
+              "filters": [
+                {
+                  "pattern": {
+                    "glob": "**/*",
+                  },
+                },
+              ],
+            },
+          },
           "workspaceFolders": {
             "changeNotifications": true,
             "supported": true,
@@ -3302,6 +3606,35 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
           "willSaveWaitUntil": false,
         },
         "workspace": {
+          "fileOperations": {
+            "didCreate": {
+              "filters": [
+                {
+                  "pattern": {
+                    "glob": "**/*",
+                  },
+                },
+              ],
+            },
+            "didDelete": {
+              "filters": [
+                {
+                  "pattern": {
+                    "glob": "**/*",
+                  },
+                },
+              ],
+            },
+            "didRename": {
+              "filters": [
+                {
+                  "pattern": {
+                    "glob": "**/*",
+                  },
+                },
+              ],
+            },
+          },
           "workspaceFolders": {
             "changeNotifications": true,
             "supported": true,
@@ -3428,6 +3761,35 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
       "typeDefinitionProvider": undefined,
       "typeHierarchyProvider": undefined,
       "workspace": {
+        "fileOperations": {
+          "didCreate": {
+            "filters": [
+              {
+                "pattern": {
+                  "glob": "**/*",
+                },
+              },
+            ],
+          },
+          "didDelete": {
+            "filters": [
+              {
+                "pattern": {
+                  "glob": "**/*",
+                },
+              },
+            ],
+          },
+          "didRename": {
+            "filters": [
+              {
+                "pattern": {
+                  "glob": "**/*",
+                },
+              },
+            ],
+          },
+        },
         "workspaceFolders": {
           "changeNotifications": true,
           "supported": true,
@@ -3531,6 +3893,35 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
       "typeDefinitionProvider": undefined,
       "typeHierarchyProvider": undefined,
       "workspace": {
+        "fileOperations": {
+          "didCreate": {
+            "filters": [
+              {
+                "pattern": {
+                  "glob": "**/*",
+                },
+              },
+            ],
+          },
+          "didDelete": {
+            "filters": [
+              {
+                "pattern": {
+                  "glob": "**/*",
+                },
+              },
+            ],
+          },
+          "didRename": {
+            "filters": [
+              {
+                "pattern": {
+                  "glob": "**/*",
+                },
+              },
+            ],
+          },
+        },
         "workspaceFolders": {
           "changeNotifications": true,
           "supported": true,
@@ -3713,6 +4104,35 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
     "typeDefinitionProvider": undefined,
     "typeHierarchyProvider": undefined,
     "workspace": {
+      "fileOperations": {
+        "didCreate": {
+          "filters": [
+            {
+              "pattern": {
+                "glob": "**/*",
+              },
+            },
+          ],
+        },
+        "didDelete": {
+          "filters": [
+            {
+              "pattern": {
+                "glob": "**/*",
+              },
+            },
+          ],
+        },
+        "didRename": {
+          "filters": [
+            {
+              "pattern": {
+                "glob": "**/*",
+              },
+            },
+          ],
+        },
+      },
       "workspaceFolders": {
         "changeNotifications": true,
         "supported": true,
@@ -3816,6 +4236,35 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
     "typeDefinitionProvider": undefined,
     "typeHierarchyProvider": undefined,
     "workspace": {
+      "fileOperations": {
+        "didCreate": {
+          "filters": [
+            {
+              "pattern": {
+                "glob": "**/*",
+              },
+            },
+          ],
+        },
+        "didDelete": {
+          "filters": [
+            {
+              "pattern": {
+                "glob": "**/*",
+              },
+            },
+          ],
+        },
+        "didRename": {
+          "filters": [
+            {
+              "pattern": {
+                "glob": "**/*",
+              },
+            },
+          ],
+        },
+      },
       "workspaceFolders": {
         "changeNotifications": true,
         "supported": true,
@@ -3873,6 +4322,35 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
       "willSaveWaitUntil": false,
     },
     "workspace": {
+      "fileOperations": {
+        "didCreate": {
+          "filters": [
+            {
+              "pattern": {
+                "glob": "**/*",
+              },
+            },
+          ],
+        },
+        "didDelete": {
+          "filters": [
+            {
+              "pattern": {
+                "glob": "**/*",
+              },
+            },
+          ],
+        },
+        "didRename": {
+          "filters": [
+            {
+              "pattern": {
+                "glob": "**/*",
+              },
+            },
+          ],
+        },
+      },
       "workspaceFolders": {
         "changeNotifications": true,
         "supported": true,
@@ -4000,6 +4478,35 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
   "typeDefinitionProvider": undefined,
   "typeHierarchyProvider": undefined,
   "workspace": {
+    "fileOperations": {
+      "didCreate": {
+        "filters": [
+          {
+            "pattern": {
+              "glob": "**/*",
+            },
+          },
+        ],
+      },
+      "didDelete": {
+        "filters": [
+          {
+            "pattern": {
+              "glob": "**/*",
+            },
+          },
+        ],
+      },
+      "didRename": {
+        "filters": [
+          {
+            "pattern": {
+              "glob": "**/*",
+            },
+          },
+        ],
+      },
+    },
     "workspaceFolders": {
       "changeNotifications": true,
       "supported": true,
@@ -4106,6 +4613,35 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
   "typeDefinitionProvider": undefined,
   "typeHierarchyProvider": undefined,
   "workspace": {
+    "fileOperations": {
+      "didCreate": {
+        "filters": [
+          {
+            "pattern": {
+              "glob": "**/*",
+            },
+          },
+        ],
+      },
+      "didDelete": {
+        "filters": [
+          {
+            "pattern": {
+              "glob": "**/*",
+            },
+          },
+        ],
+      },
+      "didRename": {
+        "filters": [
+          {
+            "pattern": {
+              "glob": "**/*",
+            },
+          },
+        ],
+      },
+    },
     "workspaceFolders": {
       "changeNotifications": true,
       "supported": true,

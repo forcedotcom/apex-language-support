@@ -70,6 +70,11 @@ const LSP_REQUEST_POLICY: Record<LSPRequestType, LspRequestPolicy> = {
     priority: Priority.Normal,
     enrichmentRequirement: 'none',
   },
+  // Workspace file operations (W-23631139). Dispatched directly to the data
+  // owner (not through the priority queue), so the priority is informational.
+  filesDeleted: { priority: Priority.Immediate, enrichmentRequirement: 'none' },
+  filesRenamed: { priority: Priority.Immediate, enrichmentRequirement: 'none' },
+  filesCreated: { priority: Priority.Immediate, enrichmentRequirement: 'none' },
 };
 
 export function getLspRequestPolicy(

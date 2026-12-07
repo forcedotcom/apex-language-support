@@ -82,6 +82,8 @@ import {
   dispatchProcessOnSaveDocument,
   dispatchProcessOnCloseDocument,
   dispatchProcessOnDeleteDocument,
+  dispatchProcessOnRenameFiles,
+  dispatchProcessOnCreateFiles,
   ApexStorageManager,
   ApexStorage,
   dispatchProcessOnResolve,
@@ -99,12 +101,14 @@ import {
   getDiagnosticRefreshService,
   decodeFindMissingArtifactResult,
   SEMANTIC_TOKEN_LEGEND,
+  DocumentLifecycleState,
 } from '@salesforce/apex-lsp-compliant-services';
 
 import {
   handleWorkspaceBatchRequest,
   handleProcessWorkspaceBatchesRequest,
   setBatchIngestionDispatcher,
+  setBatchSessionEpochResolver,
   setCrossFileEnrichmentDispatcher,
   setWorkspaceLoadSessionDispatcher,
   setDataOwnerCompileDispatcher,
@@ -2145,7 +2149,12 @@ export class LCSAdapter {
       });
     }
 
-    // Register file delete handler
+    // Workspace file operations (W-23631139). Each routes to the data owner
+    // through the worker dispatcher (which relays the eviction to every
+    // request-pool worker) and always cleans this process's own copies — the
+    // only implementation when workers are disabled. Clients send these because
+    // the initialize result advertises workspace.fileOperations (Apex file and
+    // folder filters; see APEX_FILE_OPERATIONS in apex-lsp-shared).
     this.connection.workspace.onDidDeleteFiles(async (event) => {
       try {
         this.logger.debug(
@@ -2156,6 +2165,40 @@ export class LCSAdapter {
       } catch (error) {
         this.logger.error(
           () => `Error processing file delete: ${formattedError(error)}`,
+        );
+      }
+    });
+
+    // Rename/move: old URIs are evicted strictly before new URIs are admitted.
+    // New-URI content arrives separately (one-file workspace ingest from the
+    // client, or a didOpen) — see DispatchFilesRenamed.
+    this.connection.workspace.onDidRenameFiles(async (event) => {
+      try {
+        this.logger.debug(
+          () =>
+            'Processing workspace/didRenameFiles for: ' +
+            event.files.map((f) => `${f.oldUri} -> ${f.newUri}`).join(', '),
+        );
+        await dispatchProcessOnRenameFiles(event);
+      } catch (error) {
+        this.logger.error(
+          () => `Error processing file rename: ${formattedError(error)}`,
+        );
+      }
+    });
+
+    // Create: re-admits the URIs so a following ingest of their content is
+    // accepted; nothing is stored until that content arrives.
+    this.connection.workspace.onDidCreateFiles(async (event) => {
+      try {
+        this.logger.debug(
+          () =>
+            `Processing workspace/didCreateFiles for: ${event.files.map((f) => f.uri).join(', ')}`,
+        );
+        await dispatchProcessOnCreateFiles(event);
+      } catch (error) {
+        this.logger.error(
+          () => `Error processing file create: ${formattedError(error)}`,
         );
       }
     });
@@ -2969,6 +3012,12 @@ export class LCSAdapter {
       this.workerDispatcher = dispatcher;
 
       setBatchIngestionDispatcher(dispatcher.createBatchIngestionDispatcher());
+      // Stamp ingested entries with this coordinator's session epoch so the
+      // data owner can let a post-close re-push through while still protecting
+      // open editor buffers from disk text (W-23631139).
+      setBatchSessionEpochResolver((uri) =>
+        DocumentLifecycleState.getInstance().currentSessionEpoch(uri),
+      );
       setCrossFileEnrichmentDispatcher(
         dispatcher.createCrossFileEnrichmentDispatcher(),
       );
