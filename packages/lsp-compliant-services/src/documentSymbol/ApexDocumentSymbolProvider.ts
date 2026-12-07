@@ -475,7 +475,7 @@ export class DefaultApexDocumentSymbolProvider implements ApexDocumentSymbolProv
 
         // Yield after every batchSize symbols
         if ((i + 1) % batchSize === 0 && i + 1 < topLevelSymbols.length) {
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
         }
       }
 
@@ -758,7 +758,7 @@ export class DefaultApexDocumentSymbolProvider implements ApexDocumentSymbolProv
 
         // Yield after every batchSize symbols
         if ((i + 1) % batchSize === 0 && i + 1 < childSymbols.length) {
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
         }
       }
 

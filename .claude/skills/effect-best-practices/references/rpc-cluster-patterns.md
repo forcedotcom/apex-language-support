@@ -1,5 +1,48 @@
 # RPC & Cluster Patterns
 
+## Role-Scoped Worker RPCs
+
+For internal workers, define a separate `RpcGroup` for each worker role. An
+RPC group is both the typed client surface and the server's allowlist; do not
+use a single all-worker group for routine routing.
+
+```typescript
+import * as RpcClient from 'effect/rpc/RpcClient';
+import * as RpcServer from 'effect/rpc/RpcServer';
+import { Rpc, RpcGroup } from 'effect/rpc';
+
+export const CompileFileRpc = Rpc.make('CompileFile', {
+  payload: CompileFile,
+  success: CompileFile.success,
+  error: CompileFile.failure,
+});
+
+export const CompilerWorkerRpcGroup = RpcGroup.make(CompileFileRpc);
+
+// Worker: expose only compiler operations.
+const server = RpcServer.make(CompilerWorkerRpcGroup).pipe(
+  Effect.provide(CompilerWorkerRpcGroup.toLayer({
+    CompileFile: (request) => compile(request),
+  })),
+);
+
+// Coordinator: client has only the operations in this group.
+const client = RpcClient.make(CompilerWorkerRpcGroup);
+```
+
+- Reuse the wire request's declared success and failure schemas in `Rpc.make`.
+- Create client and server from the same role-specific group.
+- Preserve schema boundaries when adapting legacy handlers: decode their
+  success and failure values before serializing the RPC response.
+- Place an operation with the worker that owns the data it mutates or
+  interprets. A coordinator routes; it does not reshape owner data.
+
+## Legacy Effect v3 RPC and Cluster Examples
+
+The remaining workflow and cluster examples use legacy `@effect/*` APIs. Do
+not copy them into Effect 4 code; use the role-scoped `effect/rpc` pattern
+above and current Effect documentation instead.
+
 ## RpcGroup for API Organization
 
 **Use `RpcGroup.make`** to organize related RPC endpoints:
@@ -31,7 +74,7 @@ export const UserRpc = RpcGroup.make("User", {
     create: Rpc.mutation({
         input: CreateUserInput,
         output: User,
-        error: Schema.Union(UserCreateError, ValidationError),
+        error: Schema.Union([UserCreateError, ValidationError]),
     }),
 
     update: Rpc.mutation({
@@ -40,7 +83,7 @@ export const UserRpc = RpcGroup.make("User", {
             data: UpdateUserInput,
         }),
         output: User,
-        error: Schema.Union(UserNotFoundError, ValidationError),
+        error: Schema.Union([UserNotFoundError, ValidationError]),
     }),
 
     delete: Rpc.mutation({
@@ -77,12 +120,12 @@ delete: Rpc.mutation({ ... }),
 create: Rpc.mutation({
     input: CreateOrderInput,
     output: Order,
-    error: Schema.Union(
+    error: Schema.Union([
         ValidationError,
         InsufficientInventoryError,
         PaymentFailedError,
         UserNotFoundError,
-    ),
+    ]),
 }),
 
 // NOT - generic error type
@@ -193,7 +236,7 @@ export const OrderFulfillmentWorkflowLayer = OrderFulfillmentWorkflow.toLayer(
         const reservation = yield* Activity.make({
             name: "ReserveInventory",
             success: InventoryReservation,
-            error: Schema.Union(InsufficientInventoryError, DatabaseError),
+            error: Schema.Union([InsufficientInventoryError, DatabaseError]),
             execute: Effect.gen(function* () {
                 const inventory = yield* InventoryService
                 return yield* inventory.reserve(payload.items)
@@ -204,7 +247,7 @@ export const OrderFulfillmentWorkflowLayer = OrderFulfillmentWorkflow.toLayer(
         const payment = yield* Activity.make({
             name: "ProcessPayment",
             success: PaymentResult,
-            error: Schema.Union(PaymentFailedError, PaymentTimeoutError),
+            error: Schema.Union([PaymentFailedError, PaymentTimeoutError]),
             execute: Effect.gen(function* () {
                 const payments = yield* PaymentService
                 return yield* payments.charge(payload.userId, payload.items)
@@ -215,7 +258,7 @@ export const OrderFulfillmentWorkflowLayer = OrderFulfillmentWorkflow.toLayer(
         const shipment = yield* Activity.make({
             name: "CreateShipment",
             success: Shipment,
-            error: Schema.Union(ShippingError, AddressInvalidError),
+            error: Schema.Union([ShippingError, AddressInvalidError]),
             execute: Effect.gen(function* () {
                 const shipping = yield* ShippingService
                 return yield* shipping.createShipment({
@@ -255,7 +298,7 @@ export const OrderFulfillmentWorkflowLayer = OrderFulfillmentWorkflow.toLayer(
 yield* Activity.make({
     name: "SendEmail",
     success: EmailSentResult,
-    error: Schema.Union(EmailDeliveryError, EmailTemplateError),
+    error: Schema.Union([EmailDeliveryError, EmailTemplateError]),
     execute: Effect.gen(function* () {
         // Implementation
         return { messageId: "msg-123", sentAt: new Date() }

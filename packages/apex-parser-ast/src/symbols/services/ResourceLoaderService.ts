@@ -70,10 +70,10 @@ export interface ResourceLoaderServiceShape {
  * Effect Context.Tag for ResourceLoaderService.
  * Follows the GlobalTypeRegistry pattern used throughout this codebase.
  */
-export class ResourceLoaderService extends Context.Tag('ResourceLoaderService')<
+export class ResourceLoaderService extends Context.Service<
   ResourceLoaderService,
   ResourceLoaderServiceShape
->() {}
+>()('ResourceLoaderService') {}
 
 /**
  * Standalone no-op instance used as the default constructor argument for

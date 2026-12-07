@@ -21,6 +21,38 @@ The language server is built around a web worker architecture that provides:
 - **Isolated Context**: Server runs in its own isolated context for better security and performance
 - **Message-based Communication**: Uses standardized message passing for client-server communication
 
+### Internal Worker Topology
+
+When worker dispatch is enabled, the coordinator owns routing and the LSP
+connection. It communicates with role-scoped Effect RPC clients; workers only
+receive the operations their role owns:
+
+- **Data owner (one worker):** authoritative workspace and faux-SObject symbol
+  graph. It processes document lifecycle events, workspace ingestion, symbol
+  queries, and symbol write-backs.
+- **Request pool (one or more workers):** parallel, request-scoped LSP work
+  such as hover, completion, definition, diagnostics, references, and rename.
+  These workers fetch workspace symbols from the data owner rather than owning
+  a complete graph.
+- **Resource loader (one worker, when configured):** read-only standard Apex
+  library access. Other workers reach it through coordinator-mediated RPC.
+- **Compilation pool (owned by the data owner):** compiler-only workers used
+  for bounded parallel compilation. Their RPC contract accepts initialization
+  and compilation operations only.
+
+The coordinator must not transform symbol data: mutations and reconciliation
+remain with the data owner, request-result processing remains in the request
+pool, and standard-library data remains with the resource loader.
+
+### Desktop Tracing
+
+On desktop, the VS Code extension owns an ephemeral loopback OTLP/HTTP
+collector. It supplies the collector URL during server initialization, and the
+coordinator and Node workers export completed spans to `POST /v1/traces`.
+The extension replays those spans through its configured Salesforce SDK sinks.
+Spans are not transported over LSP; selected LSP request payloads carry only
+W3C trace context for parentage. Browser workers do not use the collector.
+
 ### Request Processing Architecture
 
 The language server implements a sophisticated request processing system:
@@ -263,6 +295,20 @@ npm run build
 # Watch for changes during development
 npm run dev
 ```
+
+### Build and Runtime Modules
+
+The desktop server (`dist/server.node.js`) and its internal Node worker
+(`dist/worker.platform.js`) are CommonJS artifacts because the extension and
+test harness spawn them through CommonJS. Their esbuild configurations resolve
+Effect's ESM export conditions (`import`, `module`, and `default`) and bundle
+the resolved modules into those CommonJS artifacts; do not remove those
+conditions merely because the output format is CJS.
+
+The Node worker also forces the parser's ANTLR dependency to its CommonJS entry.
+This prevents ANTLR's ESM-only `createRequire(import.meta.url)` path from being
+emitted into the CommonJS worker bundle. Browser worker bundles remain IIFEs
+with browser/worker export conditions.
 
 ## Server Mode and Capabilities
 

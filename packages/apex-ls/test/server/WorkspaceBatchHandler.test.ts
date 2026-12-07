@@ -100,7 +100,7 @@ describe('WorkspaceBatchHandler', () => {
   });
 
   afterEach(async () => {
-    // Wait for any async operations (like Effect.forkDaemon) to complete
+    // Wait for any async operations (like Effect.forkDetach) to complete
     // This ensures daemon fibers have time to finish before next test
     await new Promise((resolve) => setTimeout(resolve, 100));
   });

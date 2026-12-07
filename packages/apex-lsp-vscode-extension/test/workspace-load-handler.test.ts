@@ -129,11 +129,11 @@ describe('Workspace Load Handler', () => {
 
   describe('WorkspaceState', () => {
     it('should initialize with all flags set to false', async () => {
-      const program = Effect.gen(function* (_) {
-        const state = yield* _(WorkspaceState);
-        const isLoading = yield* _(Ref.get(state.isLoading));
-        const hasLoaded = yield* _(Ref.get(state.hasLoaded));
-        const hasFailed = yield* _(Ref.get(state.hasFailed));
+      const program = Effect.gen(function* () {
+        const state = yield* WorkspaceState;
+        const isLoading = yield* Ref.get(state.isLoading);
+        const hasLoaded = yield* Ref.get(state.hasLoaded);
+        const hasFailed = yield* Ref.get(state.hasFailed);
 
         return { isLoading, hasLoaded, hasFailed };
       });
@@ -148,10 +148,10 @@ describe('Workspace Load Handler', () => {
     });
 
     it('should allow setting loading state', async () => {
-      const program = Effect.gen(function* (_) {
-        const state = yield* _(WorkspaceState);
-        yield* _(Ref.set(state.isLoading, true));
-        const isLoading = yield* _(Ref.get(state.isLoading));
+      const program = Effect.gen(function* () {
+        const state = yield* WorkspaceState;
+        yield* Ref.set(state.isLoading, true);
+        const isLoading = yield* Ref.get(state.isLoading);
         return isLoading;
       });
 
@@ -165,14 +165,12 @@ describe('Workspace Load Handler', () => {
 
   describe('startWorkspaceLoad', () => {
     it('should return alreadyLoaded when workspace is already loaded', async () => {
-      const program = Effect.gen(function* (_) {
-        const state = yield* _(WorkspaceState);
-        yield* _(Ref.set(state.hasLoaded, true));
-        return yield* _(
-          Effect.provide(
-            startWorkspaceLoad(mockLanguageClient),
-            WorkspaceLoaderServiceLive,
-          ),
+      const program = Effect.gen(function* () {
+        const state = yield* WorkspaceState;
+        yield* Ref.set(state.hasLoaded, true);
+        return yield* Effect.provide(
+          startWorkspaceLoad(mockLanguageClient),
+          WorkspaceLoaderServiceLive,
         );
       });
 
@@ -188,14 +186,12 @@ describe('Workspace Load Handler', () => {
     });
 
     it('should return inProgress when workspace is currently loading', async () => {
-      const program = Effect.gen(function* (_) {
-        const state = yield* _(WorkspaceState);
-        yield* _(Ref.set(state.isLoading, true));
-        return yield* _(
-          Effect.provide(
-            startWorkspaceLoad(mockLanguageClient),
-            WorkspaceLoaderServiceLive,
-          ),
+      const program = Effect.gen(function* () {
+        const state = yield* WorkspaceState;
+        yield* Ref.set(state.isLoading, true);
+        return yield* Effect.provide(
+          startWorkspaceLoad(mockLanguageClient),
+          WorkspaceLoaderServiceLive,
         );
       });
 
@@ -226,14 +222,12 @@ describe('Workspace Load Handler', () => {
     });
 
     it('should return retryable when workspace previously failed', async () => {
-      const program = Effect.gen(function* (_) {
-        const state = yield* _(WorkspaceState);
-        yield* _(Ref.set(state.hasFailed, true));
-        return yield* _(
-          Effect.provide(
-            startWorkspaceLoad(mockLanguageClient),
-            WorkspaceLoaderServiceLive,
-          ),
+      const program = Effect.gen(function* () {
+        const state = yield* WorkspaceState;
+        yield* Ref.set(state.hasFailed, true);
+        return yield* Effect.provide(
+          startWorkspaceLoad(mockLanguageClient),
+          WorkspaceLoaderServiceLive,
         );
       });
 
@@ -358,11 +352,12 @@ describe('Workspace Load Handler', () => {
 
     it('should return loaded state when queryOnly is true and workspace is loaded', async () => {
       // Arrange
-      const program = Effect.gen(function* (_) {
-        const state = yield* _(WorkspaceState);
-        yield* _(Ref.set(state.hasLoaded, true));
-        return yield* _(
-          handleLoadWorkspace({ queryOnly: true }, mockLanguageClient),
+      const program = Effect.gen(function* () {
+        const state = yield* WorkspaceState;
+        yield* Ref.set(state.hasLoaded, true);
+        return yield* handleLoadWorkspace(
+          { queryOnly: true },
+          mockLanguageClient,
         );
       });
 
@@ -377,11 +372,12 @@ describe('Workspace Load Handler', () => {
 
     it('should return loading state when queryOnly is true and workspace is loading', async () => {
       // Arrange
-      const program = Effect.gen(function* (_) {
-        const state = yield* _(WorkspaceState);
-        yield* _(Ref.set(state.isLoading, true));
-        return yield* _(
-          handleLoadWorkspace({ queryOnly: true }, mockLanguageClient),
+      const program = Effect.gen(function* () {
+        const state = yield* WorkspaceState;
+        yield* Ref.set(state.isLoading, true);
+        return yield* handleLoadWorkspace(
+          { queryOnly: true },
+          mockLanguageClient,
         );
       });
 
@@ -396,11 +392,12 @@ describe('Workspace Load Handler', () => {
 
     it('should return failed state when queryOnly is true and workspace has failed', async () => {
       // Arrange
-      const program = Effect.gen(function* (_) {
-        const state = yield* _(WorkspaceState);
-        yield* _(Ref.set(state.hasFailed, true));
-        return yield* _(
-          handleLoadWorkspace({ queryOnly: true }, mockLanguageClient),
+      const program = Effect.gen(function* () {
+        const state = yield* WorkspaceState;
+        yield* Ref.set(state.hasFailed, true);
+        return yield* handleLoadWorkspace(
+          { queryOnly: true },
+          mockLanguageClient,
         );
       });
 
@@ -430,17 +427,17 @@ describe('Workspace Load Handler', () => {
 
   describe('resetWorkspaceLoadingState', () => {
     it('should reset all state flags to false', async () => {
-      const program = Effect.gen(function* (_) {
-        const state = yield* _(WorkspaceState);
-        yield* _(Ref.set(state.isLoading, true));
-        yield* _(Ref.set(state.hasLoaded, true));
-        yield* _(Ref.set(state.hasFailed, true));
+      const program = Effect.gen(function* () {
+        const state = yield* WorkspaceState;
+        yield* Ref.set(state.isLoading, true);
+        yield* Ref.set(state.hasLoaded, true);
+        yield* Ref.set(state.hasFailed, true);
 
-        yield* _(resetWorkspaceLoadingState);
+        yield* resetWorkspaceLoadingState;
 
-        const isLoading = yield* _(Ref.get(state.isLoading));
-        const hasLoaded = yield* _(Ref.get(state.hasLoaded));
-        const hasFailed = yield* _(Ref.get(state.hasFailed));
+        const isLoading = yield* Ref.get(state.isLoading);
+        const hasLoaded = yield* Ref.get(state.hasLoaded);
+        const hasFailed = yield* Ref.get(state.hasFailed);
 
         return { isLoading, hasLoaded, hasFailed };
       });
@@ -459,16 +456,16 @@ describe('Workspace Load Handler', () => {
     it('should handle loading -> loaded transition on success', async () => {
       mockLoadWorkspaceForServer.mockResolvedValue(undefined);
 
-      const program = Effect.gen(function* (_) {
-        yield* _(startWorkspaceLoad(mockLanguageClient));
+      const program = Effect.gen(function* () {
+        yield* startWorkspaceLoad(mockLanguageClient);
 
         // Wait for async operations
-        yield* _(Effect.sleep('100 millis'));
+        yield* Effect.sleep('100 millis');
 
-        const state = yield* _(WorkspaceState);
-        const isLoading = yield* _(Ref.get(state.isLoading));
-        const hasLoaded = yield* _(Ref.get(state.hasLoaded));
-        const hasFailed = yield* _(Ref.get(state.hasFailed));
+        const state = yield* WorkspaceState;
+        const isLoading = yield* Ref.get(state.isLoading);
+        const hasLoaded = yield* Ref.get(state.hasLoaded);
+        const hasFailed = yield* Ref.get(state.hasFailed);
         return { isLoading, hasLoaded, hasFailed };
       });
 
@@ -659,16 +656,16 @@ describe('Workspace Load Handler', () => {
       // The Effect.forkDaemon runs in background and test timing is unreliable
       mockLoadWorkspaceForServer.mockRejectedValue(new Error('Load failed'));
 
-      const program = Effect.gen(function* (_) {
-        yield* _(startWorkspaceLoad(mockLanguageClient));
+      const program = Effect.gen(function* () {
+        yield* startWorkspaceLoad(mockLanguageClient);
 
         // Wait for async operations
-        yield* _(Effect.sleep('200 millis'));
+        yield* Effect.sleep('200 millis');
 
-        const state = yield* _(WorkspaceState);
-        const isLoading = yield* _(Ref.get(state.isLoading));
-        const hasLoaded = yield* _(Ref.get(state.hasLoaded));
-        const hasFailed = yield* _(Ref.get(state.hasFailed));
+        const state = yield* WorkspaceState;
+        const isLoading = yield* Ref.get(state.isLoading);
+        const hasLoaded = yield* Ref.get(state.hasLoaded);
+        const hasFailed = yield* Ref.get(state.hasFailed);
         return { isLoading, hasLoaded, hasFailed };
       });
 
@@ -689,15 +686,15 @@ describe('Workspace Load Handler', () => {
     it.skip('should prevent concurrent loads', async () => {
       // TODO: This test is flaky due to async daemon behavior
       // The Effect.forkDaemon runs in background and state changes are async
-      const program = Effect.gen(function* (_) {
+      const program = Effect.gen(function* () {
         // Start first load
-        const firstLoad = yield* _(startWorkspaceLoad(mockLanguageClient));
+        const firstLoad = yield* startWorkspaceLoad(mockLanguageClient);
 
         // Small delay to ensure first load sets loading state
-        yield* _(Effect.sleep('10 millis'));
+        yield* Effect.sleep('10 millis');
 
         // Try second load
-        const secondLoad = yield* _(startWorkspaceLoad(mockLanguageClient));
+        const secondLoad = yield* startWorkspaceLoad(mockLanguageClient);
 
         return [firstLoad, secondLoad];
       });

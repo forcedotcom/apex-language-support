@@ -457,7 +457,7 @@ describe('Cold-start interactive compilation + readiness gate', () => {
       // Detached open: do NOT await. The gate fires immediately, racing
       // DispatchDocumentOpen's armReadiness on the data-owner serial runner.
       openDocs.set(TEST_URI, SELF_CONTAINED_CLASS);
-      yield* Effect.forkDaemon(
+      yield* Effect.forkDetach(
         Effect.promise(() =>
           dispatcher.dispatch(
             'documentOpen',

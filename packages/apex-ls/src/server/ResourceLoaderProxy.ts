@@ -17,7 +17,7 @@
  */
 
 import { Effect } from 'effect';
-import type * as Worker from '@effect/platform/Worker';
+import type { RpcClient } from 'effect/rpc';
 import {
   ResourceLoaderGetSymbolTable,
   ResourceLoaderGetSymbolTables,
@@ -26,11 +26,9 @@ import {
   ResourceLoaderGetStandardNamespaces,
   runWithSpan,
 } from '@salesforce/apex-lsp-shared';
-import type {
-  ResourceLoaderRequest,
-  LoggerInterface,
-} from '@salesforce/apex-lsp-shared';
+import type { LoggerInterface } from '@salesforce/apex-lsp-shared';
 import { injectTraceContextFromOtelSpan } from './traceContextInjection';
+import type { ResourceLoaderWorkerRpcGroup } from '../workerRpcContract';
 
 export class ResourceLoaderProxy {
   private readonly symbolTables = new Map<string, Promise<unknown | null>>();
@@ -39,13 +37,15 @@ export class ResourceLoaderProxy {
   private standardNamespaces?: Promise<Record<string, string[]>>;
 
   constructor(
-    private readonly worker:
-      | Worker.SerializedWorker<ResourceLoaderRequest>
-      | Worker.SerializedWorkerPool<ResourceLoaderRequest>,
+    private readonly worker: RpcClient.FromGroup<
+      typeof ResourceLoaderWorkerRpcGroup
+    >,
     private readonly logger: LoggerInterface,
   ) {}
 
-  private withTraceContext<T extends ResourceLoaderRequest>(message: T): T {
+  private withTraceContext<T extends { readonly traceContext?: string }>(
+    message: T,
+  ): T {
     const enriched = injectTraceContextFromOtelSpan(
       message as unknown as Record<string, unknown>,
     );
@@ -68,9 +68,9 @@ export class ResourceLoaderProxy {
             const msg = this.withTraceContext(
               new ResourceLoaderGetSymbolTable({ classPath }),
             );
-            const result = await Effect.runPromise(
-              this.worker.executeEffect(msg),
-            );
+            const result = (await Effect.runPromise(
+              this.worker.ResourceLoaderGetSymbolTable(msg),
+            )) as { found: boolean; symbolTable?: unknown };
             return result.found ? (result.symbolTable ?? null) : null;
           })();
           this.symbolTables.set(key, pending);
@@ -103,7 +103,9 @@ export class ResourceLoaderProxy {
         const msg = this.withTraceContext(
           new ResourceLoaderGetSymbolTables({ classPaths: uniquePaths }),
         );
-        const result = await Effect.runPromise(this.worker.executeEffect(msg));
+        const result = (await Effect.runPromise(
+          this.worker.ResourceLoaderGetSymbolTables(msg),
+        )) as { entries: Record<string, unknown> };
         for (const [classPath, symbolTable] of Object.entries(result.entries)) {
           this.symbolTables.set(
             classPath.toLowerCase(),
@@ -130,9 +132,9 @@ export class ResourceLoaderProxy {
             const msg = this.withTraceContext(
               new ResourceLoaderGetFile({ path }),
             );
-            const result = await Effect.runPromise(
-              this.worker.executeEffect(msg),
-            );
+            const result = (await Effect.runPromise(
+              this.worker.ResourceLoaderGetFile(msg),
+            )) as { found: boolean; content?: string };
             return result.found ? result.content : undefined;
           })();
           this.files.set(key, pending);
@@ -162,9 +164,12 @@ export class ResourceLoaderProxy {
           const msg = this.withTraceContext(
             new ResourceLoaderResolveClass({ className }),
           );
-          pending = Effect.runPromise(this.worker.executeEffect(msg)).then(
-            (r) => (r.found ? (r.fqn ?? null) : null),
-          );
+          pending = Effect.runPromise(
+            this.worker.ResourceLoaderResolveClass(msg),
+          ).then((r) => {
+            const result = r as { found: boolean; fqn?: string };
+            return result.found ? (result.fqn ?? null) : null;
+          });
           this.resolvedClasses.set(key, pending);
           void pending.catch(() => {
             if (this.resolvedClasses.get(key) === pending) {
@@ -204,7 +209,9 @@ export class ResourceLoaderProxy {
       const msg = this.withTraceContext(
         new ResourceLoaderGetStandardNamespaces({}),
       );
-      const result = await Effect.runPromise(this.worker.executeEffect(msg));
+      const result = await Effect.runPromise(
+        this.worker.ResourceLoaderGetStandardNamespaces(msg),
+      );
       return (
         (result as { namespaces?: Record<string, string[]> }).namespaces ?? {}
       );

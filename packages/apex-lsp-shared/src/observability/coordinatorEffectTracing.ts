@@ -25,7 +25,7 @@ const isNodeEnvironment =
   typeof process !== 'undefined' && process.versions?.node;
 
 /** Cached tracer layer for the coordinator process (builds on first access). */
-let coordinatorTracerLayer: Layer.Layer<never> | undefined;
+let coordinatorTracerLayer: Layer.Layer<never, never, unknown> | undefined;
 
 /**
  * Initialize the coordinator Effect-native tracer layer by binding to the
@@ -39,27 +39,20 @@ let coordinatorTracerLayer: Layer.Layer<never> | undefined;
  *
  * Returns undefined in non-Node environments (browser/web).
  */
-function initCoordinatorEffectTracing(): Layer.Layer<never> | undefined {
+function initCoordinatorEffectTracing():
+  Layer.Layer<never, never, unknown> | undefined {
   if (!isNodeEnvironment) {
     return undefined;
   }
 
   // These imports will fail in browser environments, so we guard with isNodeEnvironment
   const EffectTracer =
-    require('@effect/opentelemetry/Tracer') as typeof import('@effect/opentelemetry/Tracer');
-  const Resource =
-    require('@effect/opentelemetry/Resource') as typeof import('@effect/opentelemetry/Resource');
-
+    require('@effect/opentelemetry/OtelTracer') as typeof import('@effect/opentelemetry/OtelTracer');
   // Tracer.layerGlobal binds to trace.getTracerProvider() lazily.
   // Its context() callback wraps each Effect span's execution in OTEL's
   // context.with(setSpan(...)), so the Effect span becomes the active span
   // for imperative trace.getActiveSpan() / propagation.inject() calls.
-  const layer: Layer.Layer<never> = Layer.provide(
-    EffectTracer.layerGlobal,
-    Resource.layer({
-      serviceName: 'apex-ls-coordinator',
-    }),
-  ) as Layer.Layer<never>;
+  const layer = EffectTracer.layerGlobal;
 
   coordinatorTracerLayer = layer;
   return layer;
@@ -73,7 +66,8 @@ function initCoordinatorEffectTracing(): Layer.Layer<never> | undefined {
  *
  * Always returns undefined in non-Node environments (browser/web).
  */
-export function getCoordinatorTracerLayer(): Layer.Layer<never> | undefined {
+export function getCoordinatorTracerLayer():
+  Layer.Layer<never, never, unknown> | undefined {
   if (!isNodeEnvironment || !isTracingEnabled()) {
     return undefined;
   }

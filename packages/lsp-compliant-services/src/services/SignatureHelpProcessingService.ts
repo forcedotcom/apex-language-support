@@ -322,7 +322,7 @@ export class SignatureHelpProcessingService implements ISignatureHelpProcessor {
         }
         // Yield after every batchSize symbols
         if ((i + 1) % batchSize === 0 && i + 1 < methodSymbols.length) {
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
         }
       }
 
@@ -385,13 +385,13 @@ export class SignatureHelpProcessingService implements ISignatureHelpProcessor {
               }
               // Yield after every batchSize related symbols
               if ((j + 1) % batchSize === 0 && j + 1 < relatedSymbols.length) {
-                yield* Effect.yieldNow();
+                yield* Effect.yieldNow;
               }
             }
           }
           // Yield after every batchSize file symbols
           if ((i + 1) % batchSize === 0 && i + 1 < fileSymbols.length) {
-            yield* Effect.yieldNow();
+            yield* Effect.yieldNow;
           }
         }
       } catch (error) {

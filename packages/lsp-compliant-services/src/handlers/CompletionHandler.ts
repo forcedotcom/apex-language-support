@@ -74,7 +74,7 @@ export class CompletionHandler {
               ),
             ),
           ),
-          Effect.catchAll(() =>
+          Effect.catch(() =>
             Effect.succeed({
               items: [] as CompletionItem[],
               isIncomplete: true,
@@ -98,11 +98,11 @@ export class CompletionHandler {
             ),
           ),
         ),
-        Effect.catchAll(() => Effect.succeed([] as CompletionItem[])),
+        Effect.catch(() => Effect.succeed([] as CompletionItem[])),
       );
       return items as CompletionList | CompletionItem[] | null;
     }).pipe(
-      Effect.catchAll((error) =>
+      Effect.catch((error) =>
         Effect.sync(() => {
           logger.error(
             () =>

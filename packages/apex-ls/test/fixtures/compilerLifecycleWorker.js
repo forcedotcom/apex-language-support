@@ -6,16 +6,16 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-const WorkerRunner = require('@effect/platform/WorkerRunner');
 const NodeWorkerRunner = require('@effect/platform-node/NodeWorkerRunner');
 const { Effect, Layer } = require('effect');
-const {
-  CompilationWorkerRequests,
-  CompileApexFile,
-} = require('@salesforce/apex-lsp-shared');
+const RpcServer = require('effect/rpc/RpcServer');
+const { CompileApexFile } = require('@salesforce/apex-lsp-shared');
 const {
   createCompilationWorkerHandlers,
 } = require('../../out/node/compiler/CompilationWorkerHandler.js');
+const {
+  CompilationWorkerRpcGroup,
+} = require('../../out/node/compiler/CompilationWorkerRpc.js');
 
 const baseHandlers = createCompilationWorkerHandlers();
 const handlers = {
@@ -37,11 +37,10 @@ const handlers = {
   },
 };
 
-const runnerLayer = WorkerRunner.layerSerialized(
-  CompilationWorkerRequests,
-  handlers,
-);
-
-WorkerRunner.launch(Layer.provide(runnerLayer, NodeWorkerRunner.layer)).pipe(
-  Effect.runFork,
-);
+RpcServer.make(CompilationWorkerRpcGroup)
+  .pipe(
+    Effect.provide(CompilationWorkerRpcGroup.toLayer(handlers)),
+    Effect.provide(RpcServer.layerProtocolWorkerRunner),
+    Effect.provide(NodeWorkerRunner.layer),
+  )
+  .pipe(Effect.runFork);

@@ -12,7 +12,7 @@ import {
   HoverProcessingService,
 } from '@salesforce/apex-lsp-compliant-services';
 import { getLogger } from '@salesforce/apex-lsp-shared';
-import { Effect, LogLevel } from 'effect';
+import { Effect } from 'effect';
 import {
   ApexSymbolManager,
   CompilerService,
@@ -228,12 +228,12 @@ describe('worker.platform.shared', () => {
   });
 
   it('effectLogLevelToWire maps Effect levels to wire levels', () => {
-    expect(effectLogLevelToWire(LogLevel.Error)).toBe('error');
-    expect(effectLogLevelToWire(LogLevel.Warning)).toBe('warning');
-    expect(effectLogLevelToWire(LogLevel.Info)).toBe('info');
-    expect(effectLogLevelToWire(LogLevel.Debug)).toBe('debug');
+    expect(effectLogLevelToWire('Error')).toBe('error');
+    expect(effectLogLevelToWire('Warn')).toBe('warning');
+    expect(effectLogLevelToWire('Info')).toBe('info');
+    expect(effectLogLevelToWire('Debug')).toBe('debug');
     // Below Debug (e.g. Trace) has no wire-level mapping.
-    expect(effectLogLevelToWire(LogLevel.Trace)).toBeNull();
+    expect(effectLogLevelToWire('Trace')).toBeNull();
   });
 
   it('setAssistanceTransport wires the shim through to callers', async () => {
@@ -1240,7 +1240,7 @@ describe('worker.platform.shared', () => {
             symbolManager,
           );
         reconcile.mockImplementation((fileUri) =>
-          Effect.sleep('10 millis').pipe(Effect.zipRight(resolve(fileUri))),
+          Effect.andThen(Effect.sleep('10 millis'), () => resolve(fileUri)),
         );
         await Promise.all([hover(declarationPosition), hover(memberPosition)]);
         expect(reconcile).toHaveBeenCalledTimes(3);

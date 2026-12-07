@@ -303,7 +303,7 @@ type ConflictQuery = {
 
 describe('CheckMemberConflicts data-owner query', () => {
   let logger: LoggerInterface;
-  let scope: Scope.CloseableScope;
+  let scope: Scope.Closeable;
   let dispatcher: ReturnType<typeof makeWorkerDispatcher>;
 
   beforeAll(async () => {
@@ -470,7 +470,7 @@ describe('CheckMemberConflicts data-owner query', () => {
         memberKind: 'field',
         isRenamedMemberPrivate: false,
       }),
-    ).rejects.toThrow(/CheckMemberConflictsError/);
+    ).rejects.toThrow(/Type not found or not a type symbol/);
   });
 
   it('fails closed when the inspected type has a syntax-broken (recovered) parse', async () => {
@@ -488,7 +488,7 @@ describe('CheckMemberConflicts data-owner query', () => {
         memberKind: 'field',
         isRenamedMemberPrivate: false,
       }),
-    ).rejects.toThrow(/CheckMemberConflictsError/);
+    ).rejects.toThrow(/could not establish a complete full-detail parse/);
   });
 
   it('does NOT report ancestor conflict for default-visibility member', async () => {
@@ -737,7 +737,7 @@ describe('CheckMemberConflicts data-owner query', () => {
         isRenamedMemberPrivate: true,
         currentName: 'middleField',
       }),
-    ).rejects.toThrow(/CheckMemberConflictsError/);
+    ).rejects.toThrow(/caller reported isRenamedMemberPrivate=true/);
   });
 
   it('fails closed when the caller over-reports visibility (claims public, actually private)', async () => {
@@ -751,7 +751,7 @@ describe('CheckMemberConflicts data-owner query', () => {
         isRenamedMemberPrivate: false,
         currentName: 'secret',
       }),
-    ).rejects.toThrow(/CheckMemberConflictsError/);
+    ).rejects.toThrow(/caller reported isRenamedMemberPrivate=false/);
   });
 
   it('fails closed when the renamed member (currentName) is not found in the type', async () => {
@@ -765,6 +765,6 @@ describe('CheckMemberConflicts data-owner query', () => {
         isRenamedMemberPrivate: false,
         currentName: 'ghostField',
       }),
-    ).rejects.toThrow(/CheckMemberConflictsError/);
+    ).rejects.toThrow(/member being renamed \('ghostField'\) was not found/);
   });
 });

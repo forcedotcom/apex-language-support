@@ -69,7 +69,7 @@ export class GeneralCompletionStrategy implements CompletionStrategy {
               context: 'wildcard completion',
             });
             if ((i + 1) % batchSize === 0 && i + 1 < allSymbols.length) {
-              yield* Effect.yieldNow();
+              yield* Effect.yieldNow;
             }
           }
         } catch (error) {

@@ -34,15 +34,12 @@ export class DiagnosticRefreshService {
   private readonly debounceMs: number;
 
   // Effect-managed timer fiber — initialized synchronously at construction time
-  private readonly pendingFiber: Ref.Ref<Fiber.RuntimeFiber<
-    unknown,
-    unknown
-  > | null>;
+  private readonly pendingFiber: Ref.Ref<Fiber.Fiber<unknown, unknown> | null>;
 
   private constructor(debounceMs = 250) {
     this.debounceMs = debounceMs;
     this.pendingFiber = Effect.runSync(
-      Ref.make<Fiber.RuntimeFiber<unknown, unknown> | null>(null),
+      Ref.make<Fiber.Fiber<unknown, unknown> | null>(null),
     );
   }
 
@@ -121,13 +118,13 @@ export class DiagnosticRefreshService {
             try: () =>
               Promise.resolve(self.connection?.languages.diagnostics.refresh()),
             catch: () => undefined,
-          }).pipe(Effect.catchAll(() => Effect.void)),
+          }).pipe(Effect.catch(() => Effect.void)),
         ),
         // Clear the ref once the timer fires
         Effect.andThen(Ref.set(self.pendingFiber, null)),
       );
 
-      const fiber = yield* Effect.forkDaemon(timerEffect);
+      const fiber = yield* Effect.forkDetach(timerEffect);
       yield* Ref.set(self.pendingFiber, fiber);
 
       yield* Effect.logDebug(

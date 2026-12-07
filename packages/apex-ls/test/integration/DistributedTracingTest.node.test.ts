@@ -22,7 +22,7 @@ import * as http from 'http';
 import * as Effect from 'effect/Effect';
 import {
   initWorkerTracing,
-  getActiveWorkerTraceContext,
+  getActiveWorkerTraceContextEffect,
   provideWorkerTracing,
   withExtractedTraceContext,
   shutdownWorkerTracing,
@@ -59,8 +59,8 @@ describe('withExtractedTraceContext()', () => {
   beforeAll(async () => {
     setWorkerTracingHooks({
       initialize: initWorkerTracing,
-      provide: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        provideWorkerTracing<A, E, R>()(effect),
+      provide: <A, E>(effect: Effect.Effect<A, E>) =>
+        provideWorkerTracing<A, E>()(effect),
       withParent: withExtractedTraceContext,
     });
 
@@ -120,7 +120,7 @@ describe('withExtractedTraceContext()', () => {
       {},
     )(function* () {
       yield* Effect.log('Executing child span');
-      injectedTraceContext = yield* Effect.sync(getActiveWorkerTraceContext);
+      injectedTraceContext = yield* getActiveWorkerTraceContextEffect;
       return 'test result';
     })();
 

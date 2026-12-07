@@ -14,9 +14,9 @@ import {
   Scope,
   Deferred,
   Duration,
-  Chunk,
   Fiber,
   Exit,
+  Option,
 } from 'effect';
 
 import {
@@ -193,7 +193,7 @@ function processQueuedItem<A, E, R>(
     );
 
     // Fork the effect to run it in the background
-    const fiber = yield* Effect.fork(
+    const fiber = yield* Effect.forkChild(
       item.eff.pipe(
         Effect.ensuring(
           Effect.gen(function* () {
@@ -222,7 +222,7 @@ function processQueuedItem<A, E, R>(
             );
           }),
         ),
-        Effect.catchAll((error) =>
+        Effect.catch((error) =>
           Effect.gen(function* () {
             // Decrement active task count on error
             yield* Ref.update(state.activeTaskCounts, (counts) => {
@@ -243,10 +243,7 @@ function processQueuedItem<A, E, R>(
     );
 
     // Fulfill the deferred so the fiber Effect in ScheduledTask can resolve
-    yield* Deferred.succeed(
-      item.fiberDeferred,
-      fiber as Fiber.RuntimeFiber<A, E>,
-    );
+    yield* Deferred.succeed(item.fiberDeferred, fiber as Fiber.Fiber<A, E>);
   });
 }
 
@@ -377,14 +374,17 @@ function controllerLoop(
             );
           }
 
-          const chunk = yield* Queue.takeUpTo(q, 1);
+          // The controller must scan every priority before sleeping. In Effect
+          // v4 `takeBetween(q, 1, 1)` blocks while this priority is empty,
+          // preventing Normal/Low requests from ever being reached when an
+          // earlier queue (usually Critical) has no work.
+          const item = yield* Queue.poll(q);
 
-          if (!Chunk.isEmpty(chunk)) {
-            const item = Chunk.unsafeHead(chunk)!;
+          if (Option.isSome(item)) {
             executed = true;
             streak++;
 
-            yield* processQueuedItem(state, item, p, logger);
+            yield* processQueuedItem(state, item.value, p, logger);
 
             // HARD macrotask yield — forces Node to service I/O
             yield* yieldToEventLoop;
@@ -465,21 +465,18 @@ function controllerLoop(
 
               const q = state.queues.get(p)!;
               const remainingBatch = reliefBatchSize - reliefProcessed;
-              const chunk = yield* Queue.takeUpTo(q, remainingBatch);
+              for (let count = 0; count < remainingBatch; count++) {
+                const item = yield* Queue.poll(q);
+                if (Option.isNone(item)) break;
 
-              if (!Chunk.isEmpty(chunk)) {
-                const items = Chunk.toReadonlyArray(chunk);
-                reliefProcessed += items.length;
-
-                for (const item of items) {
-                  yield* processQueuedItem(
-                    state,
-                    item,
-                    p,
-                    logger,
-                    'starvation-relief',
-                  );
-                }
+                reliefProcessed += 1;
+                yield* processQueuedItem(
+                  state,
+                  item.value,
+                  p,
+                  logger,
+                  'starvation-relief',
+                );
               }
             }
 
@@ -693,25 +690,25 @@ function logQueueSummary(
 }
 
 // Global Ref to store utils initialization state
-const utilsStateRef = Ref.unsafeMake<SchedulerUtilsState>({
+const utilsStateRef = Ref.makeUnsafe<SchedulerUtilsState>({
   type: 'uninitialized',
 });
 
 // Global Ref to store queue state change callback (can be updated after initialization)
-const queueStateCallbackRef = Ref.unsafeMake<
+const queueStateCallbackRef = Ref.makeUnsafe<
   ((metrics: SchedulerMetrics) => void) | undefined
 >(undefined);
 
 // Global Ref to store last sent metrics for change detection
-const lastSentMetricsRef = Ref.unsafeMake<SchedulerMetrics | undefined>(
+const lastSentMetricsRef = Ref.makeUnsafe<SchedulerMetrics | undefined>(
   undefined,
 );
 
 // Global Ref to throttle callback-driven metrics emissions under bursts
-const lastCallbackEmitAtRef = Ref.unsafeMake<number>(0);
+const lastCallbackEmitAtRef = Ref.makeUnsafe<number>(0);
 
 // Global Ref to store task ID counter for guaranteed unique IDs
-const taskIdCounterRef = Ref.unsafeMake<number>(0);
+const taskIdCounterRef = Ref.makeUnsafe<number>(0);
 
 // Default config values (matching DEFAULT_APEX_SETTINGS.scheduler in apex-lsp-shared)
 const DEFAULT_CONFIG: PrioritySchedulerConfigShape = {
@@ -903,7 +900,7 @@ export function initialize(config?: {
     );
 
     // Yield to allow the forked fiber to start
-    yield* Effect.yieldNow();
+    yield* Effect.yieldNow;
 
     // Build the scheduler from the state
     const scheduler: PriorityScheduler = {
@@ -1305,28 +1302,10 @@ export function shutdown(): Effect.Effect<void, Error, never> {
     // The shutdown signal will stop the controller loop
     const shutdownResult = yield* scheduler.shutdown;
 
-    // Wait for the controller loop to detect the shutdown signal and exit gracefully.
-    // This allows the loop to complete its current iteration and check the shutdown signal
-    // before we close the scope. The controller loop checks the signal at the start of
-    // each iteration, so this delay ensures it has time to detect and exit.
-    // We also need time for any active task fibers to complete or be interrupted.
-    yield* Effect.sleep(Duration.millis(300));
-
     // Close the scope to clean up all fibers and resources
-    // This is critical to prevent open handles in tests
-    // Closing the scope will interrupt any remaining fibers and run finalizers.
-    // Note: Scope.close() waits for finalizers to run, but the actual fiber interruptions
-    // may not complete immediately. The teardown script has additional delays to allow
-    // for full cleanup. If open handles persist, they may be from other resources not
-    // related to the scheduler scope.
+    // and await their finalizers. The controller observes shutdownSignal on its
+    // next iteration; scope closure interrupts it immediately if it is idle.
     yield* Scope.close(scope, Exit.void);
-
-    // Give additional time for fiber interruptions and cleanup to fully complete
-    // after the scope is closed. This ensures all Effect resources are fully released.
-    // Even with this delay, some fiber interruptions may still be in progress, which
-    // is why the global teardown script has a longer delay (3000ms) to allow everything
-    // to fully complete.
-    yield* Effect.sleep(Duration.millis(200));
 
     // Clear the initialized state after shutdown
     yield* Ref.set(utilsStateRef, {
@@ -1361,7 +1340,7 @@ export function setQueueStateChangeCallback(
 export function startQueueStateNotificationTask(
   callback: (metrics: SchedulerMetrics) => void,
   intervalMs: number,
-): Effect.Effect<Fiber.RuntimeFiber<void, never>, Error, never> {
+): Effect.Effect<Fiber.Fiber<void, never>, Error, never> {
   return Effect.gen(function* () {
     const state = yield* Ref.get(utilsStateRef);
 
@@ -1401,17 +1380,17 @@ export function startQueueStateNotificationTask(
 
         try {
           // Get current metrics using the metrics() function
-          const currentMetricsResult = yield* Effect.either(metrics());
-          if (currentMetricsResult._tag === 'Left') {
+          const currentMetricsResult = yield* Effect.exit(metrics());
+          if (currentMetricsResult._tag === 'Failure') {
             // Scheduler not initialized or error getting metrics
             logger.debug(
               () =>
-                `Error getting metrics in notification task: ${currentMetricsResult.left}`,
+                `Error getting metrics in notification task: ${currentMetricsResult.cause}`,
             );
             continue;
           }
 
-          const currentMetrics = currentMetricsResult.right;
+          const currentMetrics = currentMetricsResult.value;
           const lastSent = yield* Ref.get(lastSentMetricsRef);
 
           // Check if metrics have changed
@@ -1453,7 +1432,7 @@ export function resetLastSentMetrics(): Effect.Effect<void, never, never> {
   return Effect.gen(function* () {
     // Get current metrics using the same function as metrics()
     // If metrics() fails (scheduler not initialized), silently ignore
-    const currentMetrics = yield* Effect.catchAll(metrics(), () =>
+    const currentMetrics = yield* Effect.catch(metrics(), () =>
       Effect.succeed({
         queueSizes: {},
         tasksStarted: 0,
@@ -1497,7 +1476,7 @@ export function createQueuedItem<A, E, R>(
   requestType?: string,
 ): Effect.Effect<QueuedItem<A, E, R>, never, never> {
   return Effect.gen(function* () {
-    const fiberDeferred = yield* Deferred.make<Fiber.RuntimeFiber<A, E>, E>();
+    const fiberDeferred = yield* Deferred.make<Fiber.Fiber<A, E>, E>();
     // Generate guaranteed unique ID using atomic counter
     const taskId = yield* Ref.updateAndGet(taskIdCounterRef, (n) => n + 1);
     return {

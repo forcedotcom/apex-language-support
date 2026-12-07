@@ -999,7 +999,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
         // Yield every batchSize symbols to allow other tasks to run
         if ((i + 1) % batchSize === 0) {
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
         }
       }
 
@@ -2708,7 +2708,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
           // Yield after each batch (except the last) to allow other tasks to run
           if (i + batchSize < typeReferences.length) {
-            yield* Effect.yieldNow();
+            yield* Effect.yieldNow;
           }
         }
 
@@ -4235,7 +4235,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
               `[resolveInheritedMethodCalls] Resolved "${ref.name}" in ${fileUri} ` +
               `to inherited method in ${resolved.fileUri ?? 'unknown'}`,
           );
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
         }
       }
     });
@@ -4402,7 +4402,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
           // Yield after each batch (except the last) to allow other tasks to run
           if (i + batchSize < typeReferences.length) {
-            yield* Effect.yieldNow();
+            yield* Effect.yieldNow;
           }
         }
       } catch (error) {
@@ -4876,7 +4876,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
                 symbolTable,
               ),
             catch: (error) => error as Error,
-          }).pipe(Effect.catchAll(() => Effect.succeed(null)));
+          }).pipe(Effect.catch(() => Effect.succeed(null)));
           if (targetSymbol) {
             // Update resolvedSymbolId if not already set
             typeRef.resolvedSymbolId = targetSymbol.id;
@@ -5471,7 +5471,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
         const builtInQualifier = yield* Effect.tryPromise({
           try: () => self.resolveStandardLibraryType(qualifierRef),
           catch: (error) => error as Error,
-        }).pipe(Effect.catchAll(() => Effect.succeed(null)));
+        }).pipe(Effect.catch(() => Effect.succeed(null)));
         if (builtInQualifier) {
           return true;
         }

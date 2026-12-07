@@ -14,9 +14,11 @@
  *          optional resource-loader x0-1.
  */
 
-import * as Worker from '@effect/platform/Worker';
-import { WorkerError } from '@effect/platform/WorkerError';
-import { Effect, Layer, Scope } from 'effect';
+import * as Worker from 'effect/workers/Worker';
+import { WorkerError } from 'effect/workers/WorkerError';
+import * as RpcClient from 'effect/rpc/RpcClient';
+import * as RpcWorker from 'effect/rpc/RpcWorker';
+import { Duration, Effect, Layer, Scope } from 'effect';
 import {
   WorkerInit,
   PingWorker,
@@ -63,7 +65,6 @@ import {
   type LoggerInterface,
   type DataOwnerRequest,
   type LspRequestMessage,
-  type ResourceLoaderRequest,
   type WorkerRole,
   type MissingArtifactPayload,
 } from '@salesforce/apex-lsp-shared';
@@ -77,6 +78,11 @@ import type {
   WorkerDispatchResult,
 } from '@salesforce/apex-lsp-compliant-services';
 import { injectTraceContextFromOtelSpan } from './traceContextInjection';
+import {
+  DataOwnerWorkerRpcGroup,
+  RequestPoolWorkerRpcGroup,
+  ResourceLoaderWorkerRpcGroup,
+} from '../workerRpcContract';
 
 // ---------------------------------------------------------------------------
 // Worker Layer factory (Node.js — dynamically imported to avoid bundling
@@ -210,7 +216,7 @@ function browserWorkerLayer(
   BrowserWorker: typeof import('@effect/platform-browser/BrowserWorker'),
   W: new (url: string | URL) => BrowserWorkerLike,
   MC: new () => { port1: BrowserMessagePort; port2: BrowserMessagePort },
-): Layer.Layer<Worker.WorkerManager | Worker.Spawner> {
+): Layer.Layer<Worker.WorkerPlatform | Worker.Spawner> {
   return BrowserWorker.layer((_id: number) => {
     const rawWorker = new W(blobUrl);
     const mcEffect = new MC();
@@ -232,12 +238,12 @@ function browserWorkerLayer(
 }
 
 function withBlobUrlCleanup(
-  layer: Layer.Layer<Worker.WorkerManager | Worker.Spawner>,
+  layer: Layer.Layer<Worker.WorkerPlatform | Worker.Spawner>,
   blobUrls: ReadonlyArray<string>,
-): Layer.Layer<Worker.WorkerManager | Worker.Spawner> {
+): Layer.Layer<Worker.WorkerPlatform | Worker.Spawner> {
   return Layer.merge(
     layer,
-    Layer.scopedDiscard(
+    Layer.effectDiscard(
       Effect.addFinalizer(() =>
         Effect.sync(() => {
           for (const blobUrl of blobUrls) {
@@ -263,7 +269,7 @@ function withBlobUrlCleanup(
 export async function makeBrowserWorkerLayer(
   workerScriptUrl: string,
   bootstrap: BrowserWorkerBootstrapOptions = {},
-): Promise<Layer.Layer<Worker.WorkerManager | Worker.Spawner>> {
+): Promise<Layer.Layer<Worker.WorkerPlatform | Worker.Spawner>> {
   const BrowserWorker = await import('@effect/platform-browser/BrowserWorker');
 
   // Fetch the script and create a blob URL so the sub-worker shares the same
@@ -302,7 +308,7 @@ export async function makeBrowserWorkerLayerFactory(
     readonly compilationConcurrency: number;
   },
 ): Promise<
-  (role: WorkerRole) => Layer.Layer<Worker.WorkerManager | Worker.Spawner>
+  (role: WorkerRole) => Layer.Layer<Worker.WorkerPlatform | Worker.Spawner>
 > {
   const BrowserWorker = await import('@effect/platform-browser/BrowserWorker');
   const workerResponse = await fetch(workerScriptUrl);
@@ -360,12 +366,25 @@ const DEFAULT_WORKER_SCRIPT =
 // ---------------------------------------------------------------------------
 
 export interface WorkerTopology {
-  readonly dataOwner: Worker.SerializedWorkerPool<DataOwnerRequest>;
-  readonly requestPool: Worker.SerializedWorkerPool<LspRequestMessage>;
+  readonly dataOwner: RpcClient.FromGroup<typeof DataOwnerWorkerRpcGroup>;
+  readonly requestPool: RpcClient.FromGroup<typeof RequestPoolWorkerRpcGroup>;
   readonly requestPoolSize: number;
-  readonly resourceLoader: Worker.SerializedWorkerPool<ResourceLoaderRequest> | null;
+  readonly resourceLoader: RpcClient.FromGroup<
+    typeof ResourceLoaderWorkerRpcGroup
+  > | null;
   readonly compilationPoolSize: number;
   readonly compilationConcurrency: number;
+}
+
+/**
+ * Compatibility boundary for the serialized request/response protocol owned by
+ * this server. Effect v4 supplies low-level worker ports; the protocol adapter
+ * is intentionally kept behind this narrow interface.
+ */
+export interface SerializedWorkerPool<Request> {
+  readonly executeEffect: <Response>(
+    request: Request,
+  ) => Effect.Effect<Response, WorkerError>;
 }
 
 export interface TopologyConfig {
@@ -379,10 +398,10 @@ export interface TopologyConfig {
   readonly spanCollectorUrl?: string;
   /** Per-role worker layer factory. When provided, each worker spawn uses a role-specific layer
    *  (e.g. with custom execArgv for profiling/debug). When omitted, the caller must provide
-   *  Worker.WorkerManager | Worker.Spawner externally (existing behavior). */
+   *  Worker.WorkerPlatform | Worker.Spawner externally (existing behavior). */
   readonly workerLayerFactory?: (
     role: WorkerRole,
-  ) => Layer.Layer<Worker.WorkerManager | Worker.Spawner>;
+  ) => Layer.Layer<Worker.WorkerPlatform | Worker.Spawner>;
   /** Maximum concurrent requests to the dataOwner worker. Default: 10.
    *  Higher values allow more UpdateSymbolSubset calls to dispatch concurrently,
    *  reducing IPC serialization overhead during workspace load. */
@@ -448,7 +467,7 @@ function injectTraceContextIntoMessage(message: Record<string, unknown>): void {
  *
  * When `config.workerLayerFactory` is provided, each worker spawn uses a
  * role-specific layer (e.g. with per-role `execArgv` for profiling/debug).
- * Otherwise the caller must provide `WorkerManager | Spawner` externally
+ * Otherwise the caller must provide `Worker.WorkerPlatform | Worker.Spawner` externally
  * via `makeNodeWorkerLayer(workerScript)`.
  */
 export function initializeTopology(
@@ -461,14 +480,14 @@ export function initializeTopology(
 ): Effect.Effect<
   WorkerTopology,
   WorkerError,
-  Worker.WorkerManager | Worker.Spawner | Scope.Scope
+  Worker.WorkerPlatform | Worker.Spawner | Scope.Scope
 >;
 export function initializeTopology(
   config: TopologyConfig,
 ): Effect.Effect<
   WorkerTopology,
   WorkerError,
-  Worker.WorkerManager | Worker.Spawner | Scope.Scope
+  Worker.WorkerPlatform | Worker.Spawner | Scope.Scope
 > {
   return Effect.gen(function* () {
     const { logger, logLevel, spanCollectorUrl } = config;
@@ -479,21 +498,29 @@ export function initializeTopology(
       eff: Effect.Effect<
         A,
         E,
-        Worker.WorkerManager | Worker.Spawner | Scope.Scope
+        Worker.WorkerPlatform | Worker.Spawner | Scope.Scope
       >,
       role: WorkerRole,
     ): Effect.Effect<
       A,
       E,
-      Worker.WorkerManager | Worker.Spawner | Scope.Scope
+      Worker.WorkerPlatform | Worker.Spawner | Scope.Scope
     > =>
       config.workerLayerFactory
-        ? (eff.pipe(
-            Effect.provide(config.workerLayerFactory(role)),
-          ) as Effect.Effect<
+        ? ((process.env.APEX_LS_DISABLE_WORKER_TOPOLOGY_EXIT === '1'
+            ? eff.pipe(
+                Effect.provide(config.workerLayerFactory(role)),
+                Effect.provideService(
+                  Worker.CloseTimeout,
+                  Duration.millis(100),
+                ),
+              )
+            : eff.pipe(
+                Effect.provide(config.workerLayerFactory(role)),
+              )) as Effect.Effect<
             A,
             E,
-            Worker.WorkerManager | Worker.Spawner | Scope.Scope
+            Worker.WorkerPlatform | Worker.Spawner | Scope.Scope
           >)
         : eff;
 
@@ -502,45 +529,79 @@ export function initializeTopology(
       [
         config.enableResourceLoader
           ? withRoleLayer(
-              Worker.makePoolSerialized<ResourceLoaderRequest>({
-                initialMessage: () =>
-                  makeInitMessage(
-                    'resourceLoader',
-                    logLevel,
-                    serverMode,
-                    spanCollectorUrl,
+              RpcClient.makeProtocolWorker({ size: 1, concurrency: 1 }).pipe(
+                Effect.provide(
+                  RpcWorker.layerInitialMessage(
+                    WorkerInit,
+                    Effect.succeed(
+                      makeInitMessage(
+                        'resourceLoader',
+                        logLevel,
+                        serverMode,
+                        spanCollectorUrl,
+                      ),
+                    ),
                   ),
-                size: 1,
-                concurrency: 1, // Serial processing for resource loading
-              }),
+                ),
+                Effect.flatMap((protocol) =>
+                  RpcClient.make(ResourceLoaderWorkerRpcGroup).pipe(
+                    Effect.provideService(RpcClient.Protocol, protocol),
+                  ),
+                ),
+                Effect.tap((client) =>
+                  client.WorkerRemoteStdlibWarmup({}).pipe(Effect.orDie),
+                ),
+              ),
               'resourceLoader',
             )
           : Effect.succeed(null),
         withRoleLayer(
-          Worker.makePoolSerialized<DataOwnerRequest>({
-            initialMessage: () =>
-              makeInitMessage(
-                'dataOwner',
-                logLevel,
-                serverMode,
-                spanCollectorUrl,
+          RpcClient.makeProtocolWorker({
+            size: 1,
+            concurrency: config.dataOwnerConcurrency ?? 10,
+          }).pipe(
+            Effect.provide(
+              RpcWorker.layerInitialMessage(
+                WorkerInit,
+                Effect.succeed(
+                  makeInitMessage(
+                    'dataOwner',
+                    logLevel,
+                    serverMode,
+                    spanCollectorUrl,
+                  ),
+                ),
               ),
-            size: 1, // Single worker instance
-            concurrency: config.dataOwnerConcurrency ?? 10, // Allow up to N concurrent requests to the worker
-          }),
+            ),
+            Effect.flatMap((protocol) =>
+              RpcClient.make(DataOwnerWorkerRpcGroup).pipe(
+                Effect.provideService(RpcClient.Protocol, protocol),
+              ),
+            ),
+          ),
           'dataOwner',
         ),
         withRoleLayer(
-          Worker.makePoolSerialized<LspRequestMessage>({
-            size: poolSize,
-            initialMessage: () =>
-              makeInitMessage(
-                'lspRequest',
-                logLevel,
-                serverMode,
-                spanCollectorUrl,
+          RpcClient.makeProtocolWorker({ size: poolSize }).pipe(
+            Effect.provide(
+              RpcWorker.layerInitialMessage(
+                WorkerInit,
+                Effect.succeed(
+                  makeInitMessage(
+                    'lspRequest',
+                    logLevel,
+                    serverMode,
+                    spanCollectorUrl,
+                  ),
+                ),
               ),
-          }),
+            ),
+            Effect.flatMap((protocol) =>
+              RpcClient.make(RequestPoolWorkerRpcGroup).pipe(
+                Effect.provideService(RpcClient.Protocol, protocol),
+              ),
+            ),
+          ),
           'lspRequest',
         ),
       ],
@@ -578,8 +639,6 @@ export function initializeTopology(
 // Vertical slice (Step 3 — kept for backward compat + simple testing)
 // ---------------------------------------------------------------------------
 
-type VerticalSliceRequests = WorkerInit | PingWorker;
-
 /**
  * Spawn one worker, init it, ping it, log results, shut down.
  */
@@ -589,19 +648,25 @@ export function runVerticalSlice(
   workerOptions?: { execArgv?: string[]; workerData?: unknown },
 ): Promise<void> {
   const program = Effect.gen(function* () {
-    const worker = yield* Worker.makeSerialized<VerticalSliceRequests>({});
-
-    const initResult = yield* worker.executeEffect(
-      new WorkerInit({
-        role: 'lspRequest',
-        protocolVersion: WIRE_PROTOCOL_VERSION,
-      }),
+    const protocol = yield* RpcClient.makeProtocolWorker({ size: 1 }).pipe(
+      Effect.provide(
+        RpcWorker.layerInitialMessage(
+          WorkerInit,
+          Effect.succeed(
+            new WorkerInit({
+              role: 'lspRequest',
+              protocolVersion: WIRE_PROTOCOL_VERSION,
+            }),
+          ),
+        ),
+      ),
     );
-    logger.info(
-      () => `[WorkerCoordinator] Worker init: ready=${initResult.ready}`,
+    const worker = yield* RpcClient.make(RequestPoolWorkerRpcGroup).pipe(
+      Effect.provideService(RpcClient.Protocol, protocol),
     );
+    logger.info(() => '[WorkerCoordinator] Worker init: ready=true');
 
-    const pingResult = yield* worker.executeEffect(
+    const pingResult = yield* worker.PingWorker(
       new PingWorker({ echo: 'vertical-slice-ping' }),
     );
     logger.info(
@@ -697,15 +762,15 @@ export const runRemoteStdlibWarmupPhase = (
     // The data-owner/request workers fetch their namespace map through the
     // resource-loader worker. Initialize that source first; otherwise a remote
     // cache can permanently retain an empty map from a startup race.
-    yield* topology.resourceLoader.executeEffect(req);
+    yield* topology.resourceLoader.WorkerRemoteStdlibWarmup(req);
 
     // Once the resource-loader index is ready, every remote cache fill is
     // independent and can proceed in parallel.
     yield* Effect.all(
       [
-        topology.dataOwner.executeEffect(req),
+        topology.dataOwner.WorkerRemoteStdlibWarmup(req),
         ...Array.from({ length: n }, () =>
-          topology.requestPool.executeEffect(req),
+          topology.requestPool.WorkerRemoteStdlibWarmup(req),
         ),
       ],
       { concurrency: 'unbounded' },
@@ -715,7 +780,7 @@ export const runRemoteStdlibWarmupPhase = (
       return undefined;
     }
 
-    return yield* topology.dataOwner.executeEffect(
+    return yield* topology.dataOwner.DataOwnerPreloadStandardNamespaces(
       new DataOwnerPreloadStandardNamespaces({
         namespaces: [...preloadNamespaces],
       }),
@@ -1285,24 +1350,14 @@ export function makeWorkerDispatcher(
 ) {
   return createDispatcher(
     {
-      sendToDataOwner: (msg) => {
-        const eff = topology.dataOwner.executeEffect(msg) as Effect.Effect<
-          unknown,
-          unknown,
-          never
-        >;
-        return Effect.runPromise(eff);
-      },
-      dispatchToPool: (msg) => {
-        const eff = topology.requestPool.executeEffect(msg) as Effect.Effect<
-          unknown,
-          unknown,
-          never
-        >;
-        return Effect.runPromise(eff);
-      },
+      sendToDataOwner: (msg) =>
+        Effect.runPromise(executeDataOwnerRpc(topology.dataOwner, msg)),
+      dispatchToPool: (msg) =>
+        Effect.runPromise(executeRequestPoolRpc(topology.requestPool, msg)),
       sendBatch: (msg) =>
-        Effect.runPromise(topology.dataOwner.executeEffect(msg)),
+        Effect.runPromise(
+          topology.dataOwner.WorkspaceBatchIngest(msg),
+        ) as Promise<{ processedCount: number }>,
       poolSize: topology.requestPoolSize,
       hasResourceLoader: topology.resourceLoader !== null,
       compilationPoolSize: topology.compilationPoolSize,
@@ -1311,6 +1366,110 @@ export function makeWorkerDispatcher(
     },
     logger,
   );
+}
+
+/** Dispatch a schema-specific data-owner request without widening its payload. */
+function executeDataOwnerRpc(
+  client: RpcClient.FromGroup<typeof DataOwnerWorkerRpcGroup>,
+  request: DataOwnerRequest,
+): Effect.Effect<unknown, unknown> {
+  switch (request._tag) {
+    case 'WorkerRemoteStdlibWarmup':
+      return client.WorkerRemoteStdlibWarmup(request);
+    case 'DataOwnerPreloadStandardNamespaces':
+      return client.DataOwnerPreloadStandardNamespaces(request);
+    case 'QuerySymbolSubset':
+      return client.QuerySymbolSubset(request);
+    case 'AwaitSymbolReadiness':
+      return client.AwaitSymbolReadiness(request);
+    case 'UpdateSymbolSubset':
+      return client.UpdateSymbolSubset(request);
+    case 'InstallSObjectArtifacts':
+      return client.InstallSObjectArtifacts(request);
+    case 'ResolveDepUris':
+      return client.ResolveDepUris(request);
+    case 'ResolveDependentUris':
+      return client.ResolveDependentUris(request);
+    case 'WorkspaceBatchIngest':
+      return client.WorkspaceBatchIngest(request);
+    case 'WorkspaceBatchCompileOnDataOwner':
+      return client.WorkspaceBatchCompileOnDataOwner(request);
+    case 'BeginWorkspaceLoadSession':
+      return client.BeginWorkspaceLoadSession(request);
+    case 'DrainDeferredReferences':
+      return client.DrainDeferredReferences(request);
+    case 'QueryGraphData':
+      return client.QueryGraphData(request);
+    case 'QueryDebuggerMetadata':
+      return client.QueryDebuggerMetadata(request);
+    case 'DataOwnerQuerySymbolByName':
+      return client.DataOwnerQuerySymbolByName(request);
+    case 'CheckMemberConflicts':
+      return client.CheckMemberConflicts(request);
+    case 'FindOccurrenceCandidates':
+      return client.FindOccurrenceCandidates(request);
+    case 'ResolveMethodRenameFamily':
+      return client.ResolveMethodRenameFamily(request);
+    case 'CompileDocument':
+      return client.CompileDocument(request);
+    case 'DispatchDocumentOpen':
+      return client.DispatchDocumentOpen(request);
+    case 'DispatchDocumentChange':
+      return client.DispatchDocumentChange(request);
+    case 'DispatchDocumentSave':
+      return client.DispatchDocumentSave(request);
+    case 'DispatchDocumentClose':
+      return client.DispatchDocumentClose(request);
+    default:
+      return Effect.die(
+        new Error(`Unsupported data-owner RPC request: ${request._tag}`),
+      );
+  }
+}
+
+/** Dispatch an LSP request through its schema-specific request-pool RPC. */
+function executeRequestPoolRpc(
+  client: RpcClient.FromGroup<typeof RequestPoolWorkerRpcGroup>,
+  request: LspRequestMessage,
+): Effect.Effect<unknown, unknown> {
+  switch (request._tag) {
+    case 'WorkerRemoteStdlibWarmup':
+      return client.WorkerRemoteStdlibWarmup(request);
+    case 'DispatchHover':
+      return client.DispatchHover(request);
+    case 'DispatchDefinition':
+      return client.DispatchDefinition(request);
+    case 'DispatchCompletion':
+      return client.DispatchCompletion(request);
+    case 'DispatchSignatureHelp':
+      return client.DispatchSignatureHelp(request);
+    case 'DispatchCodeAction':
+      return client.DispatchCodeAction(request);
+    case 'DispatchReferences':
+      return client.DispatchReferences(request);
+    case 'DispatchRename':
+      return client.DispatchRename(request);
+    case 'DispatchPrepareRename':
+      return client.DispatchPrepareRename(request);
+    case 'DispatchImplementation':
+      return client.DispatchImplementation(request);
+    case 'DispatchDocumentSymbol':
+      return client.DispatchDocumentSymbol(request);
+    case 'DispatchSemanticTokens':
+      return client.DispatchSemanticTokens(request);
+    case 'DispatchCodeLens':
+      return client.DispatchCodeLens(request);
+    case 'DispatchDiagnostic':
+      return client.DispatchDiagnostic(request);
+    case 'DispatchCrossFileEnrichment':
+      return client.DispatchCrossFileEnrichment(request);
+    case 'DispatchGenericLspRequest':
+      return client.DispatchGenericLspRequest(request);
+    default:
+      return Effect.die(
+        new Error(`Unsupported request-pool RPC request: ${request._tag}`),
+      );
+  }
 }
 
 /**

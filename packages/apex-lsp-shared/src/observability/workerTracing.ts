@@ -13,14 +13,14 @@
  * Effects so spans can export without delaying serialized worker responses.
  */
 
-import * as OtlpTracer from '@effect/opentelemetry/OtlpTracer';
-import { layerJson as OtlpSerializationLayer } from '@effect/opentelemetry/OtlpSerialization';
-import * as EffectTracer from '@effect/opentelemetry/Tracer';
-import { layer as FetchHttpClientLayer } from '@effect/platform/FetchHttpClient';
+import * as OtlpTracer from 'effect/observability/OtlpTracer';
+import { layerJson as OtlpSerializationLayer } from 'effect/observability/OtlpSerialization';
+import * as EffectTracer from 'effect/Tracer';
+import { layer as FetchHttpClientLayer } from 'effect/http/FetchHttpClient';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as ManagedRuntime from 'effect/ManagedRuntime';
-import { context, propagation, trace, TraceFlags } from '@opentelemetry/api';
+import { context, propagation } from '@opentelemetry/api';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { getLogger } from '../logger';
@@ -67,9 +67,6 @@ export async function initWorkerTracing(
     // span created against it dies with "Service not found" and takes down
     // whatever Effect it was provided to (topology init, in the worker case).
     //
-    // CRITICAL: Provide a context callback that runs the function within the active
-    // OTEL context. This allows Effect.fn spans to inherit parent trace IDs from
-    // the OTEL context set up by withExtractedTraceContext().
     const tracerLayer = OtlpTracer.layer({
       url: `${url}/v1/traces`,
       // Export completed spans promptly without making each worker response
@@ -78,24 +75,9 @@ export async function initWorkerTracing(
       resource: {
         serviceName,
       },
-      context: (f, span) => {
-        // OtlpTracer uses Effect-native spans rather than SDK Span instances.
-        // Publish the current Effect span as an OTEL SpanContext so imperative
-        // APIs such as propagation.inject() see the correct worker span.
-        const spanContext = {
-          traceId: span.traceId,
-          spanId: span.spanId,
-          traceFlags: span.sampled ? TraceFlags.SAMPLED : TraceFlags.NONE,
-          isRemote: span._tag === 'ExternalSpan',
-        };
-        return context.with(
-          trace.setSpanContext(context.active(), spanContext),
-          f,
-        );
-      },
     }).pipe(Layer.provide([FetchHttpClientLayer, OtlpSerializationLayer]));
     const runtime = ManagedRuntime.make(tracerLayer);
-    await runtime.runtime();
+    await runtime.context();
     tracerRuntime = runtime;
 
     getLogger().log(
@@ -150,13 +132,13 @@ export function getWorkerTracerRuntime():
  *
  * @returns A function that provides the tracer layer to an Effect
  */
-export function provideWorkerTracing<A, E, R>() {
-  return (effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
+export function provideWorkerTracing<A, E>() {
+  return (effect: Effect.Effect<A, E, never>): Effect.Effect<A, E, never> => {
     const runtime = getWorkerTracerRuntime();
     if (!runtime) {
       return effect;
     }
-    return Effect.provide(effect, runtime) as Effect.Effect<A, E, R>;
+    return Effect.promise(() => runtime.runPromise(effect));
   };
 }
 
@@ -168,17 +150,23 @@ export function getCollectorUrl(): string | undefined {
 }
 
 /**
- * Return the W3C traceparent for the active worker span, if one exists.
- *
- * This is intentionally synchronous: Promise-based assistance adapters must
- * capture the current span before starting a separate Effect runtime, which
- * would otherwise lose the submitting fiber's context.
+ * Legacy synchronous compatibility hook. Effect v4 stores spans in the fiber,
+ * so callers must use `getActiveWorkerTraceContextEffect` before crossing an
+ * asynchronous boundary.
  */
 export function getActiveWorkerTraceContext(): string | undefined {
-  const carrier: Record<string, string> = {};
-  propagation.inject(context.active(), carrier);
-  return carrier.traceparent;
+  return undefined;
 }
+
+/** Returns the active Effect span as a W3C traceparent, when one exists. */
+export const getActiveWorkerTraceContextEffect = Effect.gen(function* () {
+  const span = yield* Effect.option(Effect.currentSpan);
+  if (span._tag === 'None') {
+    return undefined;
+  }
+  const { traceId, spanId, sampled } = span.value;
+  return `00-${traceId}-${spanId}-${sampled ? '01' : '00'}`;
+});
 
 /**
  * Extract trace context from a request and run an Effect within that context.
@@ -206,7 +194,7 @@ export function withExtractedTraceContext<A, E>(
   if (!request.traceContext) {
     // No trace context in request - run normally
     const runtime = getWorkerTracerRuntime();
-    return runtime ? Effect.provide(effect, runtime) : effect;
+    return runtime ? Effect.promise(() => runtime.runPromise(effect)) : effect;
   }
 
   // Parse W3C traceparent format: 00-{traceId}-{spanId}-{flags}
@@ -219,7 +207,9 @@ export function withExtractedTraceContext<A, E>(
         `[traceContext] Invalid traceparent format: ${request.traceContext}`,
       );
       const runtime = getWorkerTracerRuntime();
-      return runtime ? Effect.provide(effect, runtime) : effect;
+      return runtime
+        ? Effect.promise(() => runtime.runPromise(effect))
+        : effect;
     }
 
     const [, traceId, spanId, flagsHex] = parts;
@@ -234,22 +224,22 @@ export function withExtractedTraceContext<A, E>(
     // Create an ExternalSpan from the coordinator's trace context.
     // This tells Effect that spans created within this Effect should be
     // children of the coordinator span.
-    const parentSpan = EffectTracer.makeExternalSpan({
+    const parentSpan = EffectTracer.externalSpan({
       traceId,
       spanId,
-      traceFlags,
+      sampled: (traceFlags & 1) === 1,
     });
 
     // Apply the worker-lifetime tracer and set the coordinator parent span.
     const runtime = getWorkerTracerRuntime();
-    const effectWithTracing = runtime
-      ? Effect.provide(effect, runtime)
-      : effect;
-    return Effect.withParentSpan(effectWithTracing, parentSpan);
+    const effectWithParent = Effect.withParentSpan(effect, parentSpan);
+    return runtime
+      ? Effect.promise(() => runtime.runPromise(effectWithParent))
+      : effectWithParent;
   } catch (error) {
     // Trace context extraction failed - run effect normally
     getLogger().log('error', `Failed to extract trace context: ${error}`);
     const runtime = getWorkerTracerRuntime();
-    return runtime ? Effect.provide(effect, runtime) : effect;
+    return runtime ? Effect.promise(() => runtime.runPromise(effect)) : effect;
   }
 }

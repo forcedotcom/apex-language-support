@@ -6,7 +6,7 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import { Logger, Layer, Effect, LogLevel } from 'effect';
+import { Logger, Layer, Effect, LogLevel, References } from 'effect';
 import { getLogger, getLogLevel } from '@salesforce/apex-lsp-shared';
 
 /**
@@ -29,16 +29,16 @@ import { getLogger, getLogLevel } from '@salesforce/apex-lsp-shared';
 const lspLevelToEffectLevel = (lspLevel: string): LogLevel.LogLevel => {
   switch (lspLevel.toLowerCase()) {
     case 'error':
-      return LogLevel.Error;
+      return 'Error';
     case 'warn':
     case 'warning':
-      return LogLevel.Warning;
+      return 'Warn';
     case 'info':
-      return LogLevel.Info;
+      return 'Info';
     case 'debug':
-      return LogLevel.Debug;
+      return 'Debug';
     default:
-      return LogLevel.Info;
+      return 'Info';
   }
 };
 
@@ -52,19 +52,19 @@ const lspLevelToEffectLevel = (lspLevel: string): LogLevel.LogLevel => {
  * ```
  */
 export const EffectLspLoggerLive: Layer.Layer<never, never, never> =
-  Layer.unwrapEffect(
+  Layer.unwrap(
     Effect.sync(() => {
       const lspLogger = getLogger();
       const currentLspLevel = getLogLevel();
       const effectMinLevel = lspLevelToEffectLevel(currentLspLevel);
 
       const lspEffectLogger = Logger.make(({ logLevel, message }) => {
-        switch (logLevel._tag) {
+        switch (logLevel) {
           case 'Fatal':
           case 'Error':
             lspLogger.error(String(message));
             break;
-          case 'Warning':
+          case 'Warn':
             lspLogger.warn(String(message));
             break;
           case 'Info':
@@ -81,11 +81,11 @@ export const EffectLspLoggerLive: Layer.Layer<never, never, never> =
         }
       });
 
-      const loggerReplacement = Logger.replace(
-        Logger.defaultLogger,
-        lspEffectLogger,
+      const loggerReplacement = Logger.layer([lspEffectLogger]);
+      const minimumLogLevel = Layer.succeed(
+        References.MinimumLogLevel,
+        effectMinLevel,
       );
-      const minimumLogLevel = Logger.minimumLogLevel(effectMinLevel);
 
       return Layer.merge(loggerReplacement, minimumLogLevel);
     }),
@@ -104,10 +104,10 @@ export const EffectTestLoggerLive: Layer.Layer<never, never, never> =
     Effect.sync(() => {
       const testLogger = Logger.make(({ logLevel, message }) => {
         const timestamp = new Date().toISOString();
-        const level = logLevel._tag;
+        const level = logLevel;
         console.log(`[${timestamp}] [${level}] ${String(message)}`);
       });
 
-      return Logger.replace(Logger.defaultLogger, testLogger);
+      return Logger.layer([testLogger]);
     }),
   );

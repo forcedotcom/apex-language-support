@@ -92,25 +92,23 @@ const initDataOwnerQueues: Effect.Effect<DOQueues> = Effect.cached(
 
     const loop = Effect.forever(
       Effect.gen(function* () {
-        const reads = yield* Queue.takeAll(read);
-        const readItems = Array.from(reads);
-        for (const item of readItems) {
-          yield* processItem(item);
+        const readItem = yield* Queue.poll(read);
+        if (Option.isSome(readItem)) {
+          yield* processItem(readItem.value);
         }
 
-        const writeChunk = yield* Queue.takeUpTo(write, 1);
-        const writeItems = Array.from(writeChunk);
-        for (const item of writeItems) {
-          yield* processItem(item);
+        const writeItem = yield* Queue.poll(write);
+        if (Option.isSome(writeItem)) {
+          yield* processItem(writeItem.value);
         }
 
-        if (readItems.length === 0 && writeItems.length === 0) {
+        if (Option.isNone(readItem) && Option.isNone(writeItem)) {
           yield* Effect.sleep('1 millis');
         }
       }),
     );
 
-    yield* Effect.forkDaemon(loop);
+    yield* Effect.forkDetach(loop);
     return { read, write } satisfies DOQueues;
   }),
 ).pipe(Effect.runSync);

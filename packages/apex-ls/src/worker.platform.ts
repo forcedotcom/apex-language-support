@@ -19,29 +19,30 @@
  * transport, resource-loader remote layer, and logger wiring.
  */
 
-import * as WorkerRunner from '@effect/platform/WorkerRunner';
-import * as Worker from '@effect/platform/Worker';
 import * as NodeWorkerRunner from '@effect/platform-node/NodeWorkerRunner';
 import * as NodeWorker from '@effect/platform-node/NodeWorker';
+import * as RpcClient from 'effect/rpc/RpcClient';
+import * as RpcServer from 'effect/rpc/RpcServer';
+import * as RpcWorker from 'effect/rpc/RpcWorker';
 import { Cause, Effect, Layer, Logger, LogLevel } from 'effect';
 import {
   InitializeCompilationWorker,
+  WorkerInit,
   isAssistanceResponse,
-  type CompilationWorkerRequest,
   type WorkerLogMessage,
   type WorkerLogLevel,
 } from '@salesforce/apex-lsp-shared';
 import {
   initWorkerTracing,
-  getActiveWorkerTraceContext,
+  getActiveWorkerTraceContextEffect,
   provideWorkerTracing,
   shutdownWorkerTracing,
   withExtractedTraceContext,
 } from '@salesforce/apex-lsp-shared/observability/workerTracing';
 
 import {
-  handlers,
-  AllWorkerRequests,
+  initializeResourceLoaderWorker,
+  initializeWorker,
   setAssistanceTransport,
   setAssignedRole,
   setWorkerId,
@@ -51,13 +52,24 @@ import {
   currentWorkerLogLevel,
   // @ts-ignore - .ts extension required for tsx-in-worker resolution in integration tests
 } from './worker.platform.shared.ts';
+import { ResourceLoaderWorkerRpcHandlers } from './resourceLoaderWorkerRpc.ts';
+import {
+  DataOwnerWorkerRpcGroup,
+  RequestPoolWorkerRpcGroup,
+  ResourceLoaderWorkerRpcGroup,
+} from './workerRpcContract.ts';
+import { DataOwnerWorkerRpcHandlers } from './dataOwnerWorkerRpc.ts';
+import { RequestPoolWorkerRpcHandlers } from './requestPoolWorkerRpc.ts';
 import {
   CompilationWorkerPool,
-  fromSerializedWorkerPool,
-  makeSerializedWorkerPoolReadiness,
+  fromCompilationWorkerRpcClient,
   unavailableCompilationWorkerPool,
   withCompilationWorkerStartupTimeout,
 } from './compiler/CompilationWorkerPool.ts';
+import {
+  CompilationWorkerRpcGroup,
+  makeCompilationWorkerRpcHandlers,
+} from './compiler/CompilationWorkerRpc.ts';
 
 import { availableParallelism } from 'node:os';
 import {
@@ -134,11 +146,10 @@ export function requestCoordinatorAssistance(
   params: unknown,
   blocking: boolean,
 ): Effect.Effect<unknown, AssistanceError> {
-  // Capture synchronously while the caller's Effect span is still active.
-  // The Promise adapter below starts a separate Effect runtime.
-  const traceContext = getActiveWorkerTraceContext();
-
   return Effect.gen(function* () {
+    // Capture from the active Effect before the callback crosses into a Promise
+    // completion path, where the fiber-local span is unavailable.
+    const traceContext = yield* getActiveWorkerTraceContextEffect;
     ensureAssistanceListener();
 
     const port = assistPort ?? parentPort;
@@ -155,22 +166,24 @@ export function requestCoordinatorAssistance(
     // globally unique, so this makes correlationIds unique across all workers.
     const correlationId = `assist-${workerId}-${++assistanceIdCounter}-${Date.now()}`;
 
-    const result = yield* Effect.async<unknown, AssistanceError>((resume) => {
-      pendingAssistanceCallbacks.set(correlationId, {
-        resolve: (value) => resume(Effect.succeed(value)),
-        reject: (error) =>
-          resume(Effect.fail(new AssistanceError(error.message))),
-      });
+    const result = yield* Effect.callback<unknown, AssistanceError>(
+      (resume) => {
+        pendingAssistanceCallbacks.set(correlationId, {
+          resolve: (value) => resume(Effect.succeed(value)),
+          reject: (error) =>
+            resume(Effect.fail(new AssistanceError(error.message))),
+        });
 
-      port.postMessage({
-        _tag: 'WorkerAssistanceRequest',
-        correlationId,
-        method,
-        params,
-        blocking,
-        ...(traceContext ? { traceContext } : {}),
-      });
-    });
+        port.postMessage({
+          _tag: 'WorkerAssistanceRequest',
+          correlationId,
+          method,
+          params,
+          blocking,
+          ...(traceContext ? { traceContext } : {}),
+        });
+      },
+    );
 
     return result;
   });
@@ -367,8 +380,8 @@ setResourceLoaderLayerFactory(makeResourceLoaderRemoteLayer);
 setWarmRemoteStdlibNamespaceCache(warmRemoteStdlibNamespaceCache);
 setWorkerTracingHooks({
   initialize: initWorkerTracing,
-  provide: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    provideWorkerTracing<A, E, R>()(effect),
+  provide: <A, E>(effect: Effect.Effect<A, E, never>) =>
+    provideWorkerTracing<A, E>()(effect),
   withParent: withExtractedTraceContext,
 });
 
@@ -388,10 +401,10 @@ const LOG_LEVEL_PRIORITY: Record<WorkerLogLevel, number> = {
 };
 
 function effectLogLevelToWire(level: LogLevel.LogLevel): WorkerLogLevel | null {
-  if (LogLevel.greaterThanEqual(level, LogLevel.Error)) return 'error';
-  if (LogLevel.greaterThanEqual(level, LogLevel.Warning)) return 'warning';
-  if (LogLevel.greaterThanEqual(level, LogLevel.Info)) return 'info';
-  if (LogLevel.greaterThanEqual(level, LogLevel.Debug)) return 'debug';
+  if (LogLevel.isGreaterThanOrEqualTo(level, 'Error')) return 'error';
+  if (LogLevel.isGreaterThanOrEqualTo(level, 'Warn')) return 'warning';
+  if (LogLevel.isGreaterThanOrEqualTo(level, 'Info')) return 'info';
+  if (LogLevel.isGreaterThanOrEqualTo(level, 'Debug')) return 'debug';
   return null;
 }
 
@@ -416,16 +429,11 @@ const workerLogger = Logger.make(({ logLevel, message }) => {
 // to avoid collisions with the @effect/platform worker protocol.
 // Set minimum log level to Debug so all messages reach our custom logger,
 // which does its own filtering based on currentWorkerLogLevel.
-const WorkerLoggerLayer = Layer.merge(
-  Logger.replace(Logger.defaultLogger, workerLogger),
-  Logger.minimumLogLevel(LogLevel.Debug),
-);
+const WorkerLoggerLayer: Layer.Layer<never> = Logger.layer([workerLogger]);
 
 // ---------------------------------------------------------------------------
 // Bootstrap — Node worker runner
 // ---------------------------------------------------------------------------
-
-const runnerLayer = WorkerRunner.layerSerialized(AllWorkerRequests, handlers);
 
 const runtimeWorkerData = workerData as
   | {
@@ -477,31 +485,38 @@ const spawnCompilerWorker = (): NodeWorkerThread => {
 
 const CompilationWorkerPoolLive =
   runtimeWorkerData?.role === 'dataOwner'
-    ? Layer.scoped(
+    ? Layer.effect(
         CompilationWorkerPool,
-        Effect.gen(function* () {
-          const readiness =
-            yield* makeSerializedWorkerPoolReadiness(compilationPoolSize);
-          return yield* withCompilationWorkerStartupTimeout(
-            Effect.gen(function* () {
-              const pool =
-                yield* Worker.makePoolSerialized<CompilationWorkerRequest>({
-                  size: compilationPoolSize,
-                  concurrency: compilationConcurrency,
-                  initialMessage: () => new InitializeCompilationWorker({}),
-                  onCreate: readiness.onCreate,
-                });
-              yield* readiness.awaitReady;
-              return fromSerializedWorkerPool(
-                pool,
-                compilationPoolSize,
-                compilationConcurrency,
-              );
-            }),
-            readiness.initialized,
-            compilationPoolSize,
-          );
-        }).pipe(Effect.provide(NodeWorker.layer(spawnCompilerWorker))),
+        withCompilationWorkerStartupTimeout(
+          Effect.gen(function* () {
+            const protocol = yield* RpcClient.makeProtocolWorker({
+              size: compilationPoolSize,
+              concurrency: compilationConcurrency,
+            }).pipe(
+              Effect.provide(
+                RpcWorker.layerInitialMessage(
+                  InitializeCompilationWorker,
+                  Effect.succeed(new InitializeCompilationWorker({})),
+                ),
+              ),
+            );
+            const client = yield* RpcClient.make(
+              CompilationWorkerRpcGroup,
+            ).pipe(Effect.provideService(RpcClient.Protocol, protocol));
+            yield* Effect.forEach(
+              Array.from({ length: compilationPoolSize }),
+              () => client.InitializeCompilationWorker({}),
+              { concurrency: 'unbounded' },
+            );
+            return fromCompilationWorkerRpcClient(
+              client,
+              compilationPoolSize,
+              compilationConcurrency,
+            );
+          }),
+          () => compilationPoolSize,
+          compilationPoolSize,
+        ).pipe(Effect.provide(NodeWorker.layer(spawnCompilerWorker))),
       )
     : Layer.succeed(CompilationWorkerPool, unavailableCompilationWorkerPool);
 
@@ -520,28 +535,90 @@ export {
   // @ts-ignore - .ts extension required for tsx-in-worker resolution in integration tests
 } from './worker.platform.shared.ts';
 
-const workerProgram = WorkerRunner.launch(
-  Layer.provide(
-    runnerLayer,
-    Layer.merge(NodeWorkerRunner.layer, CompilationWorkerPoolLive),
+const workerBaseLayer = Layer.mergeAll(
+  RpcServer.layerProtocolWorkerRunner.pipe(
+    Layer.provide(NodeWorkerRunner.layer),
   ),
-).pipe(Effect.provide(WorkerLoggerLayer));
+  WorkerLoggerLayer,
+);
+
+const unavailableCompilationWorkerPoolLayer = Layer.succeed(
+  CompilationWorkerPool,
+  unavailableCompilationWorkerPool,
+);
+
+const workerBaseWithUnavailableCompilationPool = workerBaseLayer.pipe(
+  Layer.provideMerge(unavailableCompilationWorkerPoolLayer),
+);
+
+const compilerWorkerProgram = Effect.gen(function* () {
+  const init = yield* RpcWorker.initialMessage(InitializeCompilationWorker);
+  const { handlers, layer } = makeCompilationWorkerRpcHandlers();
+  yield* handlers.InitializeCompilationWorker(init);
+  return yield* RpcServer.make(CompilationWorkerRpcGroup).pipe(
+    Effect.provide(layer),
+  );
+}).pipe(Effect.provide(workerBaseWithUnavailableCompilationPool));
+
+const resourceLoaderWorkerProgram = Effect.gen(function* () {
+  const init = yield* RpcWorker.initialMessage(WorkerInit);
+  yield* initializeResourceLoaderWorker(init);
+  return yield* RpcServer.make(ResourceLoaderWorkerRpcGroup).pipe(
+    Effect.provide(ResourceLoaderWorkerRpcHandlers),
+  );
+}).pipe(Effect.provide(workerBaseWithUnavailableCompilationPool));
+
+const dataOwnerWorkerProgram = Effect.gen(function* () {
+  const init = yield* RpcWorker.initialMessage(WorkerInit);
+  yield* initializeWorker(init);
+  return yield* RpcServer.make(DataOwnerWorkerRpcGroup).pipe(
+    Effect.provide(DataOwnerWorkerRpcHandlers),
+  );
+}).pipe(
+  Effect.provide(Layer.mergeAll(workerBaseLayer, CompilationWorkerPoolLive)),
+);
+
+const requestPoolWorkerProgram = Effect.gen(function* () {
+  const init = yield* RpcWorker.initialMessage(WorkerInit);
+  yield* initializeWorker(init);
+  return yield* RpcServer.make(RequestPoolWorkerRpcGroup).pipe(
+    Effect.provide(RequestPoolWorkerRpcHandlers),
+  );
+}).pipe(Effect.provide(workerBaseWithUnavailableCompilationPool));
 
 // WorkerRunner completes only after receiving the platform shutdown message
 // and closing every managed layer (including the nested compilation pool).
 // Explicitly terminate the worker at that boundary: worker_threads can retain
 // internal MessagePort handles after parentPort.close(), causing the parent
 // manager to wait for its five-second forced-termination fallback per level.
+const workerProgram =
+  runtimeWorkerData?.role === 'compiler'
+    ? compilerWorkerProgram
+    : runtimeWorkerData?.role === 'resourceLoader'
+      ? resourceLoaderWorkerProgram
+      : runtimeWorkerData?.role === 'dataOwner'
+        ? dataOwnerWorkerProgram
+        : requestPoolWorkerProgram;
+
+// Each branch is fully provided. Effect LS widens the role-discriminated
+// RpcServer program union to `any` at this process boundary.
+// @effect-diagnostics-next-line missingEffectContext:off
 void Effect.runPromiseExit(workerProgram).then(async (exit) => {
   try {
     await shutdownWorkerTracing();
   } catch (error) {
     console.error(`Failed to shut down worker tracing: ${error}`);
   }
-  if (exit._tag === 'Failure' && !Cause.isInterruptedOnly(exit.cause)) {
+  if (exit._tag === 'Failure' && !Cause.hasInterruptsOnly(exit.cause)) {
     console.error(`Apex worker runner failed: ${Cause.pretty(exit.cause)}`);
-    if (process.env.APEX_LS_DISABLE_WORKER_TOPOLOGY_EXIT !== '1') {
-      process.exit(1);
+    if (parentPort) {
+      // Test runners suppress the non-zero exit so the parent process remains
+      // available for assertions, but the worker itself must still terminate.
+      // Otherwise the parent waits for Worker.CloseTimeout before forcing it
+      // down at each nested worker-pool level.
+      process.exit(
+        process.env.APEX_LS_DISABLE_WORKER_TOPOLOGY_EXIT === '1' ? 0 : 1,
+      );
     }
     return;
   }

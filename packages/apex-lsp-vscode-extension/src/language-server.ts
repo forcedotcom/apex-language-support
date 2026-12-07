@@ -78,7 +78,7 @@ export interface ClientState {
   readonly configurationListener?: vscode.Disposable;
   readonly featureStateListener?: vscode.Disposable;
   readonly apexLibResources?: readonly vscode.Disposable[];
-  readonly workspaceLoadScope?: Scope.CloseableScope;
+  readonly workspaceLoadScope?: Scope.Closeable;
 }
 
 type CleanupStage = readonly [
@@ -197,7 +197,7 @@ export async function createClientState(
   environment: 'desktop' | 'web',
   registerHandlers: (
     core: ApexClientCore,
-    workspaceLoadScope: Scope.CloseableScope,
+    workspaceLoadScope: Scope.Closeable,
   ) => void | Promise<void>,
 ): Promise<ClientState> {
   const sdk =
@@ -283,7 +283,7 @@ export const completeClientStart = async (
 
 const runWorkspaceLoad = async (
   core: ApexClientCore,
-  scope: Scope.CloseableScope,
+  scope: Scope.Closeable,
   params?: RequestWorkspaceLoadParams,
 ): Promise<void> => {
   await Effect.runPromise(
@@ -302,7 +302,7 @@ const runWorkspaceLoad = async (
 
 const registerCoreHandlers = async (
   core: ApexClientCore,
-  workspaceLoadScope: Scope.CloseableScope,
+  workspaceLoadScope: Scope.Closeable,
   context: vscode.ExtensionContext,
 ): Promise<void> => {
   core.onFindMissingArtifact(async (params: FindMissingArtifactParams) => {

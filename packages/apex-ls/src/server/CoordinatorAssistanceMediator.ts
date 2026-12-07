@@ -19,7 +19,7 @@
  */
 
 import type * as WorkerThreads from 'node:worker_threads';
-import { Effect } from 'effect';
+import { Cause, Effect, Predicate } from 'effect';
 import {
   isAssistanceRequest,
   type AssistanceRequestPayload,
@@ -189,6 +189,7 @@ export class CoordinatorAssistanceMediator {
   ): Effect.Effect<void> {
     const { correlationId, method, params, blocking, traceContext } = req;
     const { handler, effectiveMethod } = this.resolveHandler(method);
+    const mediator = this;
 
     // Extract trace context for distributed tracing
     let parentContext = context.active();
@@ -204,12 +205,25 @@ export class CoordinatorAssistanceMediator {
     // Run the handler within the extracted context
     const runInContext = <T>(fn: () => T): T => context.with(parentContext, fn);
 
-    return Effect.gen(this, function* () {
+    const errorMessage = (error: unknown): string => {
+      if (Cause.isCause(error)) return errorMessage(Cause.squash(error));
+      if (error instanceof Error) return error.message;
+      if (
+        Predicate.isObject(error) &&
+        'message' in error &&
+        Predicate.isString(error.message)
+      ) {
+        return error.message;
+      }
+      return Predicate.isObject(error) ? JSON.stringify(error) : String(error);
+    };
+
+    return Effect.gen(function* () {
       const result = yield* Effect.tryPromise({
         try: () =>
           runInContext(() => {
             if (blocking) {
-              return this.deduplicatedCall(
+              return mediator.deduplicatedCall(
                 correlationId,
                 effectiveMethod,
                 params,
@@ -217,13 +231,13 @@ export class CoordinatorAssistanceMediator {
               );
             }
             handler(effectiveMethod, params).catch((err) => {
-              this.logger.warn(
+              mediator.logger.warn(
                 () => `[AssistanceMediator] BG ${method}: ${err}`,
               );
             });
             return Promise.resolve({ accepted: true } as unknown);
           }),
-        catch: (err) => err,
+        catch: errorMessage,
       });
 
       const response: AssistanceResponsePayload = {
@@ -233,12 +247,12 @@ export class CoordinatorAssistanceMediator {
       };
       worker.postMessage(response);
     }).pipe(
-      Effect.catchAll((err) =>
+      Effect.catch((err) =>
         Effect.sync(() => {
           const response: AssistanceResponsePayload = {
             _tag: 'WorkerAssistanceResponse',
             correlationId,
-            error: err instanceof Error ? err.message : String(err),
+            error: errorMessage(err),
           };
           worker.postMessage(response);
         }),

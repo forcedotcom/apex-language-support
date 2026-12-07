@@ -31,23 +31,24 @@ import { Buffer } from 'buffer';
 (globalThis as any).Buffer = Buffer;
 (globalThis as any).global = globalThis;
 
-import * as WorkerRunner from '@effect/platform/WorkerRunner';
-import * as Worker from '@effect/platform/Worker';
 import * as BrowserWorker from '@effect/platform-browser/BrowserWorker';
 import * as BrowserWorkerRunner from '@effect/platform-browser/BrowserWorkerRunner';
-import { Effect, Layer, Logger, LogLevel } from 'effect';
+import * as RpcClient from 'effect/rpc/RpcClient';
+import * as RpcServer from 'effect/rpc/RpcServer';
+import * as RpcWorker from 'effect/rpc/RpcWorker';
+import { Effect, Layer, Logger, LogLevel, Schema } from 'effect';
 import {
   InitializeCompilationWorker,
+  WorkerInit,
   isAssistanceResponse,
-  type CompilationWorkerRequest,
   type WorkerLogMessage,
   type WorkerLogLevel,
 } from '@salesforce/apex-lsp-shared';
 import { getActiveWorkerTraceContext } from '@salesforce/apex-lsp-shared/observability/workerTracing.browser';
 
 import {
-  handlers,
-  AllWorkerRequests,
+  initializeResourceLoaderWorker,
+  initializeWorker,
   setAssistanceTransport,
   setAssignedRole,
   setWorkerId,
@@ -56,13 +57,24 @@ import {
   currentWorkerLogLevel,
   // @ts-ignore - .ts extension required for tsx-in-worker resolution in integration tests
 } from './worker.platform.shared.ts';
+import { ResourceLoaderWorkerRpcHandlers } from './resourceLoaderWorkerRpc';
+import {
+  DataOwnerWorkerRpcGroup,
+  RequestPoolWorkerRpcGroup,
+  ResourceLoaderWorkerRpcGroup,
+} from './workerRpcContract';
+import { DataOwnerWorkerRpcHandlers } from './dataOwnerWorkerRpc';
+import { RequestPoolWorkerRpcHandlers } from './requestPoolWorkerRpc';
 import {
   CompilationWorkerPool,
-  fromSerializedWorkerPool,
-  makeSerializedWorkerPoolReadiness,
+  fromCompilationWorkerRpcClient,
   unavailableCompilationWorkerPool,
   withCompilationWorkerStartupTimeout,
 } from './compiler/CompilationWorkerPool';
+import {
+  CompilationWorkerRpcGroup,
+  makeCompilationWorkerRpcHandlers,
+} from './compiler/CompilationWorkerRpc';
 
 // ---------------------------------------------------------------------------
 // Worker ID (no process.pid in browser)
@@ -136,7 +148,7 @@ export function requestCoordinatorAssistance(
     // globally unique, so this makes correlationIds unique across all workers.
     const correlationId = `assist-${workerId}-${++assistanceIdCounter}-${Date.now()}`;
 
-    return yield* Effect.async<unknown, AssistanceError>((resume) => {
+    return yield* Effect.callback<unknown, AssistanceError>((resume) => {
       pendingAssistanceCallbacks.set(correlationId, {
         resolve: (value) => resume(Effect.succeed(value)),
         reject: (error) =>
@@ -331,10 +343,10 @@ const LOG_LEVEL_PRIORITY: Record<WorkerLogLevel, number> = {
 };
 
 function effectLogLevelToWire(level: LogLevel.LogLevel): WorkerLogLevel | null {
-  if (LogLevel.greaterThanEqual(level, LogLevel.Error)) return 'error';
-  if (LogLevel.greaterThanEqual(level, LogLevel.Warning)) return 'warning';
-  if (LogLevel.greaterThanEqual(level, LogLevel.Info)) return 'info';
-  if (LogLevel.greaterThanEqual(level, LogLevel.Debug)) return 'debug';
+  if (LogLevel.isGreaterThanOrEqualTo(level, 'Error')) return 'error';
+  if (LogLevel.isGreaterThanOrEqualTo(level, 'Warn')) return 'warning';
+  if (LogLevel.isGreaterThanOrEqualTo(level, 'Info')) return 'info';
+  if (LogLevel.isGreaterThanOrEqualTo(level, 'Debug')) return 'debug';
   return null;
 }
 
@@ -359,10 +371,7 @@ const workerLogger = Logger.make(({ logLevel, message }) => {
   }
 });
 
-const WorkerLoggerLayer = Layer.merge(
-  Logger.replace(Logger.defaultLogger, workerLogger),
-  Logger.minimumLogLevel(LogLevel.Debug),
-);
+const WorkerLoggerLayer = Logger.layer([workerLogger]);
 
 // ---------------------------------------------------------------------------
 // Bootstrap — Browser worker runner (deferred until WorkerPortsInit)
@@ -376,8 +385,6 @@ const WorkerLoggerLayer = Layer.merge(
 // it never registers listeners on self, avoiding any message collision.
 // ---------------------------------------------------------------------------
 
-const runnerLayer = WorkerRunner.layerSerialized(AllWorkerRequests, handlers);
-
 type WorkerPortsInit = {
   readonly _tag: 'WorkerPortsInit';
   readonly effectPort: MessagePort;
@@ -387,6 +394,11 @@ type WorkerPortsInit = {
   readonly compilationConcurrency?: number;
   readonly workerPlatformUrl?: string;
 };
+
+class BrowserWorkerPlatformUrlMissing extends Schema.TaggedError<BrowserWorkerPlatformUrlMissing>()(
+  'BrowserWorkerPlatformUrlMissing',
+  { message: Schema.String },
+) {}
 
 function makeCompilationWorkerPoolLayer(data: WorkerPortsInit) {
   if (data.role !== 'dataOwner') {
@@ -399,9 +411,10 @@ function makeCompilationWorkerPoolLayer(data: WorkerPortsInit) {
     return Layer.effect(
       CompilationWorkerPool,
       Effect.fail(
-        new Error(
-          'Browser data-owner startup requires the common worker bundle URL',
-        ),
+        new BrowserWorkerPlatformUrlMissing({
+          message:
+            'Browser data-owner startup requires the common worker bundle URL',
+        }),
       ),
     );
   }
@@ -442,26 +455,34 @@ function makeCompilationWorkerPoolLayer(data: WorkerPortsInit) {
     return effectChannel.port1;
   };
 
-  return Layer.scoped(
+  return Layer.effect(
     CompilationWorkerPool,
-    Effect.gen(function* () {
-      const readiness = yield* makeSerializedWorkerPoolReadiness(poolSize);
-      return yield* withCompilationWorkerStartupTimeout(
-        Effect.gen(function* () {
-          const pool =
-            yield* Worker.makePoolSerialized<CompilationWorkerRequest>({
-              size: poolSize,
-              concurrency,
-              initialMessage: () => new InitializeCompilationWorker({}),
-              onCreate: readiness.onCreate,
-            });
-          yield* readiness.awaitReady;
-          return fromSerializedWorkerPool(pool, poolSize, concurrency);
-        }),
-        readiness.initialized,
-        poolSize,
-      );
-    }).pipe(Effect.provide(BrowserWorker.layer(spawnCompilerWorker))),
+    withCompilationWorkerStartupTimeout(
+      Effect.gen(function* () {
+        const protocol = yield* RpcClient.makeProtocolWorker({
+          size: poolSize,
+          concurrency,
+        }).pipe(
+          Effect.provide(
+            RpcWorker.layerInitialMessage(
+              InitializeCompilationWorker,
+              Effect.succeed(new InitializeCompilationWorker({})),
+            ),
+          ),
+        );
+        const client = yield* RpcClient.make(CompilationWorkerRpcGroup).pipe(
+          Effect.provideService(RpcClient.Protocol, protocol),
+        );
+        yield* Effect.forEach(
+          Array.from({ length: poolSize }),
+          () => client.InitializeCompilationWorker({}),
+          { concurrency: 'unbounded' },
+        );
+        return fromCompilationWorkerRpcClient(client, poolSize, concurrency);
+      }),
+      () => poolSize,
+      poolSize,
+    ).pipe(Effect.provide(BrowserWorker.layer(spawnCompilerWorker))),
   );
 }
 
@@ -495,13 +516,66 @@ self.addEventListener('message', (event: MessageEvent) => {
   for (const msg of preAssistBuffer) assistPort.postMessage(msg);
   preAssistBuffer.length = 0;
 
-  WorkerRunner.launch(
-    Layer.provide(
-      runnerLayer,
-      Layer.merge(
-        BrowserWorkerRunner.layerMessagePort(effectPort),
-        makeCompilationWorkerPoolLayer(data),
-      ),
+  const compilerWorkerProgram = Effect.gen(function* () {
+    const init = yield* RpcWorker.initialMessage(InitializeCompilationWorker);
+    const { handlers, layer } = makeCompilationWorkerRpcHandlers();
+    yield* handlers.InitializeCompilationWorker(init);
+    return yield* RpcServer.make(CompilationWorkerRpcGroup).pipe(
+      Effect.provide(layer),
+    );
+  }).pipe(
+    Effect.provide(RpcServer.layerProtocolWorkerRunner),
+    Effect.provide(BrowserWorkerRunner.layerMessagePort(effectPort)),
+    Effect.provide(
+      Layer.succeed(CompilationWorkerPool, unavailableCompilationWorkerPool),
     ),
+  );
+  const resourceLoaderWorkerProgram = Effect.gen(function* () {
+    const init = yield* RpcWorker.initialMessage(WorkerInit);
+    yield* initializeResourceLoaderWorker(init);
+    return yield* RpcServer.make(ResourceLoaderWorkerRpcGroup).pipe(
+      Effect.provide(ResourceLoaderWorkerRpcHandlers),
+    );
+  }).pipe(
+    Effect.provide(RpcServer.layerProtocolWorkerRunner),
+    Effect.provide(BrowserWorkerRunner.layerMessagePort(effectPort)),
+    Effect.provide(
+      Layer.succeed(CompilationWorkerPool, unavailableCompilationWorkerPool),
+    ),
+  );
+  const dataOwnerWorkerProgram = Effect.gen(function* () {
+    const init = yield* RpcWorker.initialMessage(WorkerInit);
+    yield* initializeWorker(init);
+    return yield* RpcServer.make(DataOwnerWorkerRpcGroup).pipe(
+      Effect.provide(DataOwnerWorkerRpcHandlers),
+    );
+  }).pipe(
+    Effect.provide(RpcServer.layerProtocolWorkerRunner),
+    Effect.provide(BrowserWorkerRunner.layerMessagePort(effectPort)),
+    Effect.provide(makeCompilationWorkerPoolLayer(data)),
+  );
+  const requestPoolWorkerProgram = Effect.gen(function* () {
+    const init = yield* RpcWorker.initialMessage(WorkerInit);
+    yield* initializeWorker(init);
+    return yield* RpcServer.make(RequestPoolWorkerRpcGroup).pipe(
+      Effect.provide(RequestPoolWorkerRpcHandlers),
+    );
+  }).pipe(
+    Effect.provide(RpcServer.layerProtocolWorkerRunner),
+    Effect.provide(BrowserWorkerRunner.layerMessagePort(effectPort)),
+    Effect.provide(
+      Layer.succeed(CompilationWorkerPool, unavailableCompilationWorkerPool),
+    ),
+  );
+
+  (data.role === 'compiler'
+    ? compilerWorkerProgram
+    : data.role === 'resourceLoader'
+      ? resourceLoaderWorkerProgram
+      : data.role === 'dataOwner'
+        ? dataOwnerWorkerProgram
+        : data.role === 'lspRequest'
+          ? requestPoolWorkerProgram
+          : requestPoolWorkerProgram
   ).pipe(Effect.provide(WorkerLoggerLayer), Effect.runFork);
 });

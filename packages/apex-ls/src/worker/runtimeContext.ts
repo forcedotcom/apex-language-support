@@ -88,10 +88,10 @@ export function setWorkerLogLevel(level: string): void {
 export function effectLogLevelToWire(
   level: LogLevel.LogLevel,
 ): WorkerLogLevel | null {
-  if (LogLevel.greaterThanEqual(level, LogLevel.Error)) return 'error';
-  if (LogLevel.greaterThanEqual(level, LogLevel.Warning)) return 'warning';
-  if (LogLevel.greaterThanEqual(level, LogLevel.Info)) return 'info';
-  if (LogLevel.greaterThanEqual(level, LogLevel.Debug)) return 'debug';
+  if (LogLevel.isGreaterThanOrEqualTo(level, 'Error')) return 'error';
+  if (LogLevel.isGreaterThanOrEqualTo(level, 'Warn')) return 'warning';
+  if (LogLevel.isGreaterThanOrEqualTo(level, 'Info')) return 'info';
+  if (LogLevel.isGreaterThanOrEqualTo(level, 'Debug')) return 'debug';
   return null;
 }
 
@@ -129,9 +129,9 @@ export function requestCoordinatorAssistancePromiseShared(
 
 export type WorkerTracingHooks = {
   readonly initialize: (url: string, serviceName: string) => Promise<void>;
-  readonly provide: <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-  ) => Effect.Effect<A, E, R>;
+  readonly provide: <A, E>(
+    effect: Effect.Effect<A, E, never>,
+  ) => Effect.Effect<A, E, never>;
   readonly withParent: <A, E>(
     request: { readonly traceContext?: string },
     effect: Effect.Effect<A, E, never>,

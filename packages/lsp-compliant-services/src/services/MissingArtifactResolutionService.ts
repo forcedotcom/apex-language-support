@@ -44,7 +44,7 @@ const blockingStatus = (
 const isTimeoutException = (
   error: unknown,
 ): error is { readonly _tag: 'TimeoutException' } =>
-  Cause.isTimeoutException(error) ||
+  Cause.isTimeoutError(error) ||
   (typeof error === 'object' &&
     error !== null &&
     '_tag' in error &&
@@ -571,7 +571,7 @@ export class EnhancedMissingArtifactResolutionService implements MissingArtifact
         return exit.value;
       }
 
-      const failure = Cause.failureOption(exit.cause);
+      const failure = Cause.findErrorOption(exit.cause);
       if (Option.isSome(failure)) {
         throw failure.value;
       }

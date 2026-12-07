@@ -184,9 +184,10 @@ export interface MemoryStats {
  * Deferred Reference Processor Service
  * Provides all dependencies needed for processing deferred references
  */
-export class DeferredReferenceProcessorService extends Context.Tag(
-  'DeferredReferenceProcessorService',
-)<DeferredReferenceProcessorService, DeferredReferenceProcessorService.Impl>() {
+export class DeferredReferenceProcessorService extends Context.Service<
+  DeferredReferenceProcessorService,
+  DeferredReferenceProcessorService.Impl
+>()('DeferredReferenceProcessorService') {
   static readonly Live = (impl: DeferredReferenceProcessorService.Impl) =>
     Layer.succeed(this, impl);
 }
@@ -652,7 +653,7 @@ export function processBatchedDeferredReferences(
           : baseYieldInterval;
 
       if (i % yieldInterval === 0) {
-        yield* Effect.yieldNow();
+        yield* Effect.yieldNow;
       }
     }
 
@@ -754,7 +755,7 @@ export function queueDeferredReferencesForSymbol(
 
       // Yield periodically to allow higher priority tasks to be processed
       if (batchIdx % yieldInterval === 0 && batchIdx > 0) {
-        yield* Effect.yieldNow();
+        yield* Effect.yieldNow;
       }
     }
 
@@ -890,7 +891,7 @@ export function processBatchedPendingDeferredReferences(
           : baseYieldInterval;
 
       if (i % yieldInterval === 0) {
-        yield* Effect.yieldNow();
+        yield* Effect.yieldNow;
       }
     }
 
@@ -1001,7 +1002,7 @@ export function queuePendingReferencesForSymbol(
 
       // Yield periodically to allow higher priority tasks to be processed
       if (batchIdx % yieldInterval === 0 && batchIdx > 0) {
-        yield* Effect.yieldNow();
+        yield* Effect.yieldNow;
       }
     }
 
@@ -1182,7 +1183,7 @@ export function processDeferredReferencesBatchEffect(
           : baseYieldInterval;
 
       if ((i + 1) % yieldInterval === 0) {
-        yield* Effect.yieldNow();
+        yield* Effect.yieldNow;
       }
     }
 
@@ -1204,7 +1205,7 @@ export function processDeferredReferencesBatchEffect(
     // Track queue depth periodically
     const now = Date.now();
     const currentMetrics = yield* metrics().pipe(
-      Effect.catchAll(() => Effect.succeed(null)),
+      Effect.catch(() => Effect.succeed(null)),
     );
     if (currentMetrics) {
       const lowQueueSize = currentMetrics.queueSizes[Priority.Low] || 0;
@@ -1236,7 +1237,7 @@ export function processDeferredReferencesBatchEffect(
       timeSinceLastLog >= 5000
     ) {
       yield* logDeferredProcessingSummary().pipe(
-        Effect.catchAll(() => Effect.void),
+        Effect.catch(() => Effect.void),
       );
       yield* Ref.update(service.deferredProcessingMetrics, (m) => ({
         ...m,
@@ -1403,7 +1404,7 @@ export function retryPendingDeferredReferencesBatchEffect(
           : baseYieldInterval;
 
       if ((i + 1) % yieldInterval === 0) {
-        yield* Effect.yieldNow();
+        yield* Effect.yieldNow;
       }
     }
 
@@ -1512,5 +1513,5 @@ export function logDeferredProcessingSummary(): Effect.Effect<
         `queueUtilization=${currentQueueUtilization.toFixed(1)}%, ` +
         `activeTasks=${activeTasks}`,
     );
-  }).pipe(Effect.catchAll(() => Effect.void));
+  }).pipe(Effect.catch(() => Effect.void));
 }

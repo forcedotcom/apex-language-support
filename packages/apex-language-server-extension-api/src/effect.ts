@@ -12,7 +12,6 @@ import {
   hasApexClientCapabilities,
   isApexExtensionApi,
   type ApexClient,
-  type ApexExtensionApi,
 } from './index';
 
 /** Effect schema for the public client while preserving its implementation identity. */
@@ -23,5 +22,6 @@ export const ApexClientSchema: Schema.Schema<ApexClient> = Schema.declare(
 );
 
 /** Effect schema for an Apex extension activation result. */
-export const ApexExtensionApiSchema: Schema.Schema<ApexExtensionApi> =
-  Schema.declare(isApexExtensionApi, { identifier: 'ApexExtensionApi' });
+export const ApexExtensionApiSchema = Schema.declare(isApexExtensionApi, {
+  identifier: 'ApexExtensionApi',
+});

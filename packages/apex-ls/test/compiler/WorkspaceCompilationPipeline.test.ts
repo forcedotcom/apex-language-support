@@ -39,14 +39,14 @@ describe('WorkspaceCompilationPipeline', () => {
           }),
       });
 
-      const fiber = yield* Effect.fork(pipeline);
+      const fiber = yield* Effect.forkScoped(pipeline);
       yield* Deferred.await(firstCommitStarted);
       // This cannot complete in the old coupled design: both outer slots are
       // occupied by commits until the first serialized commit is released.
       yield* Deferred.await(thirdCompileStarted).pipe(
-        Effect.timeoutFail({
+        Effect.timeoutOrElse({
           duration: '1 second',
-          onTimeout: () => new Error('third compilation was starved by commit'),
+          orElse: () => Effect.die('third compilation was starved by commit'),
         }),
       );
       yield* Deferred.succeed(releaseFirstCommit, undefined);
@@ -55,7 +55,7 @@ describe('WorkspaceCompilationPipeline', () => {
       return { results, commitOrder: yield* Ref.get(commitOrder) };
     });
 
-    const result = await Effect.runPromise(program);
+    const result = await Effect.runPromise(program.pipe(Effect.scoped));
     expect(result.results.results).toEqual([0, 1, 2]);
     expect(result.results.failures).toEqual([]);
     expect(result.commitOrder).toEqual(expect.arrayContaining([0, 1, 2]));

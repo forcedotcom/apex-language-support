@@ -65,10 +65,10 @@ export interface ReferenceStoreShape {
   readonly getStats: () => Effect.Effect<{ totalReferences: number }>;
 }
 
-export class ReferenceStore extends Context.Tag('ReferenceStore')<
+export class ReferenceStore extends Context.Service<
   ReferenceStore,
   ReferenceStoreShape
->() {}
+>()('ReferenceStore') {}
 
 /** Shim Layer that delegates to an existing ApexSymbolRefManager instance */
 export const referenceStoreShim = (

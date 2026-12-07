@@ -191,7 +191,7 @@ describe('Worker concurrency + interop (live assistance bus)', () => {
       //    armed-but-unmerged the instant this fork yields. The gate below races
       //    the v2 compile.
       openDocs.set(URI, classV2);
-      const v2Fiber = yield* Effect.forkDaemon(
+      const v2Fiber = yield* Effect.forkDetach(
         Effect.promise(() =>
           dispatcher.dispatch('documentChange', changeParams(URI, classV2, 2)),
         ),
@@ -360,10 +360,10 @@ describe('Worker concurrency + interop (live assistance bus)', () => {
       // write acceptance, not completion of all 1,000 reads. The previous
       // Effect.all([write, ...reads]) measurement stopped its clock only after
       // every read completed and therefore measured total burst duration.
-      const readsFiber = yield* Effect.fork(
+      const readsFiber = yield* Effect.forkScoped(
         Effect.all(reads, { concurrency: 'unbounded' }),
       );
-      yield* Effect.yieldNow();
+      yield* Effect.yieldNow;
 
       const writeStart = yield* Effect.sync(() => Date.now());
       const writeResult = (yield* writeBack) as {
@@ -456,7 +456,7 @@ describe('Worker concurrency + interop (live assistance bus)', () => {
       //    write-back is still in flight. The awaiters then attach to that one
       //    shared v2 Deferred.
       openDocs.set(uri, clsV2);
-      const changeFiber = yield* Effect.forkDaemon(
+      const changeFiber = yield* Effect.forkDetach(
         Effect.promise(() =>
           dispatcher.dispatch('documentChange', changeParams(uri, clsV2, 2)),
         ),

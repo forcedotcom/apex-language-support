@@ -246,11 +246,25 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
       // over the assistance bus for symbol data / stdlib / dependents and writes
       // enriched symbols back. The assertion is that it COMPLETES (the skipped
       // tests hung here because the bus was unwired).
-      const response = (yield* topology.requestPool.executeEffect(
-        makeRequest() as never,
-      ) as Effect.Effect<unknown, never, never>) as { result: unknown };
+      const request = makeRequest();
+      const response = yield* (() => {
+        switch (request._tag) {
+          case 'DispatchHover':
+            return topology.requestPool.DispatchHover(request);
+          case 'DispatchCompletion':
+            return topology.requestPool.DispatchCompletion(request);
+          case 'DispatchDefinition':
+            return topology.requestPool.DispatchDefinition(request);
+          case 'DispatchReferences':
+            return topology.requestPool.DispatchReferences(request);
+          case 'DispatchImplementation':
+            return topology.requestPool.DispatchImplementation(request);
+          case 'DispatchCodeAction':
+            return topology.requestPool.DispatchCodeAction(request);
+        }
+      })();
       return response;
-    }).pipe(Effect.scoped) as Effect.Effect<{ result: unknown }, never, never>;
+    }).pipe(Effect.scoped);
 
   it('preloads configured stdlib namespaces into the DataOwner graph', async () => {
     const program = Effect.gen(function* () {
@@ -480,21 +494,21 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
         'property.Bed',
         'property.Beds__c',
       );
-      const qualifierHover = yield* topology.requestPool.executeEffect(
+      const qualifierHover = yield* topology.requestPool.DispatchHover(
         new DispatchHover({
           textDocument: { uri: completionUri },
           position: { line: 3, character: 9 },
           content: hoverSource,
         }),
       );
-      const fieldHover = yield* topology.requestPool.executeEffect(
+      const fieldHover = yield* topology.requestPool.DispatchHover(
         new DispatchHover({
           textDocument: { uri: completionUri },
           position: { line: 3, character: 17 },
           content: hoverSource,
         }),
       );
-      const completion = yield* topology.requestPool.executeEffect(
+      const completion = yield* topology.requestPool.DispatchCompletion(
         new DispatchCompletion({
           textDocument: { uri: completionUri },
           position: { line: 3, character: 16 },
@@ -942,7 +956,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
       const hover = (target: 'declaration' | 'member' | 'static') =>
         Effect.gen(function* () {
           cursorWriteBack = undefined;
-          const result = yield* topology.requestPool.executeEffect(
+          const result = yield* topology.requestPool.DispatchHover(
             new DispatchHover({
               textDocument: { uri },
               content: source,
@@ -1945,7 +1959,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
       );
 
       const hover = (line: number, character: number) =>
-        topology.requestPool.executeEffect(
+        topology.requestPool.DispatchHover(
           new DispatchHover({
             textDocument: { uri },
             position: { line, character },
@@ -1967,14 +1981,14 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
         declaration: yield* hover(2, 20),
         qualifier: yield* hover(3, 7),
         field: yield* hover(3, 17),
-        qualifierDefinition: yield* topology.requestPool.executeEffect(
+        qualifierDefinition: yield* topology.requestPool.DispatchDefinition(
           new DispatchDefinition({
             textDocument: { uri },
             position: { line: 3, character: 7 },
             content: source,
           }),
         ),
-        fieldDefinition: yield* topology.requestPool.executeEffect(
+        fieldDefinition: yield* topology.requestPool.DispatchDefinition(
           new DispatchDefinition({
             textDocument: { uri },
             position: { line: 3, character: 17 },
@@ -2261,7 +2275,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
       // Fire several concurrent hovers at different positions; the pool spreads
       // them across its 3 workers, each enriching + writing back concurrently.
       const hovers = HOVER_POSITIONS.map((position) =>
-        topology.requestPool.executeEffect(
+        topology.requestPool.DispatchHover(
           new DispatchHover({
             textDocument: { uri: URI },
             position,

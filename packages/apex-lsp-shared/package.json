@@ -150,12 +150,11 @@
     }
   },
   "dependencies": {
-    "@effect/opentelemetry": "^0.64.0",
-    "@effect/platform": "^0.97.1",
+    "@effect/opentelemetry": "^4.2.0",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/context-async-hooks": "^2.11.0",
     "@opentelemetry/core": "^2.11.0",
-    "effect": "^3.22.4",
+    "effect": "^4.2.0",
     "vscode-jsonrpc": "^8.2.1",
     "vscode-languageserver": "^9.0.1",
     "vscode-languageserver-protocol": "3.17.5",

@@ -25,26 +25,23 @@ export interface WorkspaceState {
   readonly hasFailed: Ref.Ref<boolean>;
 }
 
-export const WorkspaceState = Context.Tag('WorkspaceState')<
-  WorkspaceState,
-  WorkspaceState
->();
+export const WorkspaceState = Context.Service<WorkspaceState>('WorkspaceState');
 
 // Create shared Refs at module level to ensure state persists across Effect.runPromise calls
 // Each Effect.runPromise creates a new runtime, but these Refs are shared across all runtimes
 // Initialize them synchronously using Effect.runSync to ensure they exist before any async operations
-const initializeSharedRefs = Effect.gen(function* (_) {
+const initializeSharedRefs = Effect.gen(function* () {
   return {
-    isLoading: yield* _(Ref.make(false)),
-    hasLoaded: yield* _(Ref.make(false)),
-    hasFailed: yield* _(Ref.make(false)),
+    isLoading: yield* Ref.make(false),
+    hasLoaded: yield* Ref.make(false),
+    hasFailed: yield* Ref.make(false),
   };
 });
 
 // Run synchronously to create the Refs once at module load time
 // This creates singleton Refs that persist across all Effect.runPromise calls
 const sharedState = Effect.runSync(initializeSharedRefs);
-const scopesWithWorkspaceReset = new WeakSet<Scope.CloseableScope>();
+const scopesWithWorkspaceReset = new WeakSet<Scope.Closeable>();
 
 // Use Layer.succeed to provide the pre-created singleton state
 // This ensures all requests share the same Refs regardless of runtime context
@@ -54,12 +51,12 @@ export const WorkspaceStateLive = Layer.succeed(WorkspaceState, sharedState);
 const getWorkspaceState = WorkspaceState;
 
 // Helpers
-const checkWorkspaceState = Effect.gen(function* (_) {
-  const state = yield* _(getWorkspaceState);
+const checkWorkspaceState = Effect.gen(function* () {
+  const state = yield* getWorkspaceState;
   return {
-    isWorkspaceLoading: yield* _(Ref.get(state.isLoading)),
-    hasWorkspaceLoaded: yield* _(Ref.get(state.hasLoaded)),
-    hasWorkspaceFailed: yield* _(Ref.get(state.hasFailed)),
+    isWorkspaceLoading: yield* Ref.get(state.isLoading),
+    hasWorkspaceLoaded: yield* Ref.get(state.hasLoaded),
+    hasWorkspaceFailed: yield* Ref.get(state.hasFailed),
   };
 });
 
@@ -101,163 +98,154 @@ const launchWorkspaceLoaderEffect = (
   documentSelector: DocumentSelector,
   reason?: WorkspaceLoadReason,
 ) =>
-  Effect.gen(function* (_) {
-    yield* _(setWorkspaceLoading(true));
-    yield* _(setWorkspaceFailed(false)); // Reset failure state
+  Effect.gen(function* () {
+    yield* setWorkspaceLoading(true);
+    yield* setWorkspaceFailed(false); // Reset failure state
 
-    const result = yield* _(
-      pipe(
-        Effect.tryPromise({
-          try: (signal) =>
-            loadWorkspaceForServer(
-              languageClient,
-              workDoneToken,
-              documentSelector,
-              reason,
-              signal,
-            ),
-          catch: (error) => error,
-        }),
-        Effect.tapError((e) =>
-          Effect.logError(`Failed to load workspace: ${String(e)}`),
-        ),
-        Effect.either, // Convert to Either instead of catchAll
+    const result = yield* pipe(
+      Effect.tryPromise({
+        try: (signal) =>
+          loadWorkspaceForServer(
+            languageClient,
+            workDoneToken,
+            documentSelector,
+            reason,
+            signal,
+          ),
+        catch: (error) => error,
+      }),
+      Effect.tapError((e) =>
+        Effect.logError(`Failed to load workspace: ${String(e)}`),
       ),
+      Effect.exit,
     );
 
-    if (result._tag === 'Left') {
-      yield* _(setWorkspaceFailed(true));
+    if (result._tag === 'Failure') {
+      yield* setWorkspaceFailed(true);
       // Send failure notification to server
-      const error = result.left as unknown;
+      const error = result.cause as unknown;
       const errorMessage =
         error instanceof Error ? error.message : String(error);
-      yield* _(
-        Effect.tryPromise(() =>
-          Promise.resolve(
-            languageClient.workspaceLoadFailed({
-              success: false,
-              error: errorMessage,
-            } as WorkspaceLoadCompleteParams),
-          ),
-        ).pipe(Effect.catchAll(() => Effect.void)),
-      );
+      yield* Effect.tryPromise(() =>
+        Promise.resolve(
+          languageClient.workspaceLoadFailed({
+            success: false,
+            error: errorMessage,
+          } as WorkspaceLoadCompleteParams),
+        ),
+      ).pipe(Effect.catch(() => Effect.void));
     } else {
-      yield* _(setWorkspaceLoaded(true));
+      yield* setWorkspaceLoaded(true);
       // Send success notification to server
-      yield* _(
-        Effect.tryPromise(() =>
-          Promise.resolve(
-            languageClient.workspaceLoadComplete({
-              success: true,
-            } as WorkspaceLoadCompleteParams),
-          ),
-        ).pipe(Effect.catchAll(() => Effect.void)),
-      );
+      yield* Effect.tryPromise(() =>
+        Promise.resolve(
+          languageClient.workspaceLoadComplete({
+            success: true,
+          } as WorkspaceLoadCompleteParams),
+        ),
+      ).pipe(Effect.catch(() => Effect.void));
     }
   }).pipe(Effect.ensuring(setWorkspaceLoading(false)));
 
 export const makeWorkspaceLoadScope = Scope.make();
 
 // WorkspaceLoaderService
-export class WorkspaceLoaderService extends Effect.Service<WorkspaceLoaderService>()(
-  'WorkspaceLoaderService',
+export class WorkspaceLoaderService extends Context.Service<
+  WorkspaceLoaderService,
   {
-    scoped: Effect.gen(function* (_) {
-      const workspaceState = yield* _(WorkspaceState);
+    readonly startWorkspaceLoad: (
+      languageClient: ApexClientCore,
+      workDoneToken?: ProgressToken,
+      documentSelector?: DocumentSelector,
+      reason?: WorkspaceLoadReason,
+      scope?: Scope.Closeable,
+    ) => Effect.Effect<LoadWorkspaceResult>;
+    readonly handleLoadWorkspace: (
+      params: LoadWorkspaceParams,
+      languageClient: ApexClientCore,
+    ) => Effect.Effect<LoadWorkspaceResult>;
+  }
+>()('WorkspaceLoaderService') {}
 
-      return {
-        startWorkspaceLoad: (
-          languageClient: ApexClientCore,
-          workDoneToken?: ProgressToken,
-          documentSelector?: DocumentSelector,
-          reason?: WorkspaceLoadReason,
-          scope?: Scope.CloseableScope,
-        ) =>
-          Effect.gen(function* (_) {
-            const {
-              isWorkspaceLoading,
-              hasWorkspaceLoaded,
-              hasWorkspaceFailed,
-            } = yield* _(checkWorkspaceState);
+export const WorkspaceLoaderServiceLive = Layer.effect(
+  WorkspaceLoaderService,
+  Effect.gen(function* () {
+    const workspaceState = yield* WorkspaceState;
 
-            if (hasWorkspaceLoaded) {
-              return { accepted: true, alreadyLoaded: true } as const;
-            }
+    const startWorkspaceLoad = (
+      languageClient: ApexClientCore,
+      workDoneToken?: ProgressToken,
+      documentSelector?: DocumentSelector,
+      reason?: WorkspaceLoadReason,
+      scope?: Scope.Closeable,
+    ) =>
+      Effect.gen(function* () {
+        const { isWorkspaceLoading, hasWorkspaceLoaded, hasWorkspaceFailed } =
+          yield* checkWorkspaceState;
 
-            if (isWorkspaceLoading) {
-              return { accepted: true, inProgress: true } as const;
-            }
+        if (hasWorkspaceLoaded) {
+          return { accepted: true, alreadyLoaded: true } as const;
+        }
 
-            const selector =
-              documentSelector ?? (yield* _(validateDocumentSelector));
+        if (isWorkspaceLoading) {
+          return { accepted: true, inProgress: true } as const;
+        }
 
-            // If previously failed, allow retry and indicate retryable=true
-            const isRetry = hasWorkspaceFailed === true;
+        const selector = documentSelector ?? (yield* validateDocumentSelector);
 
-            if (scope && !scopesWithWorkspaceReset.has(scope)) {
-              scopesWithWorkspaceReset.add(scope);
-              yield* _(
-                Scope.addFinalizer(
-                  scope,
-                  resetWorkspaceState(workspaceState).pipe(
-                    Effect.ensuring(
-                      Effect.sync(() => scopesWithWorkspaceReset.delete(scope)),
-                    ),
-                  ),
-                ),
-              );
-            }
+        // If previously failed, allow retry and indicate retryable=true
+        const isRetry = hasWorkspaceFailed === true;
 
-            yield* _(
-              scope
-                ? Effect.forkIn(
-                    launchWorkspaceLoaderEffect(
-                      languageClient,
-                      workDoneToken,
-                      selector,
-                      reason,
-                    ),
-                    scope,
-                  )
-                : Effect.forkDaemon(
-                    launchWorkspaceLoaderEffect(
-                      languageClient,
-                      workDoneToken,
-                      selector,
-                      reason,
-                    ),
-                  ),
+        if (scope && !scopesWithWorkspaceReset.has(scope)) {
+          scopesWithWorkspaceReset.add(scope);
+          yield* Scope.addFinalizer(
+            scope,
+            resetWorkspaceState(workspaceState).pipe(
+              Effect.ensuring(
+                Effect.sync(() => scopesWithWorkspaceReset.delete(scope)),
+              ),
+            ),
+          );
+        }
+
+        yield* scope
+          ? Effect.forkIn(
+              launchWorkspaceLoaderEffect(
+                languageClient,
+                workDoneToken,
+                selector,
+                reason,
+              ),
+              scope,
+            )
+          : Effect.forkDetach(
+              launchWorkspaceLoaderEffect(
+                languageClient,
+                workDoneToken,
+                selector,
+                reason,
+              ),
             );
 
-            return isRetry
-              ? ({ accepted: true, retryable: true } as const)
-              : ({ accepted: true } as const);
-          }),
-        handleLoadWorkspace: (
-          params: LoadWorkspaceParams,
-          languageClient: ApexClientCore,
-        ) =>
-          Effect.flatMap(WorkspaceLoaderService, (svc) =>
-            svc.startWorkspaceLoad(
-              languageClient,
-              params.workDoneToken,
-              undefined,
-            ),
-          ),
-      };
-    }),
-  },
-) {}
+        return isRetry
+          ? ({ accepted: true, retryable: true } as const)
+          : ({ accepted: true } as const);
+      }).pipe(Effect.provideService(WorkspaceState, workspaceState));
 
-// WorkspaceLoaderServiceLive Layer - Default should include dependencies
-export const WorkspaceLoaderServiceLive = WorkspaceLoaderService.Default.pipe(
-  Layer.provide(WorkspaceStateLive),
-);
+    return {
+      startWorkspaceLoad,
+      handleLoadWorkspace: (
+        params: LoadWorkspaceParams,
+        languageClient: ApexClientCore,
+      ) => startWorkspaceLoad(languageClient, params.workDoneToken, undefined),
+    };
+  }),
+).pipe(Layer.provide(WorkspaceStateLive));
 
 // Helper function for queryOnly state checking
-const queryWorkspaceState = Effect.gen(function* (_) {
+const queryWorkspaceState = Effect.gen(function* () {
   const { isWorkspaceLoading, hasWorkspaceLoaded, hasWorkspaceFailed } =
-    yield* _(checkWorkspaceState);
+    yield* checkWorkspaceState;
 
   if (hasWorkspaceLoaded) {
     return { loaded: true } as const;
@@ -305,7 +293,7 @@ export const startWorkspaceLoad = (
   workDoneToken?: ProgressToken,
   documentSelector?: DocumentSelector,
   reason?: WorkspaceLoadReason,
-  scope?: Scope.CloseableScope,
+  scope?: Scope.Closeable,
 ) =>
   pipe(
     WorkspaceLoaderService,
@@ -321,7 +309,7 @@ export const startWorkspaceLoad = (
   );
 
 // Reset (for tests)
-export const resetWorkspaceLoadingState = Effect.gen(function* (_) {
-  const state = yield* _(getWorkspaceState);
-  yield* _(resetWorkspaceState(state));
+export const resetWorkspaceLoadingState = Effect.gen(function* () {
+  const state = yield* getWorkspaceState;
+  yield* resetWorkspaceState(state);
 });
