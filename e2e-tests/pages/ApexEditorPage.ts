@@ -55,7 +55,9 @@ export class ApexEditorPage extends BasePage {
     // Open via quick-open (Ctrl+P style). Reused for the initial open and the
     // fallback below.
     const openViaQuickInput = async (): Promise<void> => {
-      await this.executeCommand('Go to File');
+      await this.executeCommand(
+        this.isDesktopMode ? 'Go to File' : 'File: Open File',
+      );
       const quickInput = this.page.locator('.quick-input-widget');
       await quickInput.waitFor({ state: 'visible', timeout: 5000 });
       await this.page.keyboard.type(filename);
