@@ -25,6 +25,7 @@ import {
   ReferenceContext,
   SymbolKind,
   SymbolTable,
+  type SourceToken,
   type SerializedSymbolTableData,
 } from '@salesforce/apex-lsp-parser-ast';
 import type { AssistanceProxy } from '../WorkspaceLoadCoordinator';
@@ -218,6 +219,13 @@ export async function recompileCursorFileAtFullDetail(
       compileMs?: number;
       addSymbolTableMs?: number;
     };
+    /**
+     * Out-parameter: when supplied, the compile records its lexer tokens and
+     * they are stored in `tokens`, so a caller needing token positions (e.g.
+     * prepareRename) does not lex the file again. Not set when a reuse hit skips
+     * the compile.
+     */
+    tokensOut?: { tokens?: SourceToken[] };
   } = {},
 ): Promise<boolean> {
   // Only TRULY-ABSENT content (undefined) skips the recompile. An empty string
@@ -274,7 +282,9 @@ export async function recompileCursorFileAtFullDetail(
     const result = new CompilerService().compile(content, uri, listener, {
       collectReferences: true,
       resolveReferences: true,
+      collectTokens: options.tokensOut !== undefined,
     });
+    if (options.tokensOut) options.tokensOut.tokens = result?.tokens;
     if (options.telemetry) {
       options.telemetry.compileMs = performance.now() - compileStartedAt;
     }
@@ -345,6 +355,31 @@ export async function recompileCursorFileAtFullDetail(
     return false;
   }
 }
+// Resolved on first use, not at module load, so importing this module never
+// depends on the parser package's exports being available yet.
+let loadableTypeContexts: ReadonlySet<ReferenceContext> | undefined;
+/** Reference contexts whose names are type names worth loading cross-file. */
+const getLoadableTypeContexts = (): ReadonlySet<ReferenceContext> =>
+  (loadableTypeContexts ??= new Set([
+    ReferenceContext.CLASS_REFERENCE,
+    ReferenceContext.CONSTRUCTOR_CALL,
+    ReferenceContext.TYPE_DECLARATION,
+    ReferenceContext.PARAMETER_TYPE,
+    ReferenceContext.RETURN_TYPE,
+    ReferenceContext.GENERIC_PARAMETER_TYPE,
+    ReferenceContext.CAST_TYPE_REFERENCE,
+    ReferenceContext.INSTANCEOF_TYPE_REFERENCE,
+    ReferenceContext.INHERITANCE,
+    ReferenceContext.INTERFACE_IMPLEMENTATION,
+  ]));
+let headTypeContexts: ReadonlySet<ReferenceContext> | undefined;
+const getHeadTypeContexts = (): ReadonlySet<ReferenceContext> =>
+  (headTypeContexts ??= new Set([
+    ReferenceContext.CLASS_REFERENCE,
+    ReferenceContext.CHAIN_STEP,
+    ReferenceContext.NAMESPACE,
+  ]));
+
 /**
  * Load the symbol tables of every TYPE the cursor file references, regardless of
  * whether those references already carry a resolvedSymbolId.
@@ -379,18 +414,22 @@ export async function loadReferencedTypesForFile(
     // The undefined-qualifier bucket is the unqualified hot path; it stays a
     // single batched, namespace-free query (byte-identical to before).
     const namesByQualifier = new Map<string | undefined, Set<string>>();
+    const addTypeName = (name: string): void => {
+      const dot = name.lastIndexOf('.');
+      const leaf = dot >= 0 ? name.slice(dot + 1) : name;
+      const qualifier = dot >= 0 ? name.slice(0, dot) : undefined;
+      const bucket = namesByQualifier.get(qualifier) ?? new Set<string>();
+      bucket.add(leaf);
+      namesByQualifier.set(qualifier, bucket);
+    };
     for (const ref of refs) {
-      if (
-        ref.context === ReferenceContext.CLASS_REFERENCE ||
-        ref.context === ReferenceContext.CONSTRUCTOR_CALL ||
-        ref.context === ReferenceContext.TYPE_DECLARATION
-      ) {
-        const dot = ref.name.lastIndexOf('.');
-        const leaf = dot >= 0 ? ref.name.slice(dot + 1) : ref.name;
-        const qualifier = dot >= 0 ? ref.name.slice(0, dot) : undefined;
-        const bucket = namesByQualifier.get(qualifier) ?? new Set<string>();
-        bucket.add(leaf);
-        namesByQualifier.set(qualifier, bucket);
+      if (getLoadableTypeContexts().has(ref.context)) addTypeName(ref.name);
+      // The head of a chain (`Hue.RED`, `Konst.CONST`) names a type that no
+      // top-level type-context reference carries; load it too so a cursor on
+      // that qualifier resolves.
+      const head = ref.chainNodes?.[0];
+      if (head && getHeadTypeContexts().has(head.context)) {
+        addTypeName(head.name);
       }
     }
     if (namesByQualifier.size === 0) return 0;
