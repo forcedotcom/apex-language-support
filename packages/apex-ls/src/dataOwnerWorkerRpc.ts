@@ -20,6 +20,9 @@ import {
   DispatchDocumentClose,
   DispatchDocumentOpen,
   DispatchDocumentSave,
+  DispatchFilesCreated,
+  DispatchFilesDeleted,
+  DispatchFilesRenamed,
   DrainDeferredReferences,
   FindOccurrenceCandidates,
   InstallSObjectArtifacts,
@@ -360,6 +363,48 @@ export const DataOwnerWorkerRpcHandlers = DataOwnerWorkerRpcGroup.toLayer({
       ),
       Effect.catch((error) =>
         Schema.decodeUnknownEffect(DispatchDocumentClose.failure)(error).pipe(
+          Effect.orDie,
+          Effect.flatMap(Effect.fail),
+        ),
+      ),
+    ),
+  DispatchFilesDeleted: (request) =>
+    dataOwnerWorkerHandlers.DispatchFilesDeleted(request).pipe(
+      Effect.flatMap((result) =>
+        Schema.decodeUnknownEffect(DispatchFilesDeleted.success)(result).pipe(
+          Effect.orDie,
+        ),
+      ),
+      Effect.catch((error) =>
+        Schema.decodeUnknownEffect(DispatchFilesDeleted.failure)(error).pipe(
+          Effect.orDie,
+          Effect.flatMap(Effect.fail),
+        ),
+      ),
+    ),
+  DispatchFilesRenamed: (request) =>
+    dataOwnerWorkerHandlers.DispatchFilesRenamed(request).pipe(
+      Effect.flatMap((result) =>
+        Schema.decodeUnknownEffect(DispatchFilesRenamed.success)(result).pipe(
+          Effect.orDie,
+        ),
+      ),
+      Effect.catch((error) =>
+        Schema.decodeUnknownEffect(DispatchFilesRenamed.failure)(error).pipe(
+          Effect.orDie,
+          Effect.flatMap(Effect.fail),
+        ),
+      ),
+    ),
+  DispatchFilesCreated: (request) =>
+    dataOwnerWorkerHandlers.DispatchFilesCreated(request).pipe(
+      Effect.flatMap((result) =>
+        Schema.decodeUnknownEffect(DispatchFilesCreated.success)(result).pipe(
+          Effect.orDie,
+        ),
+      ),
+      Effect.catch((error) =>
+        Schema.decodeUnknownEffect(DispatchFilesCreated.failure)(error).pipe(
           Effect.orDie,
           Effect.flatMap(Effect.fail),
         ),

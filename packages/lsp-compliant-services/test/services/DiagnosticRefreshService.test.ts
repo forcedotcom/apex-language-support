@@ -101,6 +101,20 @@ describe('DiagnosticRefreshService', () => {
       expect(refreshMock).toHaveBeenCalledTimes(1);
     });
 
+    it('refreshes after workspace files change, sharing the enrichment debounce (W-23631139)', async () => {
+      const service = getDiagnosticRefreshService();
+      fullyEnabled(service);
+
+      await Effect.runPromise(service.signalWorkspaceFilesChanged());
+      await Effect.runPromise(service.signalEnrichmentComplete());
+      expect(refreshMock).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+
+      expect(refreshMock).toHaveBeenCalledTimes(1);
+    });
+
     it('debounces rapid successive calls into a single refresh', async () => {
       const service = getDiagnosticRefreshService();
       fullyEnabled(service);

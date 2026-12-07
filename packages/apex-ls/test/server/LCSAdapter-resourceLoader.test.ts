@@ -130,6 +130,8 @@ describe('LCSAdapter ResourceLoader Initialization', () => {
         getConfiguration: vi.fn().mockResolvedValue({}),
         onDidChangeWorkspaceFolders: vi.fn(),
         onDidDeleteFiles: vi.fn(),
+        onDidRenameFiles: vi.fn(),
+        onDidCreateFiles: vi.fn(),
       },
       console: {
         log: vi.fn(),

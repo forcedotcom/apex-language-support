@@ -14,7 +14,10 @@ import {
   ApexSymbolProcessingManager,
   ISymbolManager,
 } from '@salesforce/apex-lsp-parser-ast';
-import { getDocumentStateCache } from './DocumentStateCache';
+import {
+  FileLifecycleService,
+  type FileOperationOutcome,
+} from './FileLifecycleService';
 
 /**
  * Interface for document delete processing functionality
@@ -29,8 +32,15 @@ export interface IDocumentDeleteProcessor {
 }
 
 /**
- * Service for processing file delete events
+ * Service for processing file delete events on THIS process's state.
  * This is the ONLY place where symbols should be removed from the symbol manager/graph.
+ *
+ * Delegates to {@link FileLifecycleService} (W-23631139), so folder deletes
+ * (prefix match over stored URIs), non-workspace schemes, tombstones and
+ * per-URI caches are handled the same way here as on the data owner. With
+ * workers enabled the data owner applies the delete to the authoritative
+ * store/graph and this service cleans the coordinator's own copies; with
+ * workers disabled it is the only implementation.
  */
 export class DocumentDeleteProcessingService implements IDocumentDeleteProcessor {
   private readonly logger: LoggerInterface;
@@ -54,65 +64,36 @@ export class DocumentDeleteProcessingService implements IDocumentDeleteProcessor
         `Processing file delete for: ${event.files.map((f: { uri: string }) => f.uri).join(', ')}`,
     );
 
-    // Get the storage manager instance
-    let storage;
-    try {
-      const storageManager = ApexStorageManager.getInstance();
-      storage = storageManager.getStorage();
-    } catch (error) {
-      this.logger.error(
-        () => `Error getting storage manager for file delete: ${error}`,
-      );
-      storage = null;
-    }
-
-    // Process each deleted file
-    for (const file of event.files) {
-      try {
-        // Remove from storage
-        if (storage) {
-          try {
-            await storage.deleteDocument(file.uri);
-          } catch (error) {
-            this.logger.error(
-              () =>
-                `Error deleting document ${file.uri} from storage: ${error}`,
-            );
-          }
-        }
-
-        // Remove symbols from the symbol manager/graph
-        // This is the ONLY place where symbols should be removed
-        try {
-          this.symbolManager.removeFile(file.uri);
-          this.logger.debug(
-            () => `Removed symbols for deleted file: ${file.uri}`,
-          );
-        } catch (error) {
-          this.logger.error(
-            () =>
-              `Error removing file ${file.uri} from symbol manager: ${error}`,
-          );
-        }
-
-        // Invalidate document state cache (both cache and symbols are removed on delete)
-        try {
-          getDocumentStateCache().invalidate(file.uri);
-        } catch (error) {
-          this.logger.error(
-            () =>
-              `Error invalidating cache for deleted file ${file.uri}: ${error}`,
-          );
-        }
-      } catch (error) {
-        this.logger.error(
-          () => `Error processing file delete for ${file.uri}: ${error}`,
-        );
-      }
-    }
+    const outcome = await this.lifecycleService().deleteFiles(
+      event.files.map((f) => f.uri),
+    );
 
     this.logger.debug(
-      () => `File delete processed for ${event.files.length} file(s)`,
+      () =>
+        `File delete processed for ${event.files.length} file(s), ` +
+        `${outcome.evictedUris.length} URI(s) evicted`,
     );
+  }
+
+  /** Apply a rename/move to this process's state (old URIs evicted first). */
+  public renameFiles(
+    files: ReadonlyArray<{ readonly oldUri: string; readonly newUri: string }>,
+  ): Promise<FileOperationOutcome> {
+    return this.lifecycleService().renameFiles(files);
+  }
+
+  /** Re-admit created URIs (clear tombstones) in this process. */
+  public createFiles(uris: readonly string[]): FileOperationOutcome {
+    return this.lifecycleService().createFiles(uris);
+  }
+
+  private lifecycleService(): FileLifecycleService {
+    return new FileLifecycleService({
+      symbolManager: this.symbolManager,
+      storageManager: {
+        getStorage: () => ApexStorageManager.getInstance().getStorage(),
+      },
+      logger: this.logger,
+    });
   }
 }

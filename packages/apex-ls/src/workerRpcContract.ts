@@ -44,6 +44,10 @@ import {
   DispatchDocumentChange,
   DispatchDocumentSave,
   DispatchDocumentClose,
+  DispatchFilesDeleted,
+  DispatchFilesRenamed,
+  DispatchFilesCreated,
+  EvictFiles,
   DispatchHover,
   DispatchDefinition,
   DispatchCompletion,
@@ -73,6 +77,30 @@ export const PingWorkerRpc = Rpc.make('PingWorker', {
   payload: PingWorker,
   success: PingWorker.success,
   error: PingWorker.failure,
+});
+
+export const DispatchFilesDeletedRpc = Rpc.make('DispatchFilesDeleted', {
+  payload: DispatchFilesDeleted,
+  success: DispatchFilesDeleted.success,
+  error: DispatchFilesDeleted.failure,
+});
+
+export const DispatchFilesRenamedRpc = Rpc.make('DispatchFilesRenamed', {
+  payload: DispatchFilesRenamed,
+  success: DispatchFilesRenamed.success,
+  error: DispatchFilesRenamed.failure,
+});
+
+export const DispatchFilesCreatedRpc = Rpc.make('DispatchFilesCreated', {
+  payload: DispatchFilesCreated,
+  success: DispatchFilesCreated.success,
+  error: DispatchFilesCreated.failure,
+});
+
+export const EvictFilesRpc = Rpc.make('EvictFiles', {
+  payload: EvictFiles,
+  success: EvictFiles.success,
+  error: EvictFiles.failure,
 });
 
 export const WorkerRemoteStdlibWarmupRpc = Rpc.make(
@@ -422,6 +450,9 @@ export const DataOwnerWorkerRpcGroup = RpcGroup.make(
   DispatchDocumentChangeRpc,
   DispatchDocumentSaveRpc,
   DispatchDocumentCloseRpc,
+  DispatchFilesDeletedRpc,
+  DispatchFilesRenamedRpc,
+  DispatchFilesCreatedRpc,
 );
 
 /** RPC surface for stateless LSP request-pool workers. */
@@ -443,6 +474,7 @@ export const RequestPoolWorkerRpcGroup = RpcGroup.make(
   DispatchDiagnosticRpc,
   DispatchCrossFileEnrichmentRpc,
   DispatchGenericLspRequestRpc,
+  EvictFilesRpc,
 );
 
 export const WorkerRpcGroup = RpcGroup.make(
@@ -476,6 +508,9 @@ export const WorkerRpcGroup = RpcGroup.make(
   DispatchDocumentChangeRpc,
   DispatchDocumentSaveRpc,
   DispatchDocumentCloseRpc,
+  DispatchFilesDeletedRpc,
+  DispatchFilesRenamedRpc,
+  DispatchFilesCreatedRpc,
   DispatchHoverRpc,
   DispatchDefinitionRpc,
   DispatchCompletionRpc,
@@ -491,6 +526,7 @@ export const WorkerRpcGroup = RpcGroup.make(
   DispatchDiagnosticRpc,
   DispatchCrossFileEnrichmentRpc,
   DispatchGenericLspRequestRpc,
+  EvictFilesRpc,
   InitializeCompilationWorkerRpc,
   CompileApexFileRpc,
 );

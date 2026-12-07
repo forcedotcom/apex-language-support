@@ -1704,6 +1704,28 @@ describe('ApexSymbolRefManager', () => {
       expect(remainingSymbols.some((s) => s.name === 'OtherClass')).toBe(true);
     });
 
+    it('purges a removed file from name/FQN indexes, keeping same-named symbols (W-23631139)', async () => {
+      await compileAndAddToManager(
+        'public class Removed { public void shared() {} public Integer total; }',
+        'file:///test/Removed.cls',
+      );
+      await compileAndAddToManager(
+        'public class Kept { public void shared() {} }',
+        'file:///test/Kept.cls',
+      );
+      expect(graph.findSymbolByName('shared')).toHaveLength(2);
+
+      graph.removeFile('file:///test/Removed.cls');
+
+      expect(graph.findSymbolByName('Removed')).toHaveLength(0);
+      expect(graph.findSymbolByName('total')).toHaveLength(0);
+      expect(graph.findSymbolByFQN('Removed')).toBeNull();
+      const shared = graph.findSymbolByName('shared');
+      expect(shared).toHaveLength(1);
+      expect(shared[0].fileUri).toContain('Kept.cls');
+      expect(graph.findSymbolByName('Kept')).toHaveLength(1);
+    });
+
     it('should clear all symbols from the graph', async () => {
       const testCode = `
         public class MyClass {

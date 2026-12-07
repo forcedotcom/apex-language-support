@@ -44,6 +44,7 @@ import {
   enableConsoleLogging,
   setLogLevel,
   LoggerInterface,
+  LSPConfigurationManager,
   type WorkerRole,
 } from '@salesforce/apex-lsp-shared';
 import { Effect, Exit, Scope } from 'effect';
@@ -211,15 +212,15 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
     it('routes rename to the request pool and settles with null (Phase 0)', async () => {
       const program = Effect.gen(function* () {
         const canDispatch = dispatcher.canDispatch('rename');
-        // Dispatch rename on the TYPE name `RenameTarget` — an unsupported rename
-        // kind (renameType is TBD), so every resolver returns null. We're proving
-        // the request crosses the worker boundary and settles, not the edit. (A
-        // method/field cursor now produces a real WorkspaceEdit, so this uses a
-        // type cursor to keep asserting the null-settles path.)
+        // Dispatch rename on the `public` modifier keyword — no rename kind
+        // claims it, so every resolver returns null. We're proving the request
+        // crosses the worker boundary and settles, not the edit. (Method, field
+        // and type cursors now produce real WorkspaceEdits, so this uses a
+        // keyword cursor to keep asserting the null-settles path.)
         const result = yield* Effect.promise(() =>
           dispatcher.dispatch('rename', {
             textDocument: { uri: UTIL_URI },
-            position: { line: 0, character: 18 }, // on `RenameTarget`
+            position: { line: 0, character: 2 }, // on `public`
             newName: 'Renamed',
           }),
         );
@@ -232,11 +233,108 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
         `[rename-topology] canDispatch=${canDispatch} result=${JSON.stringify(result)}`,
       );
 
-      // The pipe is live (rename is pool-dispatchable) and a type cursor (not yet
-      // a supported rename kind) returns null across the boundary — no throw, no
-      // hang.
+      // The pipe is live (rename is pool-dispatchable) and a cursor no rename kind
+      // services returns null across the boundary — no throw, no hang.
       expect(canDispatch).toBe(true);
       expect(result).toBeNull();
+    }, 120_000);
+
+    it('renames a top-level type with RenameFile ops when the client supports them (W-23631144)', async () => {
+      const manager = LSPConfigurationManager.getInstance();
+      const previous = manager.getClientCapabilities();
+      manager.setClientCapabilities({
+        workspace: {
+          workspaceEdit: {
+            documentChanges: true,
+            resourceOperations: ['rename'],
+          },
+        },
+      });
+      try {
+        const result = (await dispatcher.dispatch('rename', {
+          textDocument: { uri: LOCAL_URI },
+          position: { line: 0, character: 15 }, // on `RenameLocal`
+          newName: 'Renamed',
+        })) as {
+          documentChanges?: Array<Record<string, unknown>>;
+          changes?: unknown;
+        } | null;
+
+        expect(result?.changes).toBeUndefined();
+        const renames = (result?.documentChanges ?? []).filter(
+          (c) => c.kind === 'rename',
+        );
+        expect(renames).toEqual([
+          {
+            kind: 'rename',
+            oldUri: LOCAL_URI,
+            newUri: 'file:///test/Renamed.cls',
+          },
+          {
+            kind: 'rename',
+            oldUri: `${LOCAL_URI}-meta.xml`,
+            newUri: 'file:///test/Renamed.cls-meta.xml',
+          },
+        ]);
+        const textEdits = (result?.documentChanges ?? []).filter(
+          (c) => 'edits' in c,
+        );
+        expect(textEdits).toHaveLength(1);
+      } finally {
+        manager.setClientCapabilities(previous);
+      }
+    }, 120_000);
+
+    it('skips the file rename for a case-only type rename (W-23631144)', async () => {
+      const manager = LSPConfigurationManager.getInstance();
+      const previous = manager.getClientCapabilities();
+      manager.setClientCapabilities({
+        workspace: {
+          workspaceEdit: {
+            documentChanges: true,
+            resourceOperations: ['rename'],
+          },
+        },
+      });
+      try {
+        const result = (await dispatcher.dispatch('rename', {
+          textDocument: { uri: LOCAL_URI },
+          position: { line: 0, character: 15 }, // on `RenameLocal`
+          newName: 'renamelocal',
+        })) as {
+          documentChanges?: unknown;
+          changes?: Record<string, Array<{ newText: string }>>;
+        } | null;
+
+        // Same file on a case-insensitive FS: text edits only, no RenameFile.
+        expect(result?.documentChanges).toBeUndefined();
+        expect(Object.keys(result?.changes ?? {})).toEqual([LOCAL_URI]);
+        expect(result?.changes?.[LOCAL_URI][0].newText).toBe('renamelocal');
+      } finally {
+        manager.setClientCapabilities(previous);
+      }
+    }, 120_000);
+
+    it('falls back to text-edits-only when the client lacks RenameFile support (W-23631144)', async () => {
+      const manager = LSPConfigurationManager.getInstance();
+      const previous = manager.getClientCapabilities();
+      manager.setClientCapabilities({ workspace: {} });
+      try {
+        const result = (await dispatcher.dispatch('rename', {
+          textDocument: { uri: LOCAL_URI },
+          position: { line: 0, character: 15 },
+          newName: 'Renamed',
+        })) as {
+          documentChanges?: unknown;
+          changes?: Record<string, Array<{ newText: string }>>;
+        } | null;
+
+        expect(result?.documentChanges).toBeUndefined();
+        expect(Object.keys(result?.changes ?? {})).toEqual([LOCAL_URI]);
+        expect(result?.changes?.[LOCAL_URI][0].newText).toBe('Renamed');
+      } finally {
+        manager.setClientCapabilities(previous);
+      }
     }, 120_000);
 
     it('renames a local to a WorkspaceEdit, leaving a sibling-scope local untouched (W-23631077)', async () => {
@@ -375,16 +473,13 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
 
     it('returns null from prepareRename for a non-local cursor (W-23631080)', async () => {
       const program = Effect.gen(function* () {
-        // Cursor on the TYPE name `RenameLocal` (line 0, char 15). A type is not a
-        // local, field, or method, so it falls through the whole dispatch chain
-        // (local → field → method) and prepareRename returns null. (Before
-        // W-23631152 this used the method name `compute`, but a method cursor now
-        // resolves via resolvePrepareRenameForMethod, so the class name is the
-        // stable "no kind services this cursor" probe — renameType is Group 6.)
+        // Cursor on the `public` modifier keyword (line 0, char 2). No rename kind
+        // (local, field, method, type) services it, so it falls through the whole
+        // dispatch chain and prepareRename returns null.
         const result = yield* Effect.promise(() =>
           dispatcher.dispatch('prepareRename', {
             textDocument: { uri: LOCAL_URI },
-            position: { line: 0, character: 15 },
+            position: { line: 0, character: 2 },
           }),
         );
 
@@ -1014,6 +1109,77 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       // Other.cls: should NOT be renamed (different receiver type).
       const otherEdits = edit!.changes![OTHER_URI];
       expect(otherEdits).toBeUndefined();
+    }, 120_000);
+
+    it('still edits a consumer that was opened then closed before the rename (W-23631139)', async () => {
+      // Reproduction: open the consumer, close it ("Close All Editors"), then
+      // rename from the declaring file. didClose used to delete the consumer's
+      // stored document on the data owner, so stored-document discovery
+      // (FindOccurrenceCandidates) no longer saw it: the declaration was
+      // renamed and the consumer left referencing the old name. A close now
+      // keeps a workspace file's stored text.
+      const program = Effect.gen(function* () {
+        const topology = yield* initializeTopology({
+          poolSize: 1,
+          enableResourceLoader: true,
+          logger,
+          logLevel: LOG_LEVEL,
+          compilationPoolSize: COMPILATION_POOL_SIZE,
+          compilationConcurrency: 1,
+          workerLayerFactory,
+        });
+        const dispatcher = makeWorkerDispatcher(
+          topology,
+          logger,
+          // Only the declaring file is still open in the editor.
+          (uri) => (uri === ACCOUNT_URI ? ACCOUNT_SRC : undefined),
+        );
+        wireProductionMediator(topology, dispatcher, logger);
+        yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+        for (const uri of [ACCOUNT_URI, CALLER_URI]) {
+          yield* Effect.promise(() =>
+            dispatcher.dispatch('documentOpen', {
+              document: {
+                uri,
+                languageId: 'apex',
+                version: 1,
+                getText: () => FIELD_SOURCES[uri],
+              },
+              textDocument: { uri },
+              text: FIELD_SOURCES[uri],
+            }),
+          );
+        }
+        yield* Effect.promise(() =>
+          dispatcher.dispatch('documentClose', {
+            document: { uri: CALLER_URI },
+            textDocument: { uri: CALLER_URI },
+          } as never),
+        );
+
+        const result = yield* Effect.promise(() =>
+          dispatcher.dispatch('rename', {
+            textDocument: { uri: ACCOUNT_URI },
+            position: { line: 1, character: 23 }, // on Account.total decl
+            newName: 'amount',
+            content: ACCOUNT_SRC,
+          }),
+        );
+        return { result };
+      }).pipe(Effect.scoped);
+
+      const { result } = await Effect.runPromise(program);
+      const edit = result as {
+        changes?: Record<string, Array<{ range: any; newText: string }>>;
+        error?: unknown;
+      } | null;
+      expect(edit?.error).toBeUndefined();
+      expect(edit!.changes![ACCOUNT_URI]?.length).toBeGreaterThan(0);
+      // The closed consumer is still edited: both `acct.total` usages.
+      const callerEdits = edit!.changes![CALLER_URI];
+      expect(callerEdits).toHaveLength(2);
+      callerEdits.forEach((e) => expect(e.newText).toBe('amount'));
     }, 120_000);
 
     it('renames despite an unrelated unparseable file that never mentions the field (W-23631084 review)', async () => {
@@ -1913,6 +2079,176 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       expect(result).not.toHaveProperty('changes');
       const errResult = result as { error: { code: number; message: string } };
       expect(errResult.error.message).toContain('Cannot safely rename');
+    }, 120_000);
+  });
+
+  describe('renameType reference classification (W-23631144)', () => {
+    const SOURCES_TYPES: Record<string, string> = {
+      'file:///t/Hue.cls': 'public enum Hue { RED, BLUE }',
+      'file:///t/HueUser.cls':
+        'public class HueUser {\n  public Boolean isRed(Hue c) {\n    return c == Hue.RED;\n  }\n}',
+      'file:///t/Konst.cls':
+        "public class Konst {\n  public static Integer CONST = 1;\n  public static String NAME = 'x';\n}",
+      'file:///t/KonstUser.cls':
+        'public class KonstUser {\n  Integer a = Konst.CONST;\n  Integer b = Konst.NAME.length();\n}',
+      'file:///t/MySvc.cls': 'public class MySvc {\n  public void run() {}\n}',
+      'file:///t/MySvcUser.cls':
+        'public class MySvcUser {\n  void m() {\n    MySvc mySvc = new MySvc();\n    mySvc.run();\n  }\n}',
+      'file:///t/Holder.cls':
+        'public class Holder {\n  public class Inner {\n    public Inner() {}\n  }\n}',
+      'file:///t/HolderUser.cls':
+        'public class HolderUser {\n  Holder.Inner x = new Holder.Inner();\n}',
+      'file:///t/Base.cls': 'public virtual class Base {}',
+      'file:///t/Mid.cls': 'public virtual class Mid extends Base {}',
+      'file:///t/Leaf.cls': 'public class Leaf extends Mid {}',
+      // A genuine duplicate: two files declare the same top-level type.
+      'file:///t/StaleOld.cls':
+        'public class StaleNew {\n  public StaleNew() {}\n}',
+      'file:///t/StaleNew.cls':
+        'public class StaleNew {\n  public StaleNew() {}\n}',
+      'file:///t/StaleUser.cls':
+        'public class StaleUser {\n  StaleNew s = new StaleNew();\n}',
+    };
+    let dispatcher: ReturnType<typeof makeWorkerDispatcher>;
+
+    beforeAll(async () => {
+      const fixture = await startSharedServer(logger, SOURCES_TYPES);
+      activeSharedScope = fixture.scope;
+      dispatcher = fixture.dispatcher;
+    }, 120_000);
+
+    afterAll(async () => {
+      if (activeSharedScope) {
+        await Effect.runPromise(Scope.close(activeSharedScope, Exit.void));
+        activeSharedScope = undefined;
+      }
+      clearRawWorkers();
+    }, 30_000);
+
+    type Result = {
+      error?: { code: number; message: string };
+      changes?: Record<
+        string,
+        Array<{
+          range: {
+            start: { line: number; character: number };
+            end: { line: number; character: number };
+          };
+          newText: string;
+        }>
+      >;
+    } | null;
+
+    const rename = (
+      uri: string,
+      line: number,
+      character: number,
+      newName: string,
+    ) =>
+      dispatcher.dispatch('rename', {
+        textDocument: { uri },
+        position: { line, character },
+        newName,
+      }) as Promise<Result>;
+
+    /** `line:col-endCol` of every edit for a uri, in position order. */
+    const editsFor = (result: Result, uri: string): string[] =>
+      (result?.changes?.[uri] ?? [])
+        .map(
+          (e) =>
+            `${e.range.start.line}:${e.range.start.character}-${e.range.end.character}`,
+        )
+        .sort((a, b) => {
+          const [al, ac] = a.split(/[:-]/).map(Number);
+          const [bl, bc] = b.split(/[:-]/).map(Number);
+          return al - bl || ac - bc;
+        });
+
+    it('renames an enum including its `Hue.RED` qualifier', async () => {
+      const result = await rename('file:///t/Hue.cls', 0, 13, 'Tint');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/Hue.cls')).toEqual(['0:12-15']);
+      expect(editsFor(result, 'file:///t/HueUser.cls')).toEqual([
+        '1:23-26',
+        '2:16-19',
+      ]);
+    }, 120_000);
+
+    it('renames a class used as a static qualifier without overlapping edits', async () => {
+      const result = await rename('file:///t/Konst.cls', 0, 14, 'Konst2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/KonstUser.cls')).toEqual([
+        '1:14-19',
+        '2:14-19',
+      ]);
+    }, 120_000);
+
+    it('leaves a same-named local variable and its usages untouched', async () => {
+      const result = await rename('file:///t/MySvc.cls', 0, 14, 'MySvc2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/MySvcUser.cls')).toEqual([
+        '2:4-9',
+        '2:22-27',
+      ]);
+    }, 120_000);
+
+    it('renames both `Holder` qualifiers of `Holder.Inner`', async () => {
+      const result = await rename('file:///t/Holder.cls', 0, 14, 'Holder2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/HolderUser.cls')).toEqual([
+        '1:2-8',
+        '1:23-29',
+      ]);
+    }, 120_000);
+
+    it('renames a class that extends a user class and is extended by one', async () => {
+      const result = await rename('file:///t/Mid.cls', 0, 22, 'Mid2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/Leaf.cls')).toEqual(['0:26-29']);
+      expect(editsFor(result, 'file:///t/Mid.cls')).toEqual(['0:21-24']);
+    }, 120_000);
+
+    it('declines when another file also declares the same top-level type', async () => {
+      // StaleOld.cls and StaleNew.cls both declare `StaleNew`: a real duplicate
+      // (the server evicts a moved file's old URI, so a lingering copy is not
+      // expected to occur). It must decline, naming the other file.
+      const result = await rename('file:///t/StaleNew.cls', 1, 10, 'StaleNext');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('also declares');
+      expect(result?.error?.message).toContain('file:///t/StaleOld.cls');
+      expect(result).not.toHaveProperty('changes');
+      expect(result).not.toHaveProperty('documentChanges');
+    }, 120_000);
+
+    const prepare = (uri: string, line: number, character: number) =>
+      dispatcher.dispatch('prepareRename', {
+        textDocument: { uri },
+        position: { line, character },
+      }) as Promise<{
+        range: {
+          start: { line: number; character: number };
+          end: { line: number; character: number };
+        };
+        placeholder: string;
+      } | null>;
+
+    it('prepareRename works from a parameter-type usage', async () => {
+      const info = await prepare('file:///t/HueUser.cls', 1, 24);
+      expect(info?.placeholder).toBe('Hue');
+      expect(info?.range.start).toEqual({ line: 1, character: 23 });
+      expect(info?.range.end).toEqual({ line: 1, character: 26 });
+    }, 120_000);
+
+    it('prepareRename works from an `extends` clause', async () => {
+      const info = await prepare('file:///t/Mid.cls', 0, 35);
+      expect(info?.placeholder).toBe('Base');
+    }, 120_000);
+
+    it('prepareRename works from a static-access qualifier and spans only the name', async () => {
+      const info = await prepare('file:///t/KonstUser.cls', 1, 16);
+      expect(info?.placeholder).toBe('Konst');
+      expect(info?.range.start).toEqual({ line: 1, character: 14 });
+      expect(info?.range.end).toEqual({ line: 1, character: 19 });
     }, 120_000);
   });
 

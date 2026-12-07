@@ -211,6 +211,12 @@ exports[`VSCode Extension Capabilities Alignment > Capability Feature Alignment 
     "executeCommand": {
       "dynamicRegistration": true,
     },
+    "fileOperations": {
+      "didCreate": true,
+      "didDelete": true,
+      "didRename": true,
+      "dynamicRegistration": true,
+    },
     "symbol": {
       "dynamicRegistration": true,
       "symbolKind": {
@@ -265,6 +271,12 @@ exports[`VSCode Extension Capabilities Alignment > Capability Feature Alignment 
       "dynamicRegistration": true,
     },
     "executeCommand": {
+      "dynamicRegistration": true,
+    },
+    "fileOperations": {
+      "didCreate": true,
+      "didDelete": true,
+      "didRename": true,
       "dynamicRegistration": true,
     },
     "symbol": {
@@ -542,6 +554,12 @@ exports[`VSCode Extension Capabilities Alignment > Client Capabilities Configura
     "executeCommand": {
       "dynamicRegistration": true,
     },
+    "fileOperations": {
+      "didCreate": true,
+      "didDelete": true,
+      "didRename": true,
+      "dynamicRegistration": true,
+    },
     "symbol": {
       "dynamicRegistration": true,
       "symbolKind": {
@@ -717,6 +735,12 @@ exports[`VSCode Extension Capabilities Alignment > Client Capabilities Configura
       "dynamicRegistration": true,
     },
     "executeCommand": {
+      "dynamicRegistration": true,
+    },
+    "fileOperations": {
+      "didCreate": true,
+      "didDelete": true,
+      "didRename": true,
       "dynamicRegistration": true,
     },
     "symbol": {
@@ -983,6 +1007,12 @@ exports[`VSCode Extension Capabilities Alignment > Mode Detection and Capabiliti
     "executeCommand": {
       "dynamicRegistration": true,
     },
+    "fileOperations": {
+      "didCreate": true,
+      "didDelete": true,
+      "didRename": true,
+      "dynamicRegistration": true,
+    },
     "symbol": {
       "dynamicRegistration": true,
       "symbolKind": {
@@ -1158,6 +1188,12 @@ exports[`VSCode Extension Capabilities Alignment > Mode Detection and Capabiliti
       "dynamicRegistration": true,
     },
     "executeCommand": {
+      "dynamicRegistration": true,
+    },
+    "fileOperations": {
+      "didCreate": true,
+      "didDelete": true,
+      "didRename": true,
       "dynamicRegistration": true,
     },
     "symbol": {

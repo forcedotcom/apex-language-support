@@ -577,5 +577,7 @@ self.addEventListener('message', (event: MessageEvent) => {
         : data.role === 'lspRequest'
           ? requestPoolWorkerProgram
           : requestPoolWorkerProgram
-  ).pipe(Effect.provide(WorkerLoggerLayer), Effect.runFork);
+  ).pipe(Effect.provide(WorkerLoggerLayer), (program) =>
+    Effect.runFork(program as Effect.Effect<never, never, never>),
+  );
 });

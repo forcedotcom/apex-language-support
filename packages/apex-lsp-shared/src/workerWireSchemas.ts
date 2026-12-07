@@ -288,6 +288,8 @@ export class WorkspaceBatchIngest extends Schema.TaggedClass<WorkspaceBatchInges
         languageId: Schema.String,
         version: Schema.Number,
         namespace: Schema.optional(Schema.String),
+        /** Coordinator editor-session epoch when this batch was decoded. */
+        sessionEpoch: Schema.optional(Schema.Number),
       }),
     ),
     /** W3C traceparent for distributed tracing (optional) */
@@ -350,6 +352,7 @@ export class WorkspaceBatchCompileOnDataOwner extends Schema.TaggedClass<Workspa
         content: Schema.String,
         languageId: Schema.String,
         version: Schema.Number,
+        sessionEpoch: Schema.optional(Schema.Number),
       }),
     ),
     /** W3C traceparent for distributed tracing (optional) */
@@ -515,6 +518,9 @@ export const LSP_REQUEST_TYPES = [
   'prerequisiteEnrichment',
   'resolve',
   'crossFileEnrichment',
+  'filesDeleted',
+  'filesRenamed',
+  'filesCreated',
 ] as const;
 
 export type LSPRequestType = (typeof LSP_REQUEST_TYPES)[number];
@@ -561,6 +567,7 @@ export class DispatchDocumentOpen extends Schema.TaggedClass<DispatchDocumentOpe
     languageId: Schema.String,
     version: Schema.Number,
     content: Schema.String,
+    sessionEpoch: Schema.optional(Schema.Number),
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),
   },
@@ -581,6 +588,7 @@ export class DispatchDocumentChange extends Schema.TaggedClass<DispatchDocumentC
     // placeholder here silently drops the file out of any text-based scan
     // until the next full workspace ingest (W-23272674).
     content: Schema.String,
+    sessionEpoch: Schema.optional(Schema.Number),
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),
   },
@@ -596,6 +604,7 @@ export class DispatchDocumentSave extends Schema.TaggedClass<DispatchDocumentSav
     version: Schema.Number,
     // Full saved document text — see DispatchDocumentChange.content.
     content: Schema.String,
+    sessionEpoch: Schema.optional(Schema.Number),
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),
   },
@@ -608,11 +617,60 @@ export class DispatchDocumentClose extends Schema.TaggedClass<DispatchDocumentCl
   'DispatchDocumentClose',
   {
     uri: Schema.String,
+    sessionEpoch: Schema.optional(Schema.Number),
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),
   },
 ) {
   static readonly success = Schema.Struct({ accepted: Schema.Boolean });
+  static readonly failure = DispatchError;
+}
+
+const WireFileOperationResult = Schema.Struct({
+  evictedUris: Schema.Array(Schema.String),
+  admittedUris: Schema.Array(Schema.String),
+});
+
+export class DispatchFilesDeleted extends Schema.TaggedClass<DispatchFilesDeleted>()(
+  'DispatchFilesDeleted',
+  {
+    uris: Schema.Array(Schema.String),
+    traceContext: Schema.optional(Schema.String),
+  },
+) {
+  static readonly success = WireFileOperationResult;
+  static readonly failure = DispatchError;
+}
+
+export class DispatchFilesRenamed extends Schema.TaggedClass<DispatchFilesRenamed>()(
+  'DispatchFilesRenamed',
+  {
+    files: Schema.Array(
+      Schema.Struct({ oldUri: Schema.String, newUri: Schema.String }),
+    ),
+    traceContext: Schema.optional(Schema.String),
+  },
+) {
+  static readonly success = WireFileOperationResult;
+  static readonly failure = DispatchError;
+}
+
+export class DispatchFilesCreated extends Schema.TaggedClass<DispatchFilesCreated>()(
+  'DispatchFilesCreated',
+  {
+    uris: Schema.Array(Schema.String),
+    traceContext: Schema.optional(Schema.String),
+  },
+) {
+  static readonly success = WireFileOperationResult;
+  static readonly failure = DispatchError;
+}
+
+export class EvictFiles extends Schema.TaggedClass<EvictFiles>()('EvictFiles', {
+  uris: Schema.Array(Schema.String),
+  traceContext: Schema.optional(Schema.String),
+}) {
+  static readonly success = Schema.Struct({ evicted: Schema.Number });
   static readonly failure = DispatchError;
 }
 
@@ -744,6 +802,12 @@ export class DispatchRename extends Schema.TaggedClass<DispatchRename>()(
     textDocument: WireTextDocumentId,
     position: WirePosition,
     newName: Schema.String,
+    workspaceEditCapabilities: Schema.optional(
+      Schema.Struct({
+        documentChanges: Schema.optional(Schema.Boolean),
+        resourceOperations: Schema.optional(Schema.Array(Schema.String)),
+      }),
+    ),
     // Live (possibly unsaved) document text, threaded in for the same reason
     // as DispatchReferences: the stateless request-pool worker has no document
     // in local storage unless we pass the text, so cursor→symbol resolution
@@ -1323,6 +1387,9 @@ export const DataOwnerTags = [
   'DispatchDocumentChange',
   'DispatchDocumentSave',
   'DispatchDocumentClose',
+  'DispatchFilesDeleted',
+  'DispatchFilesRenamed',
+  'DispatchFilesCreated',
   'CompileDocument',
 ] as const;
 export type DataOwnerTag = (typeof DataOwnerTags)[number];
@@ -1347,6 +1414,7 @@ export const LspRequestTags = [
   'DispatchDiagnostic',
   'DispatchCrossFileEnrichment',
   'DispatchGenericLspRequest',
+  'EvictFiles',
 ] as const;
 export type LspRequestTag = (typeof LspRequestTags)[number];
 
@@ -1411,6 +1479,9 @@ export type DataOwnerRequest =
   | DispatchDocumentChange
   | DispatchDocumentSave
   | DispatchDocumentClose
+  | DispatchFilesDeleted
+  | DispatchFilesRenamed
+  | DispatchFilesCreated
   | CompileDocument;
 
 /** Request types the coordinator may send to an LSP-request pool worker */
@@ -1432,7 +1503,8 @@ export type LspRequestMessage =
   | DispatchCodeLens
   | DispatchDiagnostic
   | DispatchCrossFileEnrichment
-  | DispatchGenericLspRequest;
+  | DispatchGenericLspRequest
+  | EvictFiles;
 
 /** Request types the coordinator may send to a resource-loader worker */
 export type ResourceLoaderRequest =

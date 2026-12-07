@@ -1,0 +1,229 @@
+/*
+ * Copyright (c) 2026, salesforce.com, inc.
+ * All rights reserved.
+ * Licensed under the BSD 3-Clause license.
+ * For full license text, see LICENSE.txt file in the
+ * repo root or https://opensource.org/licenses/BSD-3-Clause
+ */
+
+import {
+  CompilerService,
+  FullSymbolCollectorListener,
+  SymbolTable,
+} from '@salesforce/apex-lsp-parser-ast';
+import {
+  hasOverlappingRanges,
+  scanTypeOccurrences,
+} from '../../../src/services/rename/typeOccurrences';
+
+const parse = (content: string, uri = 'file:///t/User.cls'): SymbolTable => {
+  const table = new SymbolTable();
+  const compiled = new CompilerService().compile(
+    content,
+    uri,
+    new FullSymbolCollectorListener(table),
+    { collectReferences: true, resolveReferences: true },
+  );
+  return compiled.result as SymbolTable;
+};
+
+/** The lexer tokens a compile records with `collectTokens` (no second lex). */
+const tokensOf = (content: string, uri = 'file:///t/User.cls') =>
+  new CompilerService().compile(
+    content,
+    uri,
+    new FullSymbolCollectorListener(new SymbolTable()),
+    { collectTokens: true },
+  ).tokens ?? null;
+
+/** `line:col` of each range's start, ordered by position, for compact assertions. */
+const starts = (
+  ranges: Array<{ startLine: number; startColumn: number }>,
+): string[] =>
+  [...ranges]
+    .sort((x, y) => x.startLine - y.startLine || x.startColumn - y.startColumn)
+    .map((r) => `${r.startLine}:${r.startColumn}`);
+
+const scan = (src: string, name: string) =>
+  scanTypeOccurrences(parse(src), tokensOf(src), name);
+
+describe('scanTypeOccurrences (W-23631144)', () => {
+  it('rewrites type-position references: declarations, params, casts, generics, extends', () => {
+    const src = [
+      'public class Leaf extends Mid {',
+      '  Mid a;',
+      '  List<Mid> l;',
+      '  Object o = (Mid) a;',
+      '  Boolean b = a instanceof Mid;',
+      '  public Mid m(Mid p) { return new Mid(); }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Mid');
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.edits)).toEqual([
+      '1:26',
+      '2:2',
+      '3:7',
+      '4:14',
+      '5:27',
+      '6:9',
+      '6:15',
+      '6:35',
+    ]);
+  });
+
+  it('classifies an enum qualifier (`Hue.RED`) as the type, not the value', () => {
+    const src = [
+      'public class HueUser {',
+      '  public Boolean isRed(Hue c) {',
+      '    return c == Hue.RED;',
+      '  }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Hue');
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toEqual(['2:23']);
+    // The unresolved head is deferred; the caller rewrites it when safe.
+    expect(starts(r.deferredHeads)).toEqual(['3:16']);
+  });
+
+  it('never emits overlapping or chain-wide ranges for static access', () => {
+    const src = [
+      'public class KonstUser {',
+      '  Integer a = Konst.CONST;',
+      '  Integer b = Konst.NAME.length();',
+      '  Object c = Konst.getInstance().run();',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Konst');
+    expect(r.unsafe).toEqual([]);
+    const all = [...r.edits, ...r.deferredHeads];
+    expect(starts(all)).toEqual(['2:14', '3:14', '4:13']);
+    // Every range spans exactly the 5-character name.
+    for (const range of all) {
+      expect(range.endColumn - range.startColumn).toBe(5);
+      expect(range.endLine).toBe(range.startLine);
+    }
+    expect(hasOverlappingRanges(all)).toBe(false);
+  });
+
+  it('leaves a same-named local variable and its usages alone', () => {
+    const src = [
+      'public class MySvcUser {',
+      '  void m() {',
+      '    MySvc mySvc = new MySvc();',
+      '    mySvc.run();',
+      '  }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'MySvc');
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toEqual(['3:4', '3:22']);
+    expect(r.deferredHeads).toEqual([]);
+  });
+
+  it('marks a type-spelled head bound to a case-variant local unsafe (`Foo foo = Foo.make()`)', () => {
+    const src = [
+      'public class User {',
+      '  void m() {',
+      '    Foo foo = Foo.make();',
+      '    foo.run();',
+      '  }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Foo');
+    expect(r.unsafe.length).toBeGreaterThan(0);
+  });
+
+  it('rewrites the head of an inner-type qualification (`Holder.Inner`)', () => {
+    const src = [
+      'public class HolderUser {',
+      '  Holder.Inner x = new Holder.Inner();',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Holder');
+    expect(r.unsafe).toEqual([]);
+    expect(starts([...r.edits, ...r.deferredHeads])).toEqual(['2:2', '2:23']);
+  });
+
+  it('marks a namespace-qualified use (`myns.Foo`) unsafe', () => {
+    const r = scan('public class A {\n  myns.Foo d;\n}', 'Foo');
+    expect(r.unsafe.length).toBeGreaterThan(0);
+  });
+
+  it('reports a nested type and non-type members named like the type', () => {
+    expect(
+      scan('public class Outer {\n  public class Foo {}\n}', 'Foo').unsafe,
+    ).toContainEqual(expect.stringContaining('nested type named'));
+    expect(
+      scan('public class A {\n  public Integer foo;\n}', 'Foo')
+        .declaresNonTypeMember,
+    ).toBe(true);
+    const clean = scan('public class A {\n  Foo f;\n}', 'Foo');
+    expect(clean.unsafe).toEqual([]);
+    expect(clean.declaresNonTypeMember).toBe(false);
+  });
+
+  it('treats the type and constructor declarations as edits', () => {
+    const r = scan('public class Foo {\n  public Foo() {}\n}', 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toEqual(['1:13', '2:9']);
+    expect(starts(r.declarations ?? [])).toEqual(['1:13', '2:9']);
+  });
+
+  it('reports the type identifier and each constructor as declarations', () => {
+    const r = scan(
+      'public class Foo {\n  public Foo() {}\n  public Foo(Integer i) {}\n  public void m() {}\n}',
+      'Foo',
+    );
+    expect(r.declarations).toHaveLength(3);
+    expect(r.declarations?.[0]).toMatchObject({
+      startLine: 1,
+      startColumn: 13,
+    });
+  });
+
+  it('has no declarations when the type is not declared here', () => {
+    expect(scan('public class Foo {}', 'Nope').declarations).toBeNull();
+  });
+
+  it('ignores the name inside strings and comments', () => {
+    const src = [
+      'public class A {',
+      "  String s = 'Foo';",
+      '  // Foo',
+      '  Foo f;',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toEqual(['4:2']);
+  });
+});
+
+describe('hasOverlappingRanges', () => {
+  it('detects overlap and accepts touching ranges', () => {
+    const r = (c0: number, c1: number) => ({
+      startLine: 1,
+      startColumn: c0,
+      endLine: 1,
+      endColumn: c1,
+    });
+    expect(hasOverlappingRanges([r(0, 5), r(3, 8)])).toBe(true);
+    expect(hasOverlappingRanges([r(0, 5), r(5, 8)])).toBe(false);
+  });
+});
+
+describe('scanTypeOccurrences.declaresTopLevelType', () => {
+  it('is true only for a top-level type of that name', () => {
+    const src =
+      'public class Foo {\n  public class Inner {}\n  Integer val;\n}';
+    expect(scan(src, 'foo').declaresTopLevelType).toBe(true);
+    expect(scan(src, 'Inner').declaresTopLevelType).toBe(false);
+    expect(scan(src, 'val').declaresTopLevelType).toBe(false);
+    expect(scan('public enum Hue { RED }', 'HUE').declaresTopLevelType).toBe(
+      true,
+    );
+  });
+});

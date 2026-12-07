@@ -3033,30 +3033,19 @@ export class ApexSymbolRefManager {
       this.symbolQualifiedIndex.delete(
         this.makeQualifiedSymbolKey(normalizedUri, symbolId),
       );
-
-      // Remove symbolId from every FQN bucket (fqnIndex is keyed by FQN, not symbolId)
-      for (const [fqn, ids] of this.fqnIndex.entries()) {
-        if (!ids) continue;
-        const filteredIds = ids.filter((id) => id !== symbolId);
-        if (filteredIds.length === 0) {
-          this.fqnIndex.delete(fqn);
-        } else if (filteredIds.length !== ids.length) {
-          this.fqnIndex.set(fqn, filteredIds);
-        }
-      }
-
-      // Update name index
-      for (const [name, ids] of this.nameIndex.entries()) {
-        if (ids) {
-          const filteredIds = ids.filter((id) => id !== symbolId);
-          if (filteredIds.length === 0) {
-            this.nameIndex.delete(name);
-          } else {
-            this.nameIndex.set(name, filteredIds);
-          }
-        }
-      }
     }
+
+    // fqnIndex / nameIndex are keyed by FQN / name, not symbol id, so a file's
+    // ids can sit in any bucket. Purge them all in ONE pass over each index
+    // (O(index)) instead of one full pass per symbol (O(symbols × index)),
+    // which made deleting a large file — or a folder of them — quadratic
+    // (W-23631139).
+    this.purgeIdsFromNameIndexes(symbolIdSet);
+
+    // Drop deferred cross-file edges whose source lives in the removed file:
+    // draining them later would recreate edges from symbols that no longer
+    // exist (W-23631139).
+    this.purgeDeferredReferencesFromFile(normalizedUri);
 
     // Remove from file index (use normalized URI)
     this.fileIndex.delete(normalizedUri);
@@ -3067,6 +3056,56 @@ export class ApexSymbolRefManager {
     // Re-sync from authoritative source to prevent negative totals/drift.
     this.memoryStats.totalSymbols = this.symbolIdIndex.size;
     this.memoryStats.totalEdges = this.refStore.size;
+  }
+
+  /**
+   * Remove `ids` from every fqnIndex and nameIndex bucket in a single pass over
+   * each index, deleting buckets that become empty.
+   */
+  private purgeIdsFromNameIndexes(ids: ReadonlySet<string>): void {
+    if (ids.size === 0) {
+      return;
+    }
+    for (const index of [this.fqnIndex, this.nameIndex]) {
+      for (const [key, bucket] of index.entries()) {
+        if (!bucket) continue;
+        const kept = bucket.filter((id) => !ids.has(id));
+        if (kept.length === 0) {
+          index.delete(key);
+        } else if (kept.length !== bucket.length) {
+          index.set(key, kept);
+        }
+      }
+    }
+  }
+
+  /**
+   * Drop deferred references whose SOURCE symbol is declared in `normalizedUri`
+   * (keyed by target name, so every bucket is checked once).
+   */
+  private purgeDeferredReferencesFromFile(normalizedUri: string): void {
+    let changed = false;
+    for (const [targetName, entries] of this.deferredReferences.entries()) {
+      if (!entries) continue;
+      const kept = entries.filter(
+        (entry) =>
+          !entry.sourceSymbol.fileUri ||
+          extractFilePathFromUri(entry.sourceSymbol.fileUri) !== normalizedUri,
+      );
+      if (kept.length !== entries.length) {
+        changed = true;
+        if (kept.length === 0) {
+          this.deferredReferences.delete(targetName);
+        } else {
+          this.deferredReferences.set(targetName, kept);
+        }
+      }
+    }
+    if (changed) {
+      Effect.runSync(
+        Ref.set(this.deferredReferencesRef, this.deferredReferences),
+      );
+    }
   }
 
   /**
@@ -3124,29 +3163,9 @@ export class ApexSymbolRefManager {
       this.symbolQualifiedIndex.delete(
         this.makeQualifiedSymbolKey(normalizedUri, symbolId),
       );
-
-      // Remove the gone id from every FQN bucket (keyed by FQN, not id).
-      for (const [fqn, ids] of this.fqnIndex.entries()) {
-        if (!ids) continue;
-        const filteredIds = ids.filter((id) => id !== symbolId);
-        if (filteredIds.length === 0) {
-          this.fqnIndex.delete(fqn);
-        } else if (filteredIds.length !== ids.length) {
-          this.fqnIndex.set(fqn, filteredIds);
-        }
-      }
-
-      // Remove the gone id from every name bucket (keyed by name, not id).
-      for (const [name, ids] of this.nameIndex.entries()) {
-        if (!ids) continue;
-        const filteredIds = ids.filter((id) => id !== symbolId);
-        if (filteredIds.length === 0) {
-          this.nameIndex.delete(name);
-        } else if (filteredIds.length !== ids.length) {
-          this.nameIndex.set(name, filteredIds);
-        }
-      }
     }
+    // Remove the gone ids from every FQN / name bucket in one pass each.
+    this.purgeIdsFromNameIndexes(new Set(staleIds));
 
     // Keep only the live ids in the file index.
     const remainingIds = previousIds.filter((id) => liveSymbolIds.has(id));

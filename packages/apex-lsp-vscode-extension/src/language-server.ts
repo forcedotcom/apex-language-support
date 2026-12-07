@@ -69,6 +69,10 @@ import {
   WorkspaceStateLive,
 } from './workspace-load-handler';
 import { createLanguageClientMiddleware } from './languageClientMiddleware';
+import {
+  createWorkspaceFileSync,
+  type WorkspaceFileSyncMiddleware,
+} from './workspaceFileSync';
 
 export { detectEnvironment };
 
@@ -88,6 +92,23 @@ type CleanupStage = readonly [
 
 let clientState: ClientState | undefined;
 let lifecycleQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Core of the client that is starting (set once its transport is running, so
+ * file operations during the initial workspace load are not lost) until
+ * {@link clientState} takes over.
+ */
+let startingCore: ApexClientCore | undefined;
+
+/**
+ * Workspace file sync (W-23631139), shared by the web and desktop clients: on
+ * rename / create / close, push the affected Apex files' on-disk text. Late
+ * bound to whichever client core is current.
+ */
+const workspaceFileSyncMiddleware: WorkspaceFileSyncMiddleware =
+  createWorkspaceFileSync({
+    getCore: () => clientState?.core ?? startingCore,
+  }).middleware;
 
 const sharedWorkspaceLoadLayer = Layer.mergeAll(
   WorkspaceLoaderServiceLive,
@@ -423,6 +444,7 @@ const startConfiguredClient = async (
     (core, workspaceLoadScope) =>
       registerCoreHandlers(core, workspaceLoadScope, context),
   );
+  startingCore = state.core;
   observeRawClient(rawClient);
   return state;
 };
@@ -435,7 +457,10 @@ export const createWebClientOptions = (
   synchronize: {
     configurationSection: EXTENSION_CONSTANTS.APEX_LS_CONFIG_SECTION,
   },
-  middleware: createLanguageClientMiddleware(codeLensCallbacks),
+  middleware: createLanguageClientMiddleware(
+    codeLensCallbacks,
+    workspaceFileSyncMiddleware,
+  ),
   initializationOptions,
   outputChannel: (() => {
     const channel = getWorkerServerOutputChannel();
@@ -490,6 +515,7 @@ const createDesktopLanguageClient = async (
     serverConfig.createClientOptions(
       await createEnhancedInitializationOptions(context, 'desktop', serverMode),
       codeLensCallbacks,
+      workspaceFileSyncMiddleware,
     ),
   );
   const state = await startConfiguredClient(rawClient, 'desktop', context);
@@ -534,6 +560,7 @@ export const createAndStartClient = async (
     updateApexServerStatusError();
     throw error;
   } finally {
+    startingCore = undefined;
     setStartingFlag(false);
   }
 };

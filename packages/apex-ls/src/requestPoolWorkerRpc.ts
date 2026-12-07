@@ -17,6 +17,7 @@ import {
   DispatchDefinition,
   DispatchDiagnostic,
   DispatchDocumentSymbol,
+  EvictFiles,
   DispatchGenericLspRequest,
   DispatchHover,
   DispatchImplementation,
@@ -265,6 +266,20 @@ export const RequestPoolWorkerRpcHandlers = RequestPoolWorkerRpcGroup.toLayer({
         Schema.decodeUnknownEffect(DispatchGenericLspRequest.failure)(
           error,
         ).pipe(Effect.orDie, Effect.flatMap(Effect.fail)),
+      ),
+    ),
+  EvictFiles: (request) =>
+    requestPoolWorkerHandlers.EvictFiles(request).pipe(
+      Effect.flatMap((result) =>
+        Schema.decodeUnknownEffect(EvictFiles.success)(result).pipe(
+          Effect.orDie,
+        ),
+      ),
+      Effect.catch((error) =>
+        Schema.decodeUnknownEffect(EvictFiles.failure)(error).pipe(
+          Effect.orDie,
+          Effect.flatMap(Effect.fail),
+        ),
       ),
     ),
 });

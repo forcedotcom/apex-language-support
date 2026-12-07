@@ -603,7 +603,9 @@ const workerProgram =
 // Each branch is fully provided. Effect LS widens the role-discriminated
 // RpcServer program union to `any` at this process boundary.
 // @effect-diagnostics-next-line missingEffectContext:off
-void Effect.runPromiseExit(workerProgram).then(async (exit) => {
+void Effect.runPromiseExit(
+  workerProgram as Effect.Effect<never, never, never>,
+).then(async (exit) => {
   try {
     await shutdownWorkerTracing();
   } catch (error) {
