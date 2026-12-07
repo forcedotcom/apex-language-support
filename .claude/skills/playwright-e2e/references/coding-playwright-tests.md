@@ -56,4 +56,5 @@ No way to read/interact with context menus (right click) on mac+Desktop+electron
 ## Commands and Shortcuts
 
 - Use `f1` for commands, not meta-shift-P
+- After `f1`, keep workbench keyboard focus; use `page.keyboard.type()` rather than clicking or typing through the command-palette input locator. Desktop Electron can lose command-palette focus when the input is clicked.
 - Use `Control` for all. No ControlOrMeta
