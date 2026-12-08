@@ -30,11 +30,11 @@ interface SetupOptions {
  * - Server mode is "development" for testing
  */
 const workspaceSettings = (enableLspTraceExperiment = false) => ({
-  'apex.logLevel': process.env.E2E_APEX_DIAGNOSTICS === '1' ? 'debug' : 'error',
+  'apex.logLevel': 'error',
   'apex.environment.serverMode': 'development',
   ...((process.env.E2E_APEX_DIAGNOSTICS === '1' ||
     enableLspTraceExperiment) && {
-    'apex.trace.server': 'verbose',
+    'apex.trace.server': 'messages',
   }),
   ...(enableLspTraceExperiment && {
     'apex.experimental.workers': {

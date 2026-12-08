@@ -513,9 +513,10 @@ Tests include comprehensive logging:
 
 ### Browser Diagnostics
 
-To print browser console errors and failed network responses as they occur, set
-`E2E_APEX_DIAGNOSTICS=1`. This supplements the normal captured-error assertions
-and is useful when diagnosing web worker startup failures.
+To print browser console errors, failed network responses, and terse LSP
+request/response messages, set `E2E_APEX_DIAGNOSTICS=1`. This supplements the
+normal captured-error assertions and is useful when diagnosing Web worker and
+language-server request failures.
 
 ```bash
 E2E_APEX_DIAGNOSTICS=1 pnpm run test:e2e
