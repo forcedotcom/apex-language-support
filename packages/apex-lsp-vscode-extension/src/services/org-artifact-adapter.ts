@@ -13,7 +13,7 @@ import type {
 } from '@salesforce/apex-lsp-client';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
-import type * as Stream from 'effect/Stream';
+import type * as SubscriptionRef from 'effect/SubscriptionRef';
 import { getSalesforceServicesExtension } from './salesforce-services-extension';
 
 export const MAX_CONCURRENT_ORG_ARTIFACT_SEARCHES = 4;
@@ -70,7 +70,7 @@ export interface OrgArtifactServicesApi {
       >;
     };
     readonly TargetOrgRef?: () => Effect.Effect<
-      { readonly changes: Stream.Stream<unknown, unknown> },
+      SubscriptionRef.SubscriptionRef<unknown>,
       unknown,
       unknown
     >;
@@ -193,7 +193,7 @@ export class OrgArtifactAdapter {
           ? this.describeSObject(api, request)
           : this.querySource(api, request),
       ),
-      Effect.catchAll((error) =>
+      Effect.catch((error) =>
         Effect.succeed(
           unavailableResult(request, classifyUnavailableReason(error), error),
         ),
@@ -214,7 +214,7 @@ export class OrgArtifactAdapter {
         name: request.name,
         describe,
       })),
-      Effect.catchAll((error) =>
+      Effect.catch((error) =>
         Effect.succeed(
           isNotFoundError(error)
             ? notFoundResult(request)
@@ -268,7 +268,7 @@ export class OrgArtifactAdapter {
           source: record.Body,
         };
       }),
-      Effect.catchAll((error) =>
+      Effect.catch((error) =>
         Effect.succeed(
           unavailableResult(request, classifyUnavailableReason(error), error),
         ),

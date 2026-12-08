@@ -18,9 +18,8 @@
  * shell via the setter functions below, called once at module load.
  */
 
-import * as WorkerRunner from '@effect/platform/WorkerRunner';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
-import { Cause, Deferred, Effect, Runtime, Schema, Schedule } from 'effect';
+import { Cause, Deferred, Effect, Schema } from 'effect';
 import {
   WorkerInit,
   PingWorker,
@@ -216,7 +215,7 @@ export type { OccurrenceRange, CursorOccurrence };
 // WorkerAssistanceRequest excluded: it flows worker → coordinator
 // ---------------------------------------------------------------------------
 
-export const AllWorkerRequests = Schema.Union(
+export const AllWorkerRequests = Schema.Union([
   WorkerInit,
   PingWorker,
   WorkerRemoteStdlibWarmup,
@@ -268,7 +267,7 @@ export const AllWorkerRequests = Schema.Union(
   EvictFiles,
   InitializeCompilationWorker,
   CompileApexFile,
-);
+]);
 
 // ---------------------------------------------------------------------------
 // Minimal document interface matching the subset of TextDocument used
@@ -749,13 +748,15 @@ export const requestHandler =
       Effect.flatMap(() =>
         workerTracingHooks.withParent(
           req as { traceContext?: string },
-          Effect.fn(`worker.lspRequest.${tag}`, {
-            attributes: { telemetryIgnore: true },
-          })(function* () {
+          Effect.gen(function* () {
             const svc = yield* ensureRequestServices;
             const result = yield* Effect.promise(() => callService(svc, req));
             return { result: cloneForWire(result) };
-          })(),
+          }).pipe(
+            Effect.withSpan(`worker.lspRequest.${tag}`, {
+              attributes: { telemetryIgnore: true },
+            }),
+          ),
         ),
       ),
     );
@@ -779,13 +780,15 @@ export const effectRequestHandler =
       Effect.flatMap(() =>
         workerTracingHooks.withParent(
           req as { traceContext?: string },
-          Effect.fn(`worker.lspRequest.${tag}`, {
-            attributes: { telemetryIgnore: true },
-          })(function* () {
+          Effect.gen(function* () {
             const svc = yield* ensureRequestServices;
             const result = yield* callService(svc, req);
             return { result: cloneForWire(result) };
-          })(),
+          }).pipe(
+            Effect.withSpan(`worker.lspRequest.${tag}`, {
+              attributes: { telemetryIgnore: true },
+            }),
+          ),
         ),
       ),
     );
@@ -918,23 +921,19 @@ export function loadSymbolDataForEnrichment(
       }
     }
 
-    const response = (yield* Effect.fn('worker.enrichment.querySymbolSubset', {
-      attributes: { uri, 'query.include_entries': !ownerMetadataOnly },
-    })(function* () {
-      return (yield* Effect.tryPromise({
-        try: () =>
-          requestCoordinatorAssistancePromiseShared(
-            'dataOwner:QuerySymbolSubset',
-            { uris: [uri], includeEntries: !ownerMetadataOnly },
-            true,
-          ),
-        catch: (cause) => cause,
-      })) as {
-        entries: Record<string, unknown>;
-        versions: Record<string, number>;
-        detailLevels: Record<string, string>;
-      };
-    })()) as {
+    const response = (yield* Effect.tryPromise({
+      try: () =>
+        requestCoordinatorAssistancePromiseShared(
+          'dataOwner:QuerySymbolSubset',
+          { uris: [uri], includeEntries: !ownerMetadataOnly },
+          true,
+        ),
+      catch: (cause) => String(cause),
+    }).pipe(
+      Effect.withSpan('worker.enrichment.querySymbolSubset', {
+        attributes: { uri, 'query.include_entries': !ownerMetadataOnly },
+      }),
+    )) as {
       entries: Record<string, unknown>;
       versions: Record<string, number>;
       detailLevels: Record<string, string>;
@@ -955,7 +954,7 @@ export function loadSymbolDataForEnrichment(
     if (!ownerMetadataOnly && response?.entries) {
       const { SymbolTable, ReferenceContext } = yield* Effect.tryPromise({
         try: () => import('@salesforce/apex-lsp-parser-ast'),
-        catch: (cause) => cause,
+        catch: (cause) => String(cause),
       });
       const ingestEntries = (entries: Record<string, unknown>) => {
         const tables: Array<{ fileUri: string; st: any }> = [];
@@ -1002,24 +1001,23 @@ export function loadSymbolDataForEnrichment(
         }
       }
 
-      const loaded = yield* Effect.fn(
-        'worker.enrichment.deserializeSymbolTables',
-        {
+      const loaded = yield* Effect.sync(() =>
+        ingestEntries(entriesToLoad),
+      ).pipe(
+        Effect.withSpan('worker.enrichment.deserializeSymbolTables', {
           attributes: {
             uri,
             count: Object.keys(entriesToLoad).length,
             'cache.reused_count': reusedLocalTables,
           },
-        },
-      )(function* () {
-        return yield* Effect.sync(() => ingestEntries(entriesToLoad));
-      })();
+        }),
+      );
       for (const { fileUri, st } of loaded) {
-        yield* Effect.fn('worker.enrichment.addSymbolTable', {
-          attributes: { uri: fileUri },
-        })(function* () {
-          yield* svc.symbolManager.addSymbolTable(st, fileUri);
-        })();
+        yield* svc.symbolManager.addSymbolTable(st, fileUri).pipe(
+          Effect.withSpan('worker.enrichment.addSymbolTable', {
+            attributes: { uri: fileUri },
+          }),
+        );
         ingestedTables++;
       }
 
@@ -1049,10 +1047,7 @@ export function loadSymbolDataForEnrichment(
           }
         }
         if (classNames.size > 0) {
-          const depResponse = yield* Effect.fn(
-            'worker.enrichment.resolveDepUris',
-            { attributes: { uri, depCount: classNames.size } },
-          )(function* () {
+          const depResponse = yield* Effect.gen(function* () {
             return (yield* Effect.tryPromise({
               try: () =>
                 requestCoordinatorAssistancePromiseShared(
@@ -1060,18 +1055,25 @@ export function loadSymbolDataForEnrichment(
                   { classNames: [...classNames] },
                   true,
                 ),
-              catch: (cause) => cause,
-            })) as { entries: Record<string, unknown> };
-          })().pipe(Effect.catchAll(() => Effect.succeed(undefined)));
+              catch: () => undefined,
+            }).pipe(Effect.orElseSucceed(() => undefined))) as
+              { entries: Record<string, unknown> } | undefined;
+          }).pipe(
+            Effect.withSpan('worker.enrichment.resolveDepUris', {
+              attributes: { uri, depCount: classNames.size },
+            }),
+          );
           if (depResponse?.entries) {
             const dependencies = ingestEntries(depResponse.entries);
-            yield* Effect.fn('worker.enrichment.ingestDependencies', {
-              attributes: { uri, count: dependencies.length },
-            })(function* () {
+            yield* Effect.gen(function* () {
               for (const { fileUri: depUri, st: depSt } of dependencies) {
                 yield* svc.symbolManager.addSymbolTable(depSt, depUri);
               }
-            })();
+            }).pipe(
+              Effect.withSpan('worker.enrichment.ingestDependencies', {
+                attributes: { uri, count: dependencies.length },
+              }),
+            );
           }
 
           // Cross-worker fallback: ResolveDepUris resolves names that map to a
@@ -1081,15 +1083,17 @@ export function loadSymbolDataForEnrichment(
           // (which holds ALL workspace symbols) to resolve the remaining names
           // in one batched query and ingest the owning files' symbol tables.
           // The ingest count is intentionally not captured (see below).
-          yield* Effect.fn('worker.enrichment.resolveMissingNames', {
-            attributes: { uri, candidateCount: classNames.size },
-          })(function* () {
+          yield* Effect.gen(function* () {
             const ingested = yield* Effect.tryPromise({
               try: () => resolveMissingNamesViaDataOwner(svc, [...classNames]),
-              catch: (cause) => cause,
-            }).pipe(Effect.catchAll(() => Effect.succeed(0)));
+              catch: () => 0,
+            }).pipe(Effect.orElseSucceed(() => 0));
             yield* Effect.annotateCurrentSpan({ ingested });
-          })();
+          }).pipe(
+            Effect.withSpan('worker.enrichment.resolveMissingNames', {
+              attributes: { uri, candidateCount: classNames.size },
+            }),
+          );
 
           // Ingestion alone only lands the owning files' SYMBOLS in the local
           // name index (addSymbolTable processes same-file refs only and defers
@@ -1108,11 +1112,16 @@ export function loadSymbolDataForEnrichment(
           // resolveCrossFileReferencesForFile is re-entrancy-guarded and
           // addReference de-dupes, so this is near-free when nothing changed.
           if (materializeCrossFileReferences) {
-            yield* Effect.fn('worker.enrichment.resolveCrossFileReferences', {
-              attributes: { uri },
-            })(function* () {
-              yield* svc.symbolManager.resolveCrossFileReferencesForFile(uri);
-            })();
+            yield* svc.symbolManager
+              .resolveCrossFileReferencesForFile(uri)
+              .pipe(
+                Effect.withSpan(
+                  'worker.enrichment.resolveCrossFileReferences',
+                  {
+                    attributes: { uri },
+                  },
+                ),
+              );
           }
         }
       }
@@ -1135,7 +1144,7 @@ export function loadSymbolDataForEnrichment(
       ...(localDetailLevel === undefined ? {} : { localDetailLevel }),
     };
   }).pipe(
-    Effect.catchAll((error) =>
+    Effect.catch((error) =>
       Effect.sync(() => {
         // Assistance failures are expected during degradation. Preserve the
         // partial graph and let the LSP request continue.
@@ -1379,7 +1388,7 @@ function materializeCursorCrossFileReferences(
             if (inFlight.get(uri)?.resolution === resolution) {
               inFlight.delete(uri);
             }
-          }).pipe(Effect.zipRight(Deferred.succeed(resolution, undefined))),
+          }).pipe(Effect.andThen(Deferred.succeed(resolution, undefined))),
         ),
       );
       if (
@@ -1403,9 +1412,7 @@ function loadCursorTargetDependencies(
   attemptedMissingNames = new Set<string>(),
   remainingDependencyPasses?: number,
 ): Effect.Effect<CursorTargetDependencyTelemetry, never, never> {
-  return Effect.fn('worker.enrichment.loadCursorTargetDependencies', {
-    attributes: { uri },
-  })(function* () {
+  return Effect.gen(function* () {
     const empty: CursorTargetDependencyTelemetry = {
       candidateCount: 0,
       localHitCount: 0,
@@ -1800,8 +1807,8 @@ function loadCursorTargetDependencies(
               { classNames: missingNames },
               true,
             ),
-          catch: (cause) => cause,
-        }).pipe(Effect.catchAll(() => Effect.succeed(undefined)))) as
+          catch: () => undefined,
+        }).pipe(Effect.orElseSucceed(() => undefined))) as
           { entries?: Record<string, unknown> } | undefined;
         for (const [fileUri, data] of Object.entries(response?.entries ?? {})) {
           if (!data || fileUri === uri) continue;
@@ -1822,7 +1829,7 @@ function loadCursorTargetDependencies(
               new Set([uri]),
             ),
           catch: () => 0,
-        }).pipe(Effect.catchAll(() => Effect.succeed(0)));
+        }).pipe(Effect.orElseSucceed(() => 0));
         ingestedCount += fallbackIngested;
         addedDependencyTable ||= fallbackIngested > 0;
       }
@@ -2062,7 +2069,7 @@ function loadCursorTargetDependencies(
                     true,
                   ),
                 catch: () => undefined,
-              }).pipe(Effect.catchAll(() => Effect.succeed(undefined)))
+              }).pipe(Effect.orElseSucceed(() => undefined))
           : undefined;
         const { decodeFindMissingArtifactResult } = yield* Effect.promise(
           () => import('@salesforce/apex-lsp-compliant-services'),
@@ -2080,9 +2087,9 @@ function loadCursorTargetDependencies(
             const version = (existing?.getMetadata().documentVersion ?? 0) + 1;
             const table = yield* Effect.try({
               try: () => composeSObjectSymbolTable(artifact.describe, version),
-              catch: (error) => error,
+              catch: (error) => String(error),
             }).pipe(
-              Effect.catchAll((error) =>
+              Effect.catch((error) =>
                 Effect.logWarning(
                   `[ENRICHMENT] Rejected malformed sObject artifact ${artifact.name}: ${error}`,
                 ).pipe(Effect.as(undefined)),
@@ -2109,7 +2116,7 @@ function loadCursorTargetDependencies(
         let artifactIngested = yield* Effect.tryPromise({
           try: () => resolveMissingNamesViaDataOwner(svc, names),
           catch: () => 0,
-        }).pipe(Effect.catchAll(() => Effect.succeed(0)));
+        }).pipe(Effect.catch(() => Effect.succeed(0)));
         ingestedCount += artifactIngested;
         addedDependencyTable ||= artifactIngested > 0;
 
@@ -2127,17 +2134,16 @@ function loadCursorTargetDependencies(
           const pollMs =
             ApexSettingsManager.getInstance().getSettings().apex
               .findMissingArtifact.indexingBarrierPollMs ?? 100;
-          const polling = Schedule.spaced(pollMs).pipe(
-            Schedule.intersect(Schedule.recurUpTo('500 millis')),
-            Schedule.whileInput((count: number) => count === 0),
-            Schedule.passthrough,
-          );
-          const retriedIngested = yield* Effect.tryPromise(() =>
-            resolveMissingNamesViaDataOwner(svc, names),
-          ).pipe(
-            Effect.orElseSucceed(() => 0),
-            Effect.scheduleFrom<never, number, number>(0, polling),
-          );
+          const retryAttempts = Math.max(1, Math.floor(500 / pollMs));
+          let retriedIngested = 0;
+          for (let attempt = 0; attempt < retryAttempts; attempt++) {
+            yield* Effect.sleep(pollMs);
+            retriedIngested = yield* Effect.tryPromise({
+              try: () => resolveMissingNamesViaDataOwner(svc, names),
+              catch: () => 0,
+            }).pipe(Effect.orElseSucceed(() => 0));
+            if (retriedIngested > 0) break;
+          }
           artifactIngested += retriedIngested;
           ingestedCount += retriedIngested;
           addedDependencyTable ||= retriedIngested > 0;
@@ -2164,7 +2170,7 @@ function loadCursorTargetDependencies(
               true,
             ),
           catch: () => undefined,
-        }).pipe(Effect.catchAll(() => Effect.succeed(undefined)))) as
+        }).pipe(Effect.orElseSucceed(() => undefined))) as
           { entries?: Record<string, unknown> } | undefined;
         for (const [fileUri, data] of Object.entries(response?.entries ?? {})) {
           if (!data) continue;
@@ -2223,8 +2229,11 @@ function loadCursorTargetDependencies(
       'cursor_target.ingested_count': telemetry.ingestedCount,
     });
     return telemetry;
-  })().pipe(
-    Effect.catchAll((error) =>
+  }).pipe(
+    Effect.withSpan('worker.enrichment.loadCursorTargetDependencies', {
+      attributes: { uri },
+    }),
+    Effect.catch((error) =>
       Effect.sync(() => {
         getLogger().warn(
           () =>
@@ -2379,9 +2388,7 @@ export function prepareLspRequestCursor(
   documentVersion?: number,
 ): Effect.Effect<PreparedLspRequestContext, never, never> {
   const policy = getLspRequestPreparationPolicy(requestType);
-  return Effect.fn('worker.lspRequest.prepare', {
-    attributes: { 'request.type': requestType, uri },
-  })(function* () {
+  return Effect.gen(function* () {
     const useCursorTargetDependencies =
       policy.dependencyScope === 'cursor-target' && position !== undefined;
     const loadTelemetry: {
@@ -2496,14 +2503,14 @@ export function prepareLspRequestCursor(
     const stateSnapshot = symbolStateTracingEnabled()
       ? yield* Effect.tryPromise({
           try: () => captureSymbolStateTable(svc, uri, position),
-          catch: (cause) => cause,
+          catch: (cause) => String(cause),
         }).pipe(
           Effect.tapError((error) =>
             Effect.logDebug(
               `[SYMBOL-STATE] Skipping prepared-request tracing: ${String(error)}`,
             ),
           ),
-          Effect.catchAll(() => Effect.succeed(undefined)),
+          Effect.catch(() => Effect.void),
         )
       : undefined;
     const stateAnomaly =
@@ -2573,7 +2580,11 @@ export function prepareLspRequestCursor(
         cursorTargetTelemetry.artifactDiscoveryRequested,
       policy,
     };
-  })();
+  }).pipe(
+    Effect.withSpan('worker.lspRequest.prepare', {
+      attributes: { 'request.type': requestType, uri },
+    }),
+  );
 }
 
 export function writeBackPreparedLspRequest(
@@ -2764,8 +2775,8 @@ export function writeBackEnrichedSymbols(
   return Effect.gen(function* () {
     const symbolTable = yield* Effect.tryPromise({
       try: () => svc.symbolManager.getSymbolTableForFile(uri),
-      catch: (cause) => cause,
-    });
+      catch: () => undefined,
+    }).pipe(Effect.orElseSucceed(() => undefined));
     if (!symbolTable) {
       yield* Effect.logDebug(
         `[ENRICHMENT] Write-back skipped: no symbol table for ${uri}`,
@@ -2787,9 +2798,7 @@ export function writeBackEnrichedSymbols(
 
     // Serialize symbol table to wire format with instrumentation
     const { enrichedSymbolTable, serializeMs, payloadSizeBytes } =
-      yield* Effect.fn('worker.enrichment.serializeSymbols', {
-        attributes: { uri },
-      })(function* () {
+      yield* Effect.gen(function* () {
         const serializeStart = Date.now();
         const table = cloneForWire({
           symbols: symbolTable.getAllSymbols(),
@@ -2803,12 +2812,16 @@ export function writeBackEnrichedSymbols(
         // Estimate payload size (approximate via JSON serialization)
         const payloadSizeBytes = JSON.stringify(table).length;
 
-        return yield* Effect.succeed({
+        return {
           enrichedSymbolTable: table,
           serializeMs,
           payloadSizeBytes,
-        });
-      })();
+        };
+      }).pipe(
+        Effect.withSpan('worker.enrichment.serializeSymbols', {
+          attributes: { uri },
+        }),
+      );
 
     const symbolCount = Array.isArray(enrichedSymbolTable?.symbols)
       ? enrichedSymbolTable.symbols.length
@@ -2817,18 +2830,9 @@ export function writeBackEnrichedSymbols(
       ? enrichedSymbolTable.references.length
       : 0;
 
-    const response = (yield* Effect.fn('worker.enrichment.updateSymbolSubset', {
-      attributes: {
-        uri,
-        symbolCount,
-        referenceCount,
-        detailLevel: actualDetailLevel,
-        payloadSizeBytes,
-        serializeMs,
-      },
-    })(function* () {
+    const response = (yield* Effect.gen(function* () {
       const ipcCallStart = Date.now();
-      const result = (yield* Effect.tryPromise({
+      const result = yield* Effect.tryPromise({
         try: () =>
           requestCoordinatorAssistancePromiseShared(
             'dataOwner:UpdateSymbolSubset',
@@ -2841,21 +2845,37 @@ export function writeBackEnrichedSymbols(
             },
             true,
           ),
-        catch: (cause) => cause,
-      })) as { accepted: boolean; merged: number; versionMismatch: boolean };
+        // A failed coordinator round-trip is indistinguishable from a rejected
+        // write-back to this request worker; preserve that established result.
+        catch: () => ({
+          accepted: false,
+          merged: 0,
+          versionMismatch: false,
+        }),
+      });
 
       const ipcCallMs = Date.now() - ipcCallStart;
 
       // Track post-IPC cleanup/overhead
-      yield* Effect.fn('worker.enrichment.postIpcCleanup', {
-        attributes: { uri, ipcCallMs },
-      })(function* () {
-        // Explicit cleanup marker - any work here contributes to post-IPC gap
-        return yield* Effect.succeed(undefined);
-      })();
+      yield* Effect.void.pipe(
+        Effect.withSpan('worker.enrichment.postIpcCleanup', {
+          attributes: { uri, ipcCallMs },
+        }),
+      );
 
       return result;
-    })()) as { accepted: boolean; merged: number; versionMismatch: boolean };
+    }).pipe(
+      Effect.withSpan('worker.enrichment.updateSymbolSubset', {
+        attributes: {
+          uri,
+          symbolCount,
+          referenceCount,
+          detailLevel: actualDetailLevel,
+          payloadSizeBytes,
+          serializeMs,
+        },
+      }),
+    )) as { accepted: boolean; merged: number; versionMismatch: boolean };
 
     const elapsed = Date.now() - startTime;
     const accepted = response?.accepted ?? false;
@@ -2869,7 +2889,7 @@ export function writeBackEnrichedSymbols(
 
     return accepted;
   }).pipe(
-    Effect.catchAll((error) =>
+    Effect.catch((error) =>
       Effect.gen(function* () {
         const elapsed = Date.now() - startTime;
         yield* Effect.logWarning(
@@ -3003,14 +3023,14 @@ function safelyCaptureResolutionStateAttributes(
   return Effect.tryPromise({
     try: () =>
       captureResolutionStateAttributes(svc, requestType, req, prepared, result),
-    catch: (cause) => cause,
+    catch: (cause) => String(cause),
   }).pipe(
     Effect.tapError((error) =>
       Effect.logDebug(
         `[SYMBOL-STATE] Skipping ${requestType} tracing: ${String(error)}`,
       ),
     ),
-    Effect.catchAll(() => Effect.succeed({})),
+    Effect.catch(() => Effect.succeed({})),
   );
 }
 
@@ -3033,9 +3053,7 @@ const requestHandlers = {
           req.documentVersion,
         );
 
-        const result = yield* Effect.fn('worker.hover.process', {
-          attributes: { uri },
-        })(function* () {
+        const result = yield* Effect.gen(function* () {
           const hoverResult = yield* Effect.promise(() =>
             svc.hoverService.processHover(
               {
@@ -3056,13 +3074,16 @@ const requestHandlers = {
           );
           yield* Effect.annotateCurrentSpan(stateAttributes);
           return hoverResult;
-        })();
+        }).pipe(
+          Effect.withSpan('worker.hover.process', { attributes: { uri } }),
+        );
 
-        const wroteBack = yield* Effect.fn('worker.hover.writeBack', {
-          attributes: { uri },
-        })(function* () {
-          return yield* writeBackPreparedLspRequest(svc, prepared);
-        })();
+        const wroteBack = yield* writeBackPreparedLspRequest(
+          svc,
+          prepared,
+        ).pipe(
+          Effect.withSpan('worker.hover.writeBack', { attributes: { uri } }),
+        );
 
         yield* Effect.annotateCurrentSpan({
           'hover.cursor_cache_hit': prepared.cacheHit,
@@ -3096,9 +3117,7 @@ const requestHandlers = {
           position: req.position,
           ...(req.context ? { context: req.context } : {}),
         };
-        const result = yield* Effect.fn('worker.completion.process', {
-          attributes: { uri: req.textDocument.uri },
-        })(function* () {
+        const result = yield* Effect.gen(function* () {
           const completionResult = yield* Effect.promise(() =>
             svc.completionService.processCompletionWithReadiness(
               completionParams as Parameters<
@@ -3116,7 +3135,11 @@ const requestHandlers = {
           );
           yield* Effect.annotateCurrentSpan(stateAttributes);
           return completionResult;
-        })();
+        }).pipe(
+          Effect.withSpan('worker.completion.process', {
+            attributes: { uri: req.textDocument.uri },
+          }),
+        );
 
         yield* writeBackPreparedLspRequest(svc, prepared);
 
@@ -3141,18 +3164,18 @@ const requestHandlers = {
           position: req.position,
           ...(req.context !== undefined ? { context: req.context } : {}),
         };
-        const result = yield* Effect.fn('worker.signatureHelp.process', {
-          attributes: { uri: req.textDocument.uri },
-        })(function* () {
-          return yield* Effect.promise(() =>
-            svc.signatureHelpService.processSignatureHelp(
-              params as Parameters<
-                typeof svc.signatureHelpService.processSignatureHelp
-              >[0],
-              { prerequisitesPrepared: true },
-            ),
-          );
-        })();
+        const result = yield* Effect.promise(() =>
+          svc.signatureHelpService.processSignatureHelp(
+            params as Parameters<
+              typeof svc.signatureHelpService.processSignatureHelp
+            >[0],
+            { prerequisitesPrepared: true },
+          ),
+        ).pipe(
+          Effect.withSpan('worker.signatureHelp.process', {
+            attributes: { uri: req.textDocument.uri },
+          }),
+        );
         yield* writeBackPreparedLspRequest(svc, prepared);
         return result;
       }),
@@ -3198,9 +3221,7 @@ const requestHandlers = {
         );
         if (!prepared.ready) return null;
 
-        const result = yield* Effect.fn('worker.definition.process', {
-          attributes: { uri: req.textDocument.uri },
-        })(function* () {
+        const result = yield* Effect.gen(function* () {
           const definitionResult = yield* Effect.promise(() =>
             svc.definitionService.processDefinition(
               {
@@ -3219,7 +3240,11 @@ const requestHandlers = {
           );
           yield* Effect.annotateCurrentSpan(stateAttributes);
           return definitionResult;
-        })();
+        }).pipe(
+          Effect.withSpan('worker.definition.process', {
+            attributes: { uri: req.textDocument.uri },
+          }),
+        );
 
         yield* writeBackPreparedLspRequest(svc, prepared);
 
@@ -3335,15 +3360,15 @@ const requestHandlers = {
           );
         }
         yield* loadCodeLensSymbolData(svc, req.textDocument.uri, req.content);
-        return yield* Effect.fn('worker.lspRequest.processCodeLens', {
-          attributes: { uri: req.textDocument.uri },
-        })(function* () {
-          return yield* Effect.promise(() =>
-            svc.codeLensService.processCodeLens({
-              textDocument: { uri: req.textDocument.uri },
-            }),
-          );
-        })();
+        return yield* Effect.promise(() =>
+          svc.codeLensService.processCodeLens({
+            textDocument: { uri: req.textDocument.uri },
+          }),
+        ).pipe(
+          Effect.withSpan('worker.lspRequest.processCodeLens', {
+            attributes: { uri: req.textDocument.uri },
+          }),
+        );
       }),
   ),
   DispatchDiagnostic: effectRequestHandler<DocOnlyReq>(
@@ -3359,34 +3384,18 @@ const requestHandlers = {
           req.content,
         );
 
-        const result = yield* Effect.promise(() =>
-          svc.diagnosticService.processDiagnostic(
-            {
-              textDocument: { uri: req.textDocument.uri },
-            },
-            {
-              waitForDocumentCache: false,
-              // The request worker has no coordinator-only queue handler.
-              // It runs the background semantic step below and asks the
-              // coordinator to refresh only after the data owner accepts it.
-              queuePrerequisiteEnrichment: false,
-            },
-          ),
-        );
-
         // The request worker owns the locally enriched table; this asynchronous
         // follow-up commits it to the data owner before the coordinator asks the
         // client to re-pull diagnostics. The parser-owned result remains the
         // response to the current request.
-        const runtime = yield* Effect.runtime();
         const backgroundEnrichment = Effect.gen(function* () {
           const prerequisitesChanged = yield* Effect.tryPromise({
             try: () =>
               svc.diagnosticService.runDiagnosticPrerequisiteEnrichment(
                 req.textDocument.uri,
               ),
-            catch: (cause) => cause,
-          }).pipe(Effect.catchAll(() => Effect.succeed(false)));
+            catch: () => false,
+          }).pipe(Effect.orElseSucceed(() => false));
           if (!prerequisitesChanged) return;
 
           const table = yield* Effect.promise(() =>
@@ -3424,19 +3433,29 @@ const requestHandlers = {
                   {},
                   false,
                 ),
-              catch: (cause) => cause,
-            }).pipe(Effect.catchAll(() => Effect.void));
+              catch: () => undefined,
+            }).pipe(Effect.ignore);
           }
         });
+        const result = yield* Effect.promise(() =>
+          svc.diagnosticService.processDiagnostic(
+            {
+              textDocument: { uri: req.textDocument.uri },
+            },
+            {
+              waitForDocumentCache: false,
+              // The request worker has no coordinator-only queue handler.
+              // It runs the background semantic step above and asks the
+              // coordinator to refresh only after the data owner accepts it.
+              queuePrerequisiteEnrichment: false,
+            },
+          ),
+        );
+
         // Worker request scopes close as soon as their response is serialized.
-        // Start this follow-up with the worker runtime so returning parser
-        // diagnostics cannot interrupt the enrichment, accepted write-back, or
-        // refresh signal.
-        yield* Effect.sync(() => {
-          void Runtime.runPromise(runtime)(backgroundEnrichment).catch(
-            () => {},
-          );
-        });
+        // Detach this follow-up so returning parser diagnostics cannot interrupt
+        // enrichment, the accepted write-back, or the refresh signal.
+        yield* Effect.forkDetach(backgroundEnrichment.pipe(Effect.ignore));
 
         return result;
       }),
@@ -3483,6 +3502,11 @@ interface WriteBackMetrics {
   totalSymbolsMerged: number;
 }
 
+class CompilationPoolUnavailable extends Schema.TaggedError<CompilationPoolUnavailable>()(
+  'CompilationPoolUnavailable',
+  { message: Schema.String },
+) {}
+
 const writeBackMetrics: WriteBackMetrics = {
   attempted: 0,
   accepted: 0,
@@ -3496,13 +3520,17 @@ const writeBackMetrics: WriteBackMetrics = {
 // Handlers — one per _tag in AllWorkerRequests
 // ---------------------------------------------------------------------------
 
-type SerializedWorkerHandlers = WorkerRunner.SerializedRunner.Handlers<
-  Schema.Schema.Type<typeof AllWorkerRequests>
->;
-
 type UntypedWorkerHandler = (
   request: never,
 ) => Effect.Effect<unknown, unknown, never>;
+
+type WorkerRequest = Schema.Schema.Type<typeof AllWorkerRequests>;
+
+type WorkerHandlers = {
+  readonly [Tag in WorkerRequest['_tag']]: (
+    request: Extract<WorkerRequest, { readonly _tag: Tag }>,
+  ) => Effect.Effect<unknown, unknown, CompilationWorkerPoolService>;
+};
 
 /**
  * Apply the incoming coordinator context and create one processing span for a
@@ -3515,16 +3543,185 @@ export function withWorkerRequestTracing<A, E>(
   effect: Effect.Effect<A, E, never>,
 ): Effect.Effect<A, E, never> {
   const role = assignedRole ?? 'unassigned';
-  const tracedEffect = Effect.fn(`worker.${role}.${tag}`, {
-    attributes: { telemetryIgnore: true, 'worker.role': role },
-  })(() => effect)();
+  const tracedEffect = effect.pipe(
+    Effect.withSpan(`worker.${role}.${tag}`, {
+      attributes: { telemetryIgnore: true, 'worker.role': role },
+    }),
+  );
 
   return workerTracingHooks.withParent(request, tracedEffect);
 }
 
 const compilationHandlers = createCompilationWorkerHandlers();
 
-const untracedHandlers: SerializedWorkerHandlers = {
+/**
+ * Initializes the isolated resource-loader role before its RPC server starts.
+ * The role owns the standard library and never requires the data-owner's
+ * compilation-pool service.
+ */
+export const initializeResourceLoaderWorker = (
+  request: Schema.Schema.Type<typeof WorkerInit>,
+): Effect.Effect<Schema.Schema.Type<(typeof WorkerInit)['success']>> => {
+  if (request.role !== 'resourceLoader') {
+    return Effect.die(
+      new Error(
+        `Resource-loader RPC worker received role=${request.role} initialization`,
+      ),
+    );
+  }
+  if (request.protocolVersion !== WIRE_PROTOCOL_VERSION) {
+    return Effect.die(
+      new Error(
+        `Worker protocol mismatch: coordinator=${request.protocolVersion}, ` +
+          `worker=${WIRE_PROTOCOL_VERSION}`,
+      ),
+    );
+  }
+  setAssignedRole('resourceLoader');
+  if (request.logLevel) {
+    setWorkerLogLevel(request.logLevel);
+  }
+  ApexCapabilitiesManager.getInstance().setMode(
+    request.serverMode ?? 'production',
+  );
+
+  return Effect.gen(function* () {
+    if (request.spanCollectorUrl) {
+      yield* Effect.tryPromise({
+        try: () =>
+          workerTracingHooks.initialize(
+            request.spanCollectorUrl!,
+            'apex-ls-worker-resourceLoader',
+          ),
+        catch: () => undefined,
+      }).pipe(Effect.ignore);
+    }
+    const { ResourceLoader } = yield* Effect.promise(
+      () => import('@salesforce/apex-lsp-parser-ast'),
+    );
+    yield* Effect.promise(() => ResourceLoader.getInstance().initialize());
+    yield* Effect.logInfo('[resource-loader] stdlib loaded');
+    return { ready: true };
+  });
+};
+
+/** Schema-specific handlers for the resource-loader-only RPC server. */
+export const resourceLoaderRpcHandlers = {
+  WorkerRemoteStdlibWarmup: (
+    request: Schema.Schema.Type<typeof WorkerRemoteStdlibWarmup>,
+  ) =>
+    withWorkerRequestTracing(
+      'WorkerRemoteStdlibWarmup',
+      request as { readonly traceContext?: string },
+      Effect.succeed({ ok: true as const }),
+    ),
+
+  ResourceLoaderGetSymbolTable: (
+    request: Schema.Schema.Type<typeof ResourceLoaderGetSymbolTable>,
+  ) =>
+    withWorkerRequestTracing(
+      'ResourceLoaderGetSymbolTable',
+      request,
+      Effect.gen(function* () {
+        const { ResourceLoader } = yield* Effect.promise(
+          () => import('@salesforce/apex-lsp-parser-ast'),
+        );
+        const symbolTable = yield* Effect.promise(() =>
+          ResourceLoader.getInstance().getSymbolTable(request.classPath),
+        );
+        return symbolTable
+          ? { found: true as const, symbolTable: cloneForWire(symbolTable) }
+          : { found: false as const };
+      }),
+    ),
+
+  ResourceLoaderGetSymbolTables: (
+    request: Schema.Schema.Type<typeof ResourceLoaderGetSymbolTables>,
+  ) =>
+    withWorkerRequestTracing(
+      'ResourceLoaderGetSymbolTables',
+      request,
+      Effect.gen(function* () {
+        const { ResourceLoader } = yield* Effect.promise(
+          () => import('@salesforce/apex-lsp-parser-ast'),
+        );
+        const loader = ResourceLoader.getInstance();
+        const entries: Record<string, unknown> = {};
+        for (const classPath of request.classPaths) {
+          const symbolTable = yield* Effect.promise(() =>
+            loader.getSymbolTable(classPath),
+          );
+          if (symbolTable) entries[classPath] = cloneForWire(symbolTable);
+        }
+        return { entries };
+      }),
+    ),
+
+  ResourceLoaderGetFile: (
+    request: Schema.Schema.Type<typeof ResourceLoaderGetFile>,
+  ) =>
+    withWorkerRequestTracing(
+      'ResourceLoaderGetFile',
+      request,
+      Effect.gen(function* () {
+        const { ResourceLoader } = yield* Effect.promise(
+          () => import('@salesforce/apex-lsp-parser-ast'),
+        );
+        const content = yield* Effect.promise(() =>
+          ResourceLoader.getInstance().getFile(request.path),
+        );
+        return content === undefined
+          ? { found: false as const }
+          : { found: true as const, content };
+      }),
+    ),
+
+  ResourceLoaderResolveClass: (
+    request: Schema.Schema.Type<typeof ResourceLoaderResolveClass>,
+  ) =>
+    withWorkerRequestTracing(
+      'ResourceLoaderResolveClass',
+      request,
+      Effect.gen(function* () {
+        const { ResourceLoader } = yield* Effect.promise(
+          () => import('@salesforce/apex-lsp-parser-ast'),
+        );
+        const fqn = ResourceLoader.getInstance().resolveStandardClassFqn(
+          request.className,
+        );
+        return fqn === null
+          ? { found: false as const }
+          : { found: true as const, fqn };
+      }),
+    ),
+
+  ResourceLoaderGetStandardNamespaces: (
+    request: Schema.Schema.Type<typeof ResourceLoaderGetStandardNamespaces>,
+  ) =>
+    withWorkerRequestTracing(
+      'ResourceLoaderGetStandardNamespaces',
+      request,
+      Effect.gen(function* () {
+        const { ResourceLoader } = yield* Effect.promise(
+          () => import('@salesforce/apex-lsp-parser-ast'),
+        );
+        const namespaces: Record<string, string[]> = {};
+        for (const [
+          name,
+          classes,
+        ] of ResourceLoader.getInstance().getStandardNamespaces()) {
+          namespaces[name] = classes.map((entry) =>
+            typeof entry === 'string' ? entry : entry.value,
+          );
+        }
+        return { namespaces };
+      }),
+    ),
+};
+
+/** Concrete per-operation worker implementations used by the RPC server. */
+
+export const workerHandlers = {
   InitializeCompilationWorker: (req) =>
     guardRole('InitializeCompilationWorker').pipe(
       Effect.flatMap(() =>
@@ -3561,7 +3758,6 @@ const untracedHandlers: SerializedWorkerHandlers = {
       resolvedServerMode;
 
     return Effect.gen(function* () {
-      // Acquire the worker-lifetime exporter before tracing requests.
       if (req.spanCollectorUrl) {
         const serviceName = `apex-ls-worker-${req.role}`;
         yield* Effect.tryPromise({
@@ -3585,7 +3781,11 @@ const untracedHandlers: SerializedWorkerHandlers = {
   },
 
   PingWorker: (req) =>
-    guardRole('PingWorker').pipe(Effect.map(() => ({ echo: req.echo }))),
+    withWorkerRequestTracing(
+      'PingWorker',
+      req as { readonly traceContext?: string },
+      guardRole('PingWorker').pipe(Effect.map(() => ({ echo: req.echo }))),
+    ),
 
   WorkerRemoteStdlibWarmup: (_req) =>
     guardRole('WorkerRemoteStdlibWarmup').pipe(
@@ -3791,10 +3991,9 @@ const untracedHandlers: SerializedWorkerHandlers = {
           // timeout. A `false` here means the timer won the race.
           const fired = yield* Deferred.await(snapshot.deferred).pipe(
             Effect.as(true),
-            Effect.timeoutTo({
+            Effect.timeoutOrElse({
               duration: `${req.timeoutMs} millis`,
-              onTimeout: () => false,
-              onSuccess: () => true,
+              orElse: () => Effect.succeed(false),
             }),
           );
           if (!fired) {
@@ -4398,11 +4597,10 @@ const untracedHandlers: SerializedWorkerHandlers = {
         Effect.gen(function* () {
           const pool = yield* CompilationWorkerPool;
           if (!pool.available) {
-            return yield* Effect.fail(
-              new Error(
+            return yield* new CompilationPoolUnavailable({
+              message:
                 'Workspace compilation requires the data-owner-managed compilation pool',
-              ),
-            );
+            });
           }
 
           yield* Effect.logInfo(
@@ -5006,11 +5204,10 @@ const untracedHandlers: SerializedWorkerHandlers = {
           const startTime = Date.now();
           const pool = yield* CompilationWorkerPool;
           if (!pool.available) {
-            return yield* Effect.fail(
-              new Error(
+            return yield* new CompilationPoolUnavailable({
+              message:
                 'Interactive compilation requires the data-owner-managed compilation pool',
-              ),
-            );
+            });
           }
 
           const compiled = yield* pool.execute(
@@ -5289,15 +5486,72 @@ const untracedHandlers: SerializedWorkerHandlers = {
         }),
       ),
     ),
+} satisfies WorkerHandlers;
+
+/** Concrete handler surface owned by the authoritative workspace graph role. */
+export const dataOwnerWorkerHandlers = {
+  WorkerRemoteStdlibWarmup: workerHandlers.WorkerRemoteStdlibWarmup,
+  DataOwnerPreloadStandardNamespaces:
+    workerHandlers.DataOwnerPreloadStandardNamespaces,
+  QuerySymbolSubset: workerHandlers.QuerySymbolSubset,
+  AwaitSymbolReadiness: workerHandlers.AwaitSymbolReadiness,
+  UpdateSymbolSubset: workerHandlers.UpdateSymbolSubset,
+  InstallSObjectArtifacts: workerHandlers.InstallSObjectArtifacts,
+  ResolveDepUris: workerHandlers.ResolveDepUris,
+  ResolveDependentUris: workerHandlers.ResolveDependentUris,
+  WorkspaceBatchIngest: workerHandlers.WorkspaceBatchIngest,
+  WorkspaceBatchCompileOnDataOwner:
+    workerHandlers.WorkspaceBatchCompileOnDataOwner,
+  BeginWorkspaceLoadSession: workerHandlers.BeginWorkspaceLoadSession,
+  DrainDeferredReferences: workerHandlers.DrainDeferredReferences,
+  QueryGraphData: workerHandlers.QueryGraphData,
+  QueryDebuggerMetadata: workerHandlers.QueryDebuggerMetadata,
+  DataOwnerQuerySymbolByName: workerHandlers.DataOwnerQuerySymbolByName,
+  CheckMemberConflicts: workerHandlers.CheckMemberConflicts,
+  FindOccurrenceCandidates: workerHandlers.FindOccurrenceCandidates,
+  ResolveMethodRenameFamily: workerHandlers.ResolveMethodRenameFamily,
+  CompileDocument: workerHandlers.CompileDocument,
+  DispatchDocumentOpen: workerHandlers.DispatchDocumentOpen,
+  DispatchDocumentChange: workerHandlers.DispatchDocumentChange,
+  DispatchDocumentSave: workerHandlers.DispatchDocumentSave,
+  DispatchDocumentClose: workerHandlers.DispatchDocumentClose,
+  DispatchFilesDeleted: workerHandlers.DispatchFilesDeleted,
+  DispatchFilesRenamed: workerHandlers.DispatchFilesRenamed,
+  DispatchFilesCreated: workerHandlers.DispatchFilesCreated,
 };
 
+/** Concrete handler surface owned by stateless LSP request workers. */
+export const requestPoolWorkerHandlers = {
+  PingWorker: workerHandlers.PingWorker,
+  WorkerRemoteStdlibWarmup: workerHandlers.WorkerRemoteStdlibWarmup,
+  DispatchHover: workerHandlers.DispatchHover,
+  DispatchDefinition: workerHandlers.DispatchDefinition,
+  DispatchCompletion: workerHandlers.DispatchCompletion,
+  DispatchSignatureHelp: workerHandlers.DispatchSignatureHelp,
+  DispatchCodeAction: workerHandlers.DispatchCodeAction,
+  DispatchReferences: workerHandlers.DispatchReferences,
+  DispatchRename: workerHandlers.DispatchRename,
+  DispatchPrepareRename: workerHandlers.DispatchPrepareRename,
+  DispatchImplementation: workerHandlers.DispatchImplementation,
+  DispatchDocumentSymbol: workerHandlers.DispatchDocumentSymbol,
+  DispatchSemanticTokens: workerHandlers.DispatchSemanticTokens,
+  DispatchCodeLens: workerHandlers.DispatchCodeLens,
+  DispatchDiagnostic: workerHandlers.DispatchDiagnostic,
+  DispatchCrossFileEnrichment: workerHandlers.DispatchCrossFileEnrichment,
+  DispatchGenericLspRequest: workerHandlers.DispatchGenericLspRequest,
+  EvictFiles: workerHandlers.EvictFiles,
+};
+
+/** Initialization is shared by the data-owner and request-pool role servers. */
+export const initializeWorker = workerHandlers.WorkerInit;
+
 /**
- * Every decoded coordinator request enters through this table. Wrap the whole
- * table once so data-owner, compilation, resource-loader, and request-pool
- * workers all extract and use the same parent-context contract.
+ * Wrap every decoded coordinator request served by this shared table once so
+ * its roles use the same parent-context contract. Role-specific handlers
+ * outside this table use the same tracing helper at their own boundary.
  */
 export const handlers = Object.fromEntries(
-  Object.entries(untracedHandlers).map(([tag, untypedHandler]) => {
+  Object.entries(workerHandlers).map(([tag, untypedHandler]) => {
     const handler = untypedHandler as unknown as UntypedWorkerHandler;
     return [
       tag,
@@ -5309,4 +5563,4 @@ export const handlers = Object.fromEntries(
         ),
     ];
   }),
-) as unknown as SerializedWorkerHandlers;
+) as unknown as WorkerHandlers;

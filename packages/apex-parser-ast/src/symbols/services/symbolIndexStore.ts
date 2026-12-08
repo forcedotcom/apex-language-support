@@ -58,10 +58,10 @@ export interface SymbolIndexStoreShape {
   }>;
 }
 
-export class SymbolIndexStore extends Context.Tag('SymbolIndexStore')<
+export class SymbolIndexStore extends Context.Service<
   SymbolIndexStore,
   SymbolIndexStoreShape
->() {}
+>()('SymbolIndexStore') {}
 
 /** Shim Layer that delegates to an existing ApexSymbolRefManager instance */
 export const symbolIndexStoreShim = (

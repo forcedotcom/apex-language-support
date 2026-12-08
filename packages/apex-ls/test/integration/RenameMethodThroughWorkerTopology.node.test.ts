@@ -256,7 +256,7 @@ type RenameResult = {
 
 describe('renameMethod through the worker topology (W-23631132, slice 4)', () => {
   let logger: LoggerInterface;
-  let scope: Scope.CloseableScope;
+  let scope: Scope.Closeable;
   let dispatcher: ReturnType<typeof makeWorkerDispatcher>;
 
   beforeAll(async () => {

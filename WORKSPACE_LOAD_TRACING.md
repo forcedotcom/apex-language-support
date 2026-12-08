@@ -66,7 +66,7 @@ All existing tests pass without modification. The tracing instrumentation uses E
 
 The Effect tracing layer (`provideCoordinatorTracing()`) is key to this behavior:
 - Returns undefined when `isTracingEnabled()` is false (tests)
-- Provides `@effect/opentelemetry/Tracer.layerGlobal` when tracing is enabled (production)
+- Provides `@effect/opentelemetry/OtelTracer.layerGlobal` when tracing is enabled (production)
 
 ### Verification Steps
 
@@ -76,18 +76,13 @@ Quick summary:
 
 1. **Launch VSCode with tracing enabled:**
    - Ensure `salesforcedx-vscode-salesforcedx.enableLocalTraces` is `true`
-   - Grafana Tempo running on `localhost:3200` (query API) and `localhost:4318` (OTLP endpoint)
+    - Enable a Salesforce SDK tracing sink; the extension-owned loopback collector forwards spans to it.
 
 2. **Trigger workspace load:**
    - Open Apex project (e.g., `/Users/peter.hale/git/dreamhouse-lwc`)
    - Watch logs for workspace batch processing
 
-3. **Verify spans in Grafana Tempo:**
-   ```bash
-   # Query Tempo for workspace load traces
-   curl -s "http://localhost:3200/api/search?tags=service.name%3Dapex-ls-coordinator&limit=50" | \
-     jq '.traces[] | select(.rootTraceName | contains("workspace"))'
-   ```
+3. **Verify spans in the configured SDK sink.**
 
 4. **Expected log output:**
    ```
@@ -104,7 +99,7 @@ Quick summary:
 ┌─────────────────────────────────────────────────────────┐
 │ Client (VSCode Extension)                               │
 │  - Sends apex/sendWorkspaceBatch requests               │
-│  - No tracing instrumentation needed                    │
+│  - Owns tracing configuration and loopback collector    │
 └─────────────────────────────────────────────────────────┘
                         ↓
 ┌─────────────────────────────────────────────────────────┐
@@ -123,16 +118,16 @@ Quick summary:
 └─────────────────────────────────────────────────────────┘
                         ↓
 ┌─────────────────────────────────────────────────────────┐
-│ Workers (dataOwner, compilation, enrichment)           │
-│  - Worker spans forwarded via spanCollector            │
-│  - Linked to coordinator spans via trace context       │
+│ Workers (dataOwner, compilation, enrichment)            │
+│  - Export spans to the extension loopback collector     │
+│  - Linked to coordinator spans via trace context        │
 └─────────────────────────────────────────────────────────┘
                         ↓
 ┌─────────────────────────────────────────────────────────┐
-│ Grafana Tempo (OTLP Collector)                         │
-│  - Receives spans at http://localhost:4318            │
-│  - Builds complete trace hierarchy                     │
-│  - Queryable via Tempo API or Grafana UI              │
+│ Extension loopback collector + SDK sinks                │
+│  - Replays completed OTLP spans                         │
+│  - Exports to configured file, console, or local sinks  │
+│  - Does not transport spans through LSP                 │
 └─────────────────────────────────────────────────────────┘
 ```
 

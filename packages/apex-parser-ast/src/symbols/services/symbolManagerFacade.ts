@@ -276,10 +276,10 @@ export interface IEffectSymbolManagerShape {
 }
 
 /** Effect Tag for the new Effect-based ISymbolManager */
-export class IEffectSymbolManager extends Context.Tag('IEffectSymbolManager')<
+export class IEffectSymbolManager extends Context.Service<
   IEffectSymbolManager,
   IEffectSymbolManagerShape
->() {}
+>()('IEffectSymbolManager') {}
 
 /**
  * All data services required by the facade

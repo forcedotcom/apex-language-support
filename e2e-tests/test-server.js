@@ -129,13 +129,12 @@ async function startTestServer() {
       JSON.stringify(
         {
           ...workspaceSettings,
-          'apex.logLevel':
-            process.env.E2E_APEX_DIAGNOSTICS === '1' ? 'debug' : 'error',
+          'apex.logLevel': 'error',
           'apex.environment.serverMode': 'development',
           'workbench.startupEditor': 'none',
           'workbench.welcomePage.walkthroughs.openOnInstall': false,
           ...(process.env.E2E_APEX_DIAGNOSTICS === '1' && {
-            'apex.trace.server': 'verbose',
+            'apex.trace.server': 'messages',
           }),
         },
         null,
@@ -212,7 +211,6 @@ async function startTestServer() {
       ...vscodeWebBuildOptions,
       printServerLog: true,
       verbose: true,
-      coi: true, // Cross-origin isolation for SharedArrayBuffer support
       ...(process.argv.includes('--with-services')
         ? {
             extensionIds: [{ id: 'salesforce.salesforcedx-vscode-services' }],

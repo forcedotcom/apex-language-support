@@ -10,6 +10,7 @@ import type { DefinitionTarget } from '@salesforce/apex-lsp-shared';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Stream from 'effect/Stream';
+import * as SubscriptionRef from 'effect/SubscriptionRef';
 import * as vscode from 'vscode';
 import type { TextDocumentFilter } from 'vscode-languageserver-protocol';
 import {
@@ -200,7 +201,7 @@ export function startOrgChangeWatcher(
       }
       return provideServices(api, targetOrgRef()).pipe(
         Effect.flatMap((ref) =>
-          ref.changes.pipe(
+          SubscriptionRef.changes(ref).pipe(
             Stream.map((value) => ({
               value,
               identity: targetOrgIdentity(value),
@@ -219,13 +220,13 @@ export function startOrgChangeWatcher(
                     Promise.resolve(onOrgChange()),
                   );
                 }
-              }).pipe(Effect.catchAll(() => Effect.void)),
+              }).pipe(Effect.catch(() => Effect.void)),
             ),
           ),
         ),
       );
     }),
-    Effect.catchAll(() => Effect.void),
+    Effect.catch(() => Effect.void),
   );
   const fiber = Effect.runFork(watchEffect);
   return new vscode.Disposable(() => {

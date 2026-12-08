@@ -114,7 +114,7 @@ describe('CheckMemberConflicts write-back completeness (W-23631128)', () => {
 
       // 1. Store the (broken) source on the data owner so UpdateSymbolSubset is
       //    accepted and the query can re-enrich from retained text.
-      yield* topology.dataOwner.executeEffect(
+      yield* topology.dataOwner.DispatchDocumentOpen(
         new DispatchDocumentOpen({
           uri: URI,
           languageId: 'apex',
@@ -127,7 +127,7 @@ describe('CheckMemberConflicts write-back completeness (W-23631128)', () => {
       const wire = yield* Effect.promise(() =>
         buildFullUnknownWireTable(URI, SRC),
       );
-      const upd = yield* topology.dataOwner.executeEffect(
+      const upd = yield* topology.dataOwner.UpdateSymbolSubset(
         new UpdateSymbolSubset({
           uri: URI,
           documentVersion: 1,
@@ -167,7 +167,9 @@ describe('CheckMemberConflicts write-back completeness (W-23631128)', () => {
     // (and, once re-parsed, incomplete) table.
     expect(queryResult.ok).toBe(false);
     if (!queryResult.ok) {
-      expect(queryResult.message).toContain('CheckMemberConflictsError');
+      expect(queryResult.message).toContain(
+        'could not establish a complete full-detail parse',
+      );
     }
   }, 120_000);
 
@@ -188,7 +190,7 @@ describe('CheckMemberConflicts write-back completeness (W-23631128)', () => {
       });
       const dispatcher = makeWorkerDispatcher(topology, logger);
 
-      yield* topology.dataOwner.executeEffect(
+      yield* topology.dataOwner.DispatchDocumentOpen(
         new DispatchDocumentOpen({
           uri: URI,
           languageId: 'apex',
@@ -200,7 +202,7 @@ describe('CheckMemberConflicts write-back completeness (W-23631128)', () => {
       const wire = yield* Effect.promise(() =>
         buildFullUnknownWireTable(URI, SRC),
       );
-      yield* topology.dataOwner.executeEffect(
+      yield* topology.dataOwner.UpdateSymbolSubset(
         new UpdateSymbolSubset({
           uri: URI,
           documentVersion: 1,

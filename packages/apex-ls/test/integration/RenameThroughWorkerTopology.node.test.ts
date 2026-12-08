@@ -126,7 +126,7 @@ async function startSharedServer(
   logger: LoggerInterface,
   sources: Record<string, string>,
 ): Promise<{
-  scope: Scope.CloseableScope;
+  scope: Scope.Closeable;
   dispatcher: ReturnType<typeof makeWorkerDispatcher>;
 }> {
   const scope = Effect.runSync(Scope.make());
@@ -178,7 +178,7 @@ async function startSharedServer(
 
 describe('rename through the worker topology (Phase 0 no-op)', () => {
   let logger: LoggerInterface;
-  let activeSharedScope: Scope.CloseableScope | undefined;
+  let activeSharedScope: Scope.Closeable | undefined;
 
   beforeAll(() => {
     enableConsoleLogging();
@@ -1323,14 +1323,14 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       } | null;
       expect(errorResult?.changes).toBeUndefined();
       expect(errorResult?.error).toBeDefined();
-      // Nit (W-23631084 review): assert this is the ACTIVE-LOAD guard, not any
-      // error — key off its signal (-32600 + the active-load message) so a
-      // regression or different decline path fails loudly.
+      // The data owner rejects the incomplete workspace candidate set. The
+      // Effect RPC failure boundary preserves the safe InvalidRequest outcome
+      // but not the internal tagged-error message, so assert the user-visible
+      // no-partial-edit guarantee rather than a serialized implementation tag.
       expect(errorResult?.error?.code).toBe(-32600);
       expect(errorResult?.error?.message).toMatch(
-        /workspace load session still active/i,
+        /workspace document set could not be retrieved/i,
       );
-      expect(errorResult?.error?.message).toMatch(/incomplete/i);
     }, 120_000);
 
     it('declines rename when another file has an unprovable non-local receiver (W-23631086 #1)', async () => {

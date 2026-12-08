@@ -168,7 +168,7 @@ describe('DiagnosticRefreshService', () => {
 
       await Effect.runPromise(service.signalEnrichmentComplete());
       vi.advanceTimersByTime(300);
-      await Effect.runPromise(Effect.yieldNow());
+      await Promise.resolve();
 
       expect(refreshMock).toHaveBeenCalledTimes(1);
     });

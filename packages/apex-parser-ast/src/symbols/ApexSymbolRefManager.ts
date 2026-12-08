@@ -455,14 +455,14 @@ export class ApexSymbolRefManager {
     }
 
     // Create Refs for state (sync with class fields)
-    this.deferredReferencesRef = Ref.unsafeMake(this.deferredReferences);
-    this.pendingDeferredReferencesRef = Ref.unsafeMake(
+    this.deferredReferencesRef = Ref.makeUnsafe(this.deferredReferences);
+    this.pendingDeferredReferencesRef = Ref.makeUnsafe(
       this.pendingDeferredReferences,
     );
-    this.deferredProcessingMetricsRef = Ref.unsafeMake(
+    this.deferredProcessingMetricsRef = Ref.makeUnsafe(
       this.deferredProcessingMetrics,
     );
-    this.memoryStatsRef = Ref.unsafeMake(this.memoryStats);
+    this.memoryStatsRef = Ref.makeUnsafe(this.memoryStats);
 
     // Create service implementation
     // Note: We'll create the layer after serviceImpl is defined to avoid circular reference

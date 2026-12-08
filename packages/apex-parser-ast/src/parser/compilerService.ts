@@ -434,7 +434,7 @@ export class CompilerService {
         const config = fileCompilationConfigs[i];
 
         // Compile single file with error handling
-        const compileResult = yield* Effect.either(
+        const compileResult = yield* Effect.exit(
           Effect.sync(() =>
             self.compile(
               config.content,
@@ -446,13 +446,13 @@ export class CompilerService {
         );
 
         // Process result
-        if (compileResult._tag === 'Right') {
+        if (compileResult._tag === 'Success') {
           results.push({
             index: i,
-            result: compileResult.right,
+            result: compileResult.value,
           });
         } else {
-          const error = compileResult.left;
+          const error = compileResult.cause;
           const errorObject: ApexError = {
             type: 'semantic' as any,
             severity: 'error' as any,

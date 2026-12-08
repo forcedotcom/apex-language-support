@@ -13,7 +13,7 @@
  * postMessage / worker_threads boundary between the LSP coordinator
  * and internal workers (data-owner, enrichment pool, resource-loader).
  *
- * All types use Schema.TaggedRequest with a `_tag` discriminant so
+ * All types use Schema.TaggedClass with a `_tag` discriminant so
  * workers can decode, route, and reject messages at the schema level.
  *
  * Evolution strategy: add new tags or additive fields; bump
@@ -28,12 +28,12 @@ import { MissingArtifactPayloadSchema } from './wireSchemas';
 // Worker roles
 // ---------------------------------------------------------------------------
 
-export const WorkerRole = Schema.Literal(
+export const WorkerRole = Schema.Literals([
   'dataOwner',
   'lspRequest',
   'resourceLoader',
   'compiler',
-);
+]);
 export type WorkerRole = Schema.Schema.Type<typeof WorkerRole>;
 
 // ---------------------------------------------------------------------------
@@ -41,23 +41,19 @@ export type WorkerRole = Schema.Schema.Type<typeof WorkerRole>;
 // ---------------------------------------------------------------------------
 
 /** Matches `apex.environment.serverMode` — forwarded so workers mirror coordinator mode (e.g. dev hover metrics). */
-export const WorkerServerMode = Schema.Literal('production', 'development');
+export const WorkerServerMode = Schema.Literals(['production', 'development']);
 export type WorkerServerMode = Schema.Schema.Type<typeof WorkerServerMode>;
 
-export class WorkerInit extends Schema.TaggedRequest<WorkerInit>()(
-  'WorkerInit',
-  {
-    success: Schema.Struct({ ready: Schema.Boolean }),
-    failure: Schema.Never,
-    payload: {
-      role: WorkerRole,
-      protocolVersion: Schema.Number,
-      logLevel: Schema.optional(Schema.String),
-      serverMode: Schema.optional(WorkerServerMode),
-      spanCollectorUrl: Schema.optional(Schema.String),
-    },
-  },
-) {}
+export class WorkerInit extends Schema.TaggedClass<WorkerInit>()('WorkerInit', {
+  role: WorkerRole,
+  protocolVersion: Schema.Number,
+  logLevel: Schema.optional(Schema.String),
+  serverMode: Schema.optional(WorkerServerMode),
+  spanCollectorUrl: Schema.optional(Schema.String),
+}) {
+  static readonly success = Schema.Struct({ ready: Schema.Boolean });
+  static readonly failure = Schema.Never;
+}
 
 export type WorkerInitSuccess = Schema.Schema.Type<
   (typeof WorkerInit)['success']
@@ -67,16 +63,12 @@ export type WorkerInitSuccess = Schema.Schema.Type<
 // PingWorker — proves round-trip encoding/decoding (vertical slice)
 // ---------------------------------------------------------------------------
 
-export class PingWorker extends Schema.TaggedRequest<PingWorker>()(
-  'PingWorker',
-  {
-    success: Schema.Struct({ echo: Schema.String }),
-    failure: Schema.Never,
-    payload: {
-      echo: Schema.String,
-    },
-  },
-) {}
+export class PingWorker extends Schema.TaggedClass<PingWorker>()('PingWorker', {
+  echo: Schema.String,
+}) {
+  static readonly success = Schema.Struct({ echo: Schema.String });
+  static readonly failure = Schema.Never;
+}
 
 export type PingWorkerSuccess = Schema.Schema.Type<
   (typeof PingWorker)['success']
@@ -87,78 +79,75 @@ export type PingWorkerSuccess = Schema.Schema.Type<
 // await-fill remote stdlib namespace cache after assistance mediation is live
 // ---------------------------------------------------------------------------
 
-export class WorkerRemoteStdlibWarmup extends Schema.TaggedRequest<WorkerRemoteStdlibWarmup>()(
+export class WorkerRemoteStdlibWarmup extends Schema.TaggedClass<WorkerRemoteStdlibWarmup>()(
   'WorkerRemoteStdlibWarmup',
-  {
-    success: Schema.Struct({ ok: Schema.Literal(true) }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('WorkerRemoteStdlibWarmupError'),
-      message: Schema.String,
-    }),
-    payload: {},
-  },
-) {}
+  {},
+) {
+  static readonly success = Schema.Struct({ ok: Schema.Literal(true) });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('WorkerRemoteStdlibWarmupError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // DataOwnerPreloadStandardNamespaces — populate the authoritative symbol graph
 // with configured stdlib namespaces after the remote namespace cache is warm
 // ---------------------------------------------------------------------------
 
-export class DataOwnerPreloadStandardNamespaces extends Schema.TaggedRequest<DataOwnerPreloadStandardNamespaces>()(
+export class DataOwnerPreloadStandardNamespaces extends Schema.TaggedClass<DataOwnerPreloadStandardNamespaces>()(
   'DataOwnerPreloadStandardNamespaces',
   {
-    success: Schema.Struct({
-      namespaces: Schema.Array(Schema.String),
-      loadedClasses: Schema.Number,
-      totalClasses: Schema.Number,
-      missingNamespaces: Schema.Array(Schema.String),
-      failedClasses: Schema.Array(Schema.String),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('DataOwnerPreloadStandardNamespacesError'),
-      message: Schema.String,
-    }),
-    payload: {
-      namespaces: Schema.Array(Schema.String),
-    },
+    namespaces: Schema.Array(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    namespaces: Schema.Array(Schema.String),
+    loadedClasses: Schema.Number,
+    totalClasses: Schema.Number,
+    missingNamespaces: Schema.Array(Schema.String),
+    failedClasses: Schema.Array(Schema.String),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('DataOwnerPreloadStandardNamespacesError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // QuerySymbolSubset — enrichment worker asks data-owner for symbol tables
 // ---------------------------------------------------------------------------
 
-export class QuerySymbolSubset extends Schema.TaggedRequest<QuerySymbolSubset>()(
+export class QuerySymbolSubset extends Schema.TaggedClass<QuerySymbolSubset>()(
   'QuerySymbolSubset',
   {
-    success: Schema.Struct({
-      /** JSON-encoded symbol table entries keyed by URI */
-      entries: Schema.Record({ key: Schema.String, value: Schema.Unknown }),
-      /** Document version for each URI (for write-back validation) */
-      versions: Schema.Record({ key: Schema.String, value: Schema.Number }),
-      /** Current detail level for each URI */
-      detailLevels: Schema.Record({
-        key: Schema.String,
-        value: Schema.Literal('public-api', 'protected', 'private', 'full'),
-      }),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('QuerySymbolSubsetError'),
-      message: Schema.String,
-    }),
-    payload: {
-      uris: Schema.Array(Schema.String),
-      /**
-       * Whether serialized symbol-table entries should be returned. Defaults
-       * to true for compatibility. Live cursor requests can request metadata
-       * only because they compile their current source locally.
-       */
-      includeEntries: Schema.optional(Schema.Boolean),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    uris: Schema.Array(Schema.String),
+    /**
+     * Whether serialized symbol-table entries should be returned. Defaults
+     * to true for compatibility. Live cursor requests can request metadata
+     * only because they compile their current source locally.
+     */
+    includeEntries: Schema.optional(Schema.Boolean),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    /** JSON-encoded symbol table entries keyed by URI */
+    entries: Schema.Record(Schema.String, Schema.Unknown),
+    /** Document version for each URI (for write-back validation) */
+    versions: Schema.Record(Schema.String, Schema.Number),
+    /** Current detail level for each URI */
+    detailLevels: Schema.Record(
+      Schema.String,
+      Schema.Literals(['public-api', 'protected', 'private', 'full']),
+    ),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('QuerySymbolSubsetError'),
+    message: Schema.String,
+  });
+}
 
 export type QuerySymbolSubsetSuccess = Schema.Schema.Type<
   (typeof QuerySymbolSubset)['success']
@@ -175,38 +164,37 @@ export type QuerySymbolSubsetSuccess = Schema.Schema.Type<
 // instead of the old null-means-everything snapshot.
 // ---------------------------------------------------------------------------
 
-export class AwaitSymbolReadiness extends Schema.TaggedRequest<AwaitSymbolReadiness>()(
+export class AwaitSymbolReadiness extends Schema.TaggedClass<AwaitSymbolReadiness>()(
   'AwaitSymbolReadiness',
   {
-    success: Schema.Struct({
-      /** Whether symbols for the URI are present (now, or after the wait). */
-      ready: Schema.Boolean,
-      /** Why not ready, when ready is false. Absent when ready. */
-      reason: Schema.optional(
-        Schema.Literal('no-compile-pending', 'timeout', 'stale-version'),
-      ),
-      /** Elapsed handler time on the data-owner worker, excluding wire delivery. */
-      handlerElapsedMs: Schema.optional(Schema.Number),
-      /** Coordinator-clock-compatible timestamp when the worker began handling. */
-      handlerStartedAtMs: Schema.optional(Schema.Number),
-      /** Timestamp when the worker had constructed the response for delivery. */
-      responseReadyAtMs: Schema.optional(Schema.Number),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('AwaitSymbolReadinessError'),
-      message: Schema.String,
-    }),
-    payload: {
-      uri: Schema.String,
-      /** Editor version the caller wants symbols for; matches the latch. */
-      version: Schema.Number,
-      /** Backstop wait in ms; the latch resolves earlier on the happy path. */
-      timeoutMs: Schema.Number,
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    uri: Schema.String,
+    /** Editor version the caller wants symbols for; matches the latch. */
+    version: Schema.Number,
+    /** Backstop wait in ms; the latch resolves earlier on the happy path. */
+    timeoutMs: Schema.Number,
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    /** Whether symbols for the URI are present (now, or after the wait). */
+    ready: Schema.Boolean,
+    /** Why not ready, when ready is false. Absent when ready. */
+    reason: Schema.optional(
+      Schema.Literals(['no-compile-pending', 'timeout', 'stale-version']),
+    ),
+    /** Elapsed handler time on the data-owner worker, excluding wire delivery. */
+    handlerElapsedMs: Schema.optional(Schema.Number),
+    /** Coordinator-clock-compatible timestamp when the worker began handling. */
+    handlerStartedAtMs: Schema.optional(Schema.Number),
+    /** Timestamp when the worker had constructed the response for delivery. */
+    responseReadyAtMs: Schema.optional(Schema.Number),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('AwaitSymbolReadinessError'),
+    message: Schema.String,
+  });
+}
 
 export type AwaitSymbolReadinessSuccess = Schema.Schema.Type<
   (typeof AwaitSymbolReadiness)['success']
@@ -217,26 +205,25 @@ export type AwaitSymbolReadinessSuccess = Schema.Schema.Type<
 // (e.g. apex/findMissingArtifact)
 // ---------------------------------------------------------------------------
 
-export class WorkerAssistanceRequest extends Schema.TaggedRequest<WorkerAssistanceRequest>()(
+export class WorkerAssistanceRequest extends Schema.TaggedClass<WorkerAssistanceRequest>()(
   'WorkerAssistanceRequest',
   {
-    success: Schema.Struct({
-      correlationId: Schema.String,
-      result: Schema.Unknown,
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('WorkerAssistanceError'),
-      correlationId: Schema.String,
-      message: Schema.String,
-    }),
-    payload: {
-      correlationId: Schema.String,
-      method: Schema.String,
-      params: Schema.Unknown,
-      blocking: Schema.Boolean,
-    },
+    correlationId: Schema.String,
+    method: Schema.String,
+    params: Schema.Unknown,
+    blocking: Schema.Boolean,
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    correlationId: Schema.String,
+    result: Schema.Unknown,
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('WorkerAssistanceError'),
+    correlationId: Schema.String,
+    message: Schema.String,
+  });
+}
 
 export type WorkerAssistanceSuccess = Schema.Schema.Type<
   (typeof WorkerAssistanceRequest)['success']
@@ -289,43 +276,34 @@ export function isAssistanceResponse(
 // WorkspaceBatchIngest — coordinator forwards decoded batch to data-owner
 // ---------------------------------------------------------------------------
 
-export class WorkspaceBatchIngest extends Schema.TaggedRequest<WorkspaceBatchIngest>()(
+export class WorkspaceBatchIngest extends Schema.TaggedClass<WorkspaceBatchIngest>()(
   'WorkspaceBatchIngest',
   {
-    success: Schema.Struct({
-      processedCount: Schema.Number,
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('WorkspaceBatchIngestError'),
-      message: Schema.String,
-    }),
-    payload: {
-      sessionId: Schema.String,
-      /** Base64-encoded batch data (ZIP contents already decompressed on coordinator) */
-      entries: Schema.Array(
-        Schema.Struct({
-          uri: Schema.String,
-          content: Schema.String,
-          languageId: Schema.String,
-          version: Schema.Number,
-          namespace: Schema.optional(Schema.String),
-          /**
-           * Coordinator editor-session epoch for `uri` when the batch was
-           * decoded (W-23631139). The data owner skips the CONTENT of an entry
-           * whose URI is open in an editor session the coordinator had not
-           * closed by then — the open buffer is authoritative — but applies it
-           * when this epoch is newer than the data owner's (the client closed
-           * the editor; the close is still in flight). Absent ⇒ an open
-           * document always wins.
-           */
-          sessionEpoch: Schema.optional(Schema.Number),
-        }),
-      ),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    sessionId: Schema.String,
+    /** Base64-encoded batch data (ZIP contents already decompressed on coordinator) */
+    entries: Schema.Array(
+      Schema.Struct({
+        uri: Schema.String,
+        content: Schema.String,
+        languageId: Schema.String,
+        version: Schema.Number,
+        namespace: Schema.optional(Schema.String),
+        /** Coordinator editor-session epoch when this batch was decoded. */
+        sessionEpoch: Schema.optional(Schema.Number),
+      }),
+    ),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    processedCount: Schema.Number,
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('WorkspaceBatchIngestError'),
+    message: Schema.String,
+  });
+}
 
 export type WorkspaceBatchIngestSuccess = Schema.Schema.Type<
   (typeof WorkspaceBatchIngest)['success']
@@ -336,28 +314,27 @@ export type WorkspaceBatchIngestSuccess = Schema.Schema.Type<
 // document through its persistent compiler pool and commit the result locally
 // ---------------------------------------------------------------------------
 
-export class CompileDocument extends Schema.TaggedRequest<CompileDocument>()(
+export class CompileDocument extends Schema.TaggedClass<CompileDocument>()(
   'CompileDocument',
   {
-    success: Schema.Struct({
-      compiledCount: Schema.Number,
-      elapsedMs: Schema.Number,
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('CompileDocumentError'),
-      message: Schema.String,
-    }),
-    payload: {
-      uri: Schema.String,
-      content: Schema.String,
-      languageId: Schema.String,
-      version: Schema.Number,
-      priority: Schema.Literal('high', 'low'),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    uri: Schema.String,
+    content: Schema.String,
+    languageId: Schema.String,
+    version: Schema.Number,
+    priority: Schema.Literals(['high', 'low']),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    compiledCount: Schema.Number,
+    elapsedMs: Schema.Number,
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('CompileDocumentError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // WorkspaceBatchCompileOnDataOwner — during workspace load session, compile
@@ -365,60 +342,57 @@ export class CompileDocument extends Schema.TaggedRequest<CompileDocument>()(
 // directly to the authoritative symbol manager.
 // ---------------------------------------------------------------------------
 
-export class WorkspaceBatchCompileOnDataOwner extends Schema.TaggedRequest<WorkspaceBatchCompileOnDataOwner>()(
+export class WorkspaceBatchCompileOnDataOwner extends Schema.TaggedClass<WorkspaceBatchCompileOnDataOwner>()(
   'WorkspaceBatchCompileOnDataOwner',
   {
-    success: Schema.Struct({
-      compiledCount: Schema.Number,
-      errorCount: Schema.Number,
-      elapsedMs: Schema.Number,
-      workerCount: Schema.Number,
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('WorkspaceBatchCompileOnDataOwnerError'),
-      message: Schema.String,
-    }),
-    payload: {
-      sessionId: Schema.String,
-      entries: Schema.Array(
-        Schema.Struct({
-          uri: Schema.String,
-          content: Schema.String,
-          languageId: Schema.String,
-          version: Schema.Number,
-          /** See WorkspaceBatchIngest entries (W-23631139). */
-          sessionEpoch: Schema.optional(Schema.Number),
-        }),
-      ),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    sessionId: Schema.String,
+    entries: Schema.Array(
+      Schema.Struct({
+        uri: Schema.String,
+        content: Schema.String,
+        languageId: Schema.String,
+        version: Schema.Number,
+        sessionEpoch: Schema.optional(Schema.Number),
+      }),
+    ),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    compiledCount: Schema.Number,
+    errorCount: Schema.Number,
+    elapsedMs: Schema.Number,
+    workerCount: Schema.Number,
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('WorkspaceBatchCompileOnDataOwnerError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // ResourceLoaderGetSymbolTable — pool/coordinator queries resource-loader
 // ---------------------------------------------------------------------------
 
-export class ResourceLoaderGetSymbolTable extends Schema.TaggedRequest<ResourceLoaderGetSymbolTable>()(
+export class ResourceLoaderGetSymbolTable extends Schema.TaggedClass<ResourceLoaderGetSymbolTable>()(
   'ResourceLoaderGetSymbolTable',
   {
-    success: Schema.Struct({
-      found: Schema.Boolean,
-      /** JSON-encoded symbol table, or undefined if not found */
-      symbolTable: Schema.optional(Schema.Unknown),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('ResourceLoaderError'),
-      message: Schema.String,
-    }),
-    payload: {
-      classPath: Schema.String,
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    classPath: Schema.String,
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    found: Schema.Boolean,
+    /** JSON-encoded symbol table, or undefined if not found */
+    symbolTable: Schema.optional(Schema.Unknown),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('ResourceLoaderError'),
+    message: Schema.String,
+  });
+}
 
 export type ResourceLoaderGetSymbolTableSuccess = Schema.Schema.Type<
   (typeof ResourceLoaderGetSymbolTable)['success']
@@ -428,97 +402,87 @@ export type ResourceLoaderGetSymbolTableSuccess = Schema.Schema.Type<
 // ResourceLoaderGetSymbolTables — bulk stdlib symbol-table lookup
 // ---------------------------------------------------------------------------
 
-export class ResourceLoaderGetSymbolTables extends Schema.TaggedRequest<ResourceLoaderGetSymbolTables>()(
+export class ResourceLoaderGetSymbolTables extends Schema.TaggedClass<ResourceLoaderGetSymbolTables>()(
   'ResourceLoaderGetSymbolTables',
   {
-    success: Schema.Struct({
-      /** Class path to JSON-encoded symbol table; missing paths are omitted. */
-      entries: Schema.Record({
-        key: Schema.String,
-        value: Schema.Unknown,
-      }),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('ResourceLoaderError'),
-      message: Schema.String,
-    }),
-    payload: {
-      classPaths: Schema.Array(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    classPaths: Schema.Array(Schema.String),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    /** Class path to JSON-encoded symbol table; missing paths are omitted. */
+    entries: Schema.Record(Schema.String, Schema.Unknown),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('ResourceLoaderError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // ResourceLoaderGetFile — source code for goto-definition
 // ---------------------------------------------------------------------------
 
-export class ResourceLoaderGetFile extends Schema.TaggedRequest<ResourceLoaderGetFile>()(
+export class ResourceLoaderGetFile extends Schema.TaggedClass<ResourceLoaderGetFile>()(
   'ResourceLoaderGetFile',
   {
-    success: Schema.Struct({
-      found: Schema.Boolean,
-      content: Schema.optional(Schema.String),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('ResourceLoaderError'),
-      message: Schema.String,
-    }),
-    payload: {
-      path: Schema.String,
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    path: Schema.String,
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    found: Schema.Boolean,
+    content: Schema.optional(Schema.String),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('ResourceLoaderError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // ResourceLoaderResolveClass — resolve class name to canonical FQN
 // ---------------------------------------------------------------------------
 
-export class ResourceLoaderResolveClass extends Schema.TaggedRequest<ResourceLoaderResolveClass>()(
+export class ResourceLoaderResolveClass extends Schema.TaggedClass<ResourceLoaderResolveClass>()(
   'ResourceLoaderResolveClass',
   {
-    success: Schema.Struct({
-      found: Schema.Boolean,
-      fqn: Schema.optional(Schema.String),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('ResourceLoaderError'),
-      message: Schema.String,
-    }),
-    payload: {
-      className: Schema.String,
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    className: Schema.String,
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    found: Schema.Boolean,
+    fqn: Schema.optional(Schema.String),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('ResourceLoaderError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // ResourceLoaderGetStandardNamespaces — fetch the full namespace→classFiles map
 // ---------------------------------------------------------------------------
 
-export class ResourceLoaderGetStandardNamespaces extends Schema.TaggedRequest<ResourceLoaderGetStandardNamespaces>()(
+export class ResourceLoaderGetStandardNamespaces extends Schema.TaggedClass<ResourceLoaderGetStandardNamespaces>()(
   'ResourceLoaderGetStandardNamespaces',
   {
-    success: Schema.Struct({
-      namespaces: Schema.Record({
-        key: Schema.String,
-        value: Schema.Array(Schema.String),
-      }),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('ResourceLoaderError'),
-      message: Schema.String,
-    }),
-    payload: {
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    namespaces: Schema.Record(Schema.String, Schema.Array(Schema.String)),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('ResourceLoaderError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Canonical LSP request type list — single source of truth
@@ -554,8 +518,6 @@ export const LSP_REQUEST_TYPES = [
   'prerequisiteEnrichment',
   'resolve',
   'crossFileEnrichment',
-  // Workspace file operations (W-23631139): workspace/didDeleteFiles,
-  // workspace/didRenameFiles, workspace/didCreateFiles.
   'filesDeleted',
   'filesRenamed',
   'filesCreated',
@@ -567,7 +529,7 @@ export type LSPRequestType = (typeof LSP_REQUEST_TYPES)[number];
 // LSP request dispatch — coordinator sends queued work to workers
 // ---------------------------------------------------------------------------
 
-export const WireLspRequestType = Schema.Literal(...LSP_REQUEST_TYPES);
+export const WireLspRequestType = Schema.Literals(LSP_REQUEST_TYPES);
 export type WireLspRequestType = Schema.Schema.Type<typeof WireLspRequestType>;
 
 const DispatchError = Schema.Struct({
@@ -598,522 +560,426 @@ const WireTextDocumentId = Schema.Struct({ uri: Schema.String });
 
 // -- Data-owner dispatch (document mutations) --------------------------------
 
-export class DispatchDocumentOpen extends Schema.TaggedRequest<DispatchDocumentOpen>()(
+export class DispatchDocumentOpen extends Schema.TaggedClass<DispatchDocumentOpen>()(
   'DispatchDocumentOpen',
   {
-    success: Schema.Struct({ accepted: Schema.Boolean }),
-    failure: DispatchError,
-    payload: {
-      uri: Schema.String,
-      languageId: Schema.String,
-      version: Schema.Number,
-      content: Schema.String,
-      /**
-       * Editor-session epoch stamped by the coordinator at notification
-       * receipt (W-23631139). The data owner drops the mutation when a close
-       * for a later epoch has already been applied, so a reordered or
-       * debounced notification from an ended session cannot resurrect the
-       * URI. Absent ⇒ never rejected.
-       */
-      sessionEpoch: Schema.optional(Schema.Number),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    uri: Schema.String,
+    languageId: Schema.String,
+    version: Schema.Number,
+    content: Schema.String,
+    sessionEpoch: Schema.optional(Schema.Number),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ accepted: Schema.Boolean });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchDocumentChange extends Schema.TaggedRequest<DispatchDocumentChange>()(
+export class DispatchDocumentChange extends Schema.TaggedClass<DispatchDocumentChange>()(
   'DispatchDocumentChange',
   {
-    success: Schema.Struct({ accepted: Schema.Boolean }),
-    failure: DispatchError,
-    payload: {
-      uri: Schema.String,
-      version: Schema.Number,
-      // Full document text after the change. The LS negotiates full-text sync
-      // (TextDocumentSyncKind.Full), so each change carries the entire updated
-      // document. The data-owner stores this as the file's authoritative text
-      // (used by e.g. the find-references lexical prefilter); storing a blank
-      // placeholder here silently drops the file out of any text-based scan
-      // until the next full workspace ingest (W-23272674).
-      content: Schema.String,
-      /**
-       * Editor-session epoch stamped by the coordinator at notification
-       * receipt (W-23631139). The data owner drops the mutation when a close
-       * for a later epoch has already been applied, so a reordered or
-       * debounced notification from an ended session cannot resurrect the
-       * URI. Absent ⇒ never rejected.
-       */
-      sessionEpoch: Schema.optional(Schema.Number),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    uri: Schema.String,
+    version: Schema.Number,
+    // Full document text after the change. The LS negotiates full-text sync
+    // (TextDocumentSyncKind.Full), so each change carries the entire updated
+    // document. The data-owner stores this as the file's authoritative text
+    // (used by e.g. the find-references lexical prefilter); storing a blank
+    // placeholder here silently drops the file out of any text-based scan
+    // until the next full workspace ingest (W-23272674).
+    content: Schema.String,
+    sessionEpoch: Schema.optional(Schema.Number),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ accepted: Schema.Boolean });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchDocumentSave extends Schema.TaggedRequest<DispatchDocumentSave>()(
+export class DispatchDocumentSave extends Schema.TaggedClass<DispatchDocumentSave>()(
   'DispatchDocumentSave',
   {
-    success: Schema.Struct({ accepted: Schema.Boolean }),
-    failure: DispatchError,
-    payload: {
-      uri: Schema.String,
-      version: Schema.Number,
-      // Full saved document text — see DispatchDocumentChange.content.
-      content: Schema.String,
-      /**
-       * Editor-session epoch stamped by the coordinator at notification
-       * receipt (W-23631139). The data owner drops the mutation when a close
-       * for a later epoch has already been applied, so a reordered or
-       * debounced notification from an ended session cannot resurrect the
-       * URI. Absent ⇒ never rejected.
-       */
-      sessionEpoch: Schema.optional(Schema.Number),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    uri: Schema.String,
+    version: Schema.Number,
+    // Full saved document text — see DispatchDocumentChange.content.
+    content: Schema.String,
+    sessionEpoch: Schema.optional(Schema.Number),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ accepted: Schema.Boolean });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchDocumentClose extends Schema.TaggedRequest<DispatchDocumentClose>()(
+export class DispatchDocumentClose extends Schema.TaggedClass<DispatchDocumentClose>()(
   'DispatchDocumentClose',
   {
-    success: Schema.Struct({ accepted: Schema.Boolean }),
-    failure: DispatchError,
-    payload: {
-      uri: Schema.String,
-      /**
-       * Session epoch this close starts (W-23631139). Mutations stamped with an
-       * older epoch are dropped by the data owner. Absent ⇒ no epoch recorded.
-       */
-      sessionEpoch: Schema.optional(Schema.Number),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    uri: Schema.String,
+    sessionEpoch: Schema.optional(Schema.Number),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
-
-// -- Data-owner dispatch (workspace file operations, W-23631139) -------------
-//
-// The data owner applies every file operation on its serialized write queue
-// and is idempotent: an unknown or already-deleted URI is a no-op. Deleted
-// targets are matched as files AND folders (a stored URI equal to the target
-// or nested under `<target>/`; URI string matching only). URIs on synthetic /
-// non-workspace schemes (`apexlib`, `apex-sobject`, `sf-org-metadata`) are
-// ignored. Each deleted target is tombstoned so a late workspace-batch ingest
-// or debounced change cannot bring it back; a didOpen/didSave, a create, or
-// the new side of a rename re-admits the URI.
+) {
+  static readonly success = Schema.Struct({ accepted: Schema.Boolean });
+  static readonly failure = DispatchError;
+}
 
 const WireFileOperationResult = Schema.Struct({
-  /**
-   * Every stored / graph URI the data owner evicted (deleted targets expanded
-   * to the stored URIs nested under them). The coordinator relays exactly this
-   * list to the request-pool workers via {@link EvictFiles}.
-   */
   evictedUris: Schema.Array(Schema.String),
-  /** URIs whose tombstones were cleared (rename targets / created files). */
   admittedUris: Schema.Array(Schema.String),
 });
 
-export class DispatchFilesDeleted extends Schema.TaggedRequest<DispatchFilesDeleted>()(
+export class DispatchFilesDeleted extends Schema.TaggedClass<DispatchFilesDeleted>()(
   'DispatchFilesDeleted',
   {
-    success: WireFileOperationResult,
-    failure: DispatchError,
-    payload: {
-      uris: Schema.Array(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    uris: Schema.Array(Schema.String),
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = WireFileOperationResult;
+  static readonly failure = DispatchError;
+}
 
-/**
- * Rename / move contract: inside ONE data-owner write, every `oldUri` is
- * evicted exactly as {@link DispatchFilesDeleted} would (strictly BEFORE any
- * ingest of a new URI — required for case-only renames, where old and new may
- * normalize to the same graph key), then every `newUri` is admitted (its
- * tombstones cleared). This message carries NO content: the renamed file's
- * text is supplied afterwards by the client as a one-file
- * `WorkspaceBatchIngest` for `newUri` (followed by the usual
- * `WorkspaceBatchCompileOnDataOwner`), or by a didOpen if the editor reopens
- * it. Until then the new URI is simply absent.
- */
-export class DispatchFilesRenamed extends Schema.TaggedRequest<DispatchFilesRenamed>()(
+export class DispatchFilesRenamed extends Schema.TaggedClass<DispatchFilesRenamed>()(
   'DispatchFilesRenamed',
   {
-    success: WireFileOperationResult,
-    failure: DispatchError,
-    payload: {
-      files: Schema.Array(
-        Schema.Struct({ oldUri: Schema.String, newUri: Schema.String }),
-      ),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    files: Schema.Array(
+      Schema.Struct({ oldUri: Schema.String, newUri: Schema.String }),
+    ),
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = WireFileOperationResult;
+  static readonly failure = DispatchError;
+}
 
-/**
- * Created files/folders: re-admit the URIs (clear tombstones) so a following
- * one-file `WorkspaceBatchIngest` for them is accepted. Content is supplied by
- * that ingest; this message stores nothing.
- */
-export class DispatchFilesCreated extends Schema.TaggedRequest<DispatchFilesCreated>()(
+export class DispatchFilesCreated extends Schema.TaggedClass<DispatchFilesCreated>()(
   'DispatchFilesCreated',
   {
-    success: WireFileOperationResult,
-    failure: DispatchError,
-    payload: {
-      uris: Schema.Array(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    uris: Schema.Array(Schema.String),
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = WireFileOperationResult;
+  static readonly failure = DispatchError;
+}
 
-/**
- * Request-pool eviction, broadcast by the coordinator to EVERY request-pool
- * worker after the data owner applied a delete / rename. Each worker drops the
- * URIs from its persistent local symbol manager, its full-detail cursor cache
- * and its local document copies. Idempotent.
- */
-export class EvictFiles extends Schema.TaggedRequest<EvictFiles>()(
-  'EvictFiles',
-  {
-    success: Schema.Struct({ evicted: Schema.Number }),
-    failure: DispatchError,
-    payload: {
-      uris: Schema.Array(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
-  },
-) {}
+export class EvictFiles extends Schema.TaggedClass<EvictFiles>()('EvictFiles', {
+  uris: Schema.Array(Schema.String),
+  traceContext: Schema.optional(Schema.String),
+}) {
+  static readonly success = Schema.Struct({ evicted: Schema.Number });
+  static readonly failure = DispatchError;
+}
 
 // -- Enrichment/search dispatch (position-based queries) ---------------------
 
-export class DispatchHover extends Schema.TaggedRequest<DispatchHover>()(
+export class DispatchHover extends Schema.TaggedClass<DispatchHover>()(
   'DispatchHover',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      position: WirePosition,
-      content: Schema.optional(Schema.String),
-      documentVersion: Schema.optional(Schema.Number),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    position: WirePosition,
+    content: Schema.optional(Schema.String),
+    documentVersion: Schema.optional(Schema.Number),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchDefinition extends Schema.TaggedRequest<DispatchDefinition>()(
+export class DispatchDefinition extends Schema.TaggedClass<DispatchDefinition>()(
   'DispatchDefinition',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      position: WirePosition,
-      // Live (possibly unsaved) document text. The request worker recompiles it
-      // at full detail so member-level symbols (fields, locals, private members)
-      // — which the dataOwner only stores at public-api detail — exist for
-      // position→declaration resolution. Mirrors DispatchHover.
-      content: Schema.optional(Schema.String),
-      documentVersion: Schema.optional(Schema.Number),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    position: WirePosition,
+    // Live (possibly unsaved) document text. The request worker recompiles it
+    // at full detail so member-level symbols (fields, locals, private members)
+    // — which the dataOwner only stores at public-api detail — exist for
+    // position→declaration resolution. Mirrors DispatchHover.
+    content: Schema.optional(Schema.String),
+    documentVersion: Schema.optional(Schema.Number),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchCompletion extends Schema.TaggedRequest<DispatchCompletion>()(
+export class DispatchCompletion extends Schema.TaggedClass<DispatchCompletion>()(
   'DispatchCompletion',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      position: WirePosition,
-      // Live (possibly unsaved) document text — completion runs on in-flight
-      // edits, so the request worker compiles this rather than the dataOwner's
-      // last-stored version.
-      content: Schema.optional(Schema.String),
-      documentVersion: Schema.optional(Schema.Number),
-      // CompletionContext: triggerKind (1=Invoked, 2=TriggerCharacter,
-      // 3=TriggerForIncompleteCompletions) + optional triggerCharacter.
-      context: Schema.optional(
-        Schema.Struct({
-          triggerKind: Schema.Number,
-          triggerCharacter: Schema.optional(Schema.String),
-        }),
-      ),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    position: WirePosition,
+    // Live (possibly unsaved) document text — completion runs on in-flight
+    // edits, so the request worker compiles this rather than the dataOwner's
+    // last-stored version.
+    content: Schema.optional(Schema.String),
+    documentVersion: Schema.optional(Schema.Number),
+    // CompletionContext: triggerKind (1=Invoked, 2=TriggerCharacter,
+    // 3=TriggerForIncompleteCompletions) + optional triggerCharacter.
+    context: Schema.optional(
+      Schema.Struct({
+        triggerKind: Schema.Number,
+        triggerCharacter: Schema.optional(Schema.String),
+      }),
+    ),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchSignatureHelp extends Schema.TaggedRequest<DispatchSignatureHelp>()(
+export class DispatchSignatureHelp extends Schema.TaggedClass<DispatchSignatureHelp>()(
   'DispatchSignatureHelp',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      position: WirePosition,
-      // Live (possibly unsaved) document text — signature help runs on in-flight
-      // edits while typing call arguments.
-      content: Schema.optional(Schema.String),
-      documentVersion: Schema.optional(Schema.Number),
-      // SignatureHelpContext is opaque to the wire layer; the service narrows.
-      context: Schema.optional(Schema.Unknown),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    position: WirePosition,
+    // Live (possibly unsaved) document text — signature help runs on in-flight
+    // edits while typing call arguments.
+    content: Schema.optional(Schema.String),
+    documentVersion: Schema.optional(Schema.Number),
+    // SignatureHelpContext is opaque to the wire layer; the service narrows.
+    context: Schema.optional(Schema.Unknown),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchCodeAction extends Schema.TaggedRequest<DispatchCodeAction>()(
+export class DispatchCodeAction extends Schema.TaggedClass<DispatchCodeAction>()(
   'DispatchCodeAction',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      range: WireRange,
-      // Live (possibly unsaved) document text.
-      content: Schema.optional(Schema.String),
-      // CodeActionContext (diagnostics + only/triggerKind) is opaque to the
-      // wire layer; the service narrows.
-      context: Schema.optional(Schema.Unknown),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    range: WireRange,
+    // Live (possibly unsaved) document text.
+    content: Schema.optional(Schema.String),
+    // CodeActionContext (diagnostics + only/triggerKind) is opaque to the
+    // wire layer; the service narrows.
+    context: Schema.optional(Schema.Unknown),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchReferences extends Schema.TaggedRequest<DispatchReferences>()(
+export class DispatchReferences extends Schema.TaggedClass<DispatchReferences>()(
   'DispatchReferences',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      position: WirePosition,
-      context: Schema.Struct({
-        includeDeclaration: Schema.Boolean,
-      }),
-      // Live (possibly unsaved) document text. The worker's DispatchReferences
-      // handler reads the document from the worker's local storage to map the
-      // cursor position to a symbol; the stateless request-pool worker has no
-      // document unless we thread the text in (same as DispatchDocumentSymbol).
-      // Without it the pool worker's storage misses and find-references returns
-      // [] for every cursor — including cross-file usages.
-      content: Schema.optional(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    position: WirePosition,
+    context: Schema.Struct({
+      includeDeclaration: Schema.Boolean,
+    }),
+    // Live (possibly unsaved) document text. The worker's DispatchReferences
+    // handler reads the document from the worker's local storage to map the
+    // cursor position to a symbol; the stateless request-pool worker has no
+    // document unless we thread the text in (same as DispatchDocumentSymbol).
+    // Without it the pool worker's storage misses and find-references returns
+    // [] for every cursor — including cross-file usages.
+    content: Schema.optional(Schema.String),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchRename extends Schema.TaggedRequest<DispatchRename>()(
+export class DispatchRename extends Schema.TaggedClass<DispatchRename>()(
   'DispatchRename',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      position: WirePosition,
-      newName: Schema.String,
-      /** Client workspaceEdit capabilities; gates RenameFile ops (W-23631139). */
-      workspaceEditCapabilities: Schema.optional(
-        Schema.Struct({
-          documentChanges: Schema.optional(Schema.Boolean),
-          resourceOperations: Schema.optional(Schema.Array(Schema.String)),
-        }),
-      ),
-      // Live (possibly unsaved) document text, threaded in for the same reason
-      // as DispatchReferences: the stateless request-pool worker has no document
-      // in local storage unless we pass the text, so cursor→symbol resolution
-      // (and therefore the whole rename) would otherwise miss.
-      content: Schema.optional(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    position: WirePosition,
+    newName: Schema.String,
+    workspaceEditCapabilities: Schema.optional(
+      Schema.Struct({
+        documentChanges: Schema.optional(Schema.Boolean),
+        resourceOperations: Schema.optional(Schema.Array(Schema.String)),
+      }),
+    ),
+    // Live (possibly unsaved) document text, threaded in for the same reason
+    // as DispatchReferences: the stateless request-pool worker has no document
+    // in local storage unless we pass the text, so cursor→symbol resolution
+    // (and therefore the whole rename) would otherwise miss.
+    content: Schema.optional(Schema.String),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchPrepareRename extends Schema.TaggedRequest<DispatchPrepareRename>()(
+export class DispatchPrepareRename extends Schema.TaggedClass<DispatchPrepareRename>()(
   'DispatchPrepareRename',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      position: WirePosition,
-      // Live (possibly unsaved) document text for the same reason as DispatchRename.
-      content: Schema.optional(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    position: WirePosition,
+    // Live (possibly unsaved) document text for the same reason as DispatchRename.
+    content: Schema.optional(Schema.String),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchImplementation extends Schema.TaggedRequest<DispatchImplementation>()(
+export class DispatchImplementation extends Schema.TaggedClass<DispatchImplementation>()(
   'DispatchImplementation',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      position: WirePosition,
-      // Live text is required when implementation is requested on a symbol in
-      // a method body; the public-API workspace table omits that cursor data.
-      content: Schema.optional(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    position: WirePosition,
+    // Live text is required when implementation is requested on a symbol in
+    // a method body; the public-API workspace table omits that cursor data.
+    content: Schema.optional(Schema.String),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchDocumentSymbol extends Schema.TaggedRequest<DispatchDocumentSymbol>()(
+export class DispatchDocumentSymbol extends Schema.TaggedClass<DispatchDocumentSymbol>()(
   'DispatchDocumentSymbol',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      // Live (possibly unsaved) document text. documentSymbol re-compiles the
-      // file from text (DefaultApexDocumentSymbolProvider parses with
-      // FullSymbolCollectorListener for a complete hierarchy) rather than
-      // reading the dataOwner symbol graph — so the request-pool worker needs
-      // the text. Without it the pool worker's storage has no document and the
-      // provider returns an empty outline (the cold-open regression).
-      content: Schema.optional(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    // Live (possibly unsaved) document text. documentSymbol re-compiles the
+    // file from text (DefaultApexDocumentSymbolProvider parses with
+    // FullSymbolCollectorListener for a complete hierarchy) rather than
+    // reading the dataOwner symbol graph — so the request-pool worker needs
+    // the text. Without it the pool worker's storage has no document and the
+    // provider returns an empty outline (the cold-open regression).
+    content: Schema.optional(Schema.String),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
 /** Parser-only semantic tokens for the current, possibly unsaved document buffer. */
-export class DispatchSemanticTokens extends Schema.TaggedRequest<DispatchSemanticTokens>()(
+export class DispatchSemanticTokens extends Schema.TaggedClass<DispatchSemanticTokens>()(
   'DispatchSemanticTokens',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      content: Schema.String,
-      semanticTokenLegend: Schema.Struct({
-        tokenTypes: Schema.Array(Schema.String),
-        tokenModifiers: Schema.Array(Schema.String),
-      }),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    content: Schema.String,
+    semanticTokenLegend: Schema.Struct({
+      tokenTypes: Schema.Array(Schema.String),
+      tokenModifiers: Schema.Array(Schema.String),
+    }),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchCodeLens extends Schema.TaggedRequest<DispatchCodeLens>()(
+export class DispatchCodeLens extends Schema.TaggedClass<DispatchCodeLens>()(
   'DispatchCodeLens',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      // CodeLens must read the current editor buffer even when documentOpen has
-      // not yet reached the data owner.
-      content: Schema.optional(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    // CodeLens must read the current editor buffer even when documentOpen has
+    // not yet reached the data owner.
+    content: Schema.optional(Schema.String),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchDiagnostic extends Schema.TaggedRequest<DispatchDiagnostic>()(
+export class DispatchDiagnostic extends Schema.TaggedClass<DispatchDiagnostic>()(
   'DispatchDiagnostic',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      // Diagnostics must validate the current editor buffer, not a potentially
-      // older data-owner snapshot.
-      content: Schema.optional(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    // Diagnostics must validate the current editor buffer, not a potentially
+    // older data-owner snapshot.
+    content: Schema.optional(Schema.String),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
-export class DispatchCrossFileEnrichment extends Schema.TaggedRequest<DispatchCrossFileEnrichment>()(
+export class DispatchCrossFileEnrichment extends Schema.TaggedClass<DispatchCrossFileEnrichment>()(
   'DispatchCrossFileEnrichment',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      textDocument: WireTextDocumentId,
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    textDocument: WireTextDocumentId,
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
 /**
  * Catch-all for less common LSP requests that don't warrant a dedicated
  * schema yet. Params and result are opaque — both are already
  * JSON-serializable since they originate from LSP JSON-RPC.
  */
-export class DispatchGenericLspRequest extends Schema.TaggedRequest<DispatchGenericLspRequest>()(
+export class DispatchGenericLspRequest extends Schema.TaggedClass<DispatchGenericLspRequest>()(
   'DispatchGenericLspRequest',
   {
-    success: Schema.Struct({ result: Schema.Unknown }),
-    failure: DispatchError,
-    payload: {
-      requestType: WireLspRequestType,
-      params: Schema.Unknown,
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    requestType: WireLspRequestType,
+    params: Schema.Unknown,
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
 
 // ---------------------------------------------------------------------------
 // UpdateSymbolSubset — enrichment worker writes back enriched symbols
 // ---------------------------------------------------------------------------
 
-export class UpdateSymbolSubset extends Schema.TaggedRequest<UpdateSymbolSubset>()(
+export class UpdateSymbolSubset extends Schema.TaggedClass<UpdateSymbolSubset>()(
   'UpdateSymbolSubset',
   {
-    success: Schema.Struct({
-      accepted: Schema.Boolean,
-      merged: Schema.Number, // Count of symbols merged
-      versionMismatch: Schema.Boolean, // Rejected due to stale version
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('UpdateSymbolSubsetError'),
-      message: Schema.String,
-    }),
-    payload: {
-      uri: Schema.String,
-      documentVersion: Schema.Number, // Version this enrichment is based on
-      enrichedSymbolTable: Schema.Unknown, // Serialized SymbolTable
-      enrichedDetailLevel: Schema.Literal(
-        'public-api',
-        'protected',
-        'private',
-        'full',
-      ),
-      sourceWorkerId: Schema.String, // For debugging/metrics
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    uri: Schema.String,
+    documentVersion: Schema.Number, // Version this enrichment is based on
+    enrichedSymbolTable: Schema.Unknown, // Serialized SymbolTable
+    enrichedDetailLevel: Schema.Literals([
+      'public-api',
+      'protected',
+      'private',
+      'full',
+    ]),
+    sourceWorkerId: Schema.String, // For debugging/metrics
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    accepted: Schema.Boolean,
+    merged: Schema.Number, // Count of symbols merged
+    versionMismatch: Schema.Boolean, // Rejected due to stale version
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('UpdateSymbolSubsetError'),
+    message: Schema.String,
+  });
+}
 
 export type UpdateSymbolSubsetSuccess = Schema.Schema.Type<
   (typeof UpdateSymbolSubset)['success']
@@ -1124,24 +990,23 @@ export type UpdateSymbolSubsetSuccess = Schema.Schema.Type<
 // authoritative data-owner graph.
 // ---------------------------------------------------------------------------
 
-export class InstallSObjectArtifacts extends Schema.TaggedRequest<InstallSObjectArtifacts>()(
+export class InstallSObjectArtifacts extends Schema.TaggedClass<InstallSObjectArtifacts>()(
   'InstallSObjectArtifacts',
   {
-    success: Schema.Struct({
-      installed: Schema.Number,
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('InstallSObjectArtifactsError'),
-      message: Schema.String,
-    }),
-    payload: {
-      artifacts: Schema.Array(MissingArtifactPayloadSchema),
-      originUri: Schema.optional(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    artifacts: Schema.Array(MissingArtifactPayloadSchema),
+    originUri: Schema.optional(Schema.String),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    installed: Schema.Number,
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('InstallSObjectArtifactsError'),
+    message: Schema.String,
+  });
+}
 
 export type InstallSObjectArtifactsSuccess = Schema.Schema.Type<
   (typeof InstallSObjectArtifacts)['success']
@@ -1152,23 +1017,22 @@ export type InstallSObjectArtifactsSuccess = Schema.Schema.Type<
 // to file URIs and return the corresponding symbol tables in one round trip
 // ---------------------------------------------------------------------------
 
-export class ResolveDepUris extends Schema.TaggedRequest<ResolveDepUris>()(
+export class ResolveDepUris extends Schema.TaggedClass<ResolveDepUris>()(
   'ResolveDepUris',
   {
-    success: Schema.Struct({
-      entries: Schema.Record({ key: Schema.String, value: Schema.Unknown }),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('ResolveDepUrisError'),
-      message: Schema.String,
-    }),
-    payload: {
-      classNames: Schema.Array(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    classNames: Schema.Array(Schema.String),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    entries: Schema.Record(Schema.String, Schema.Unknown),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('ResolveDepUrisError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // ResolveDependentUris — enrichment worker asks data-owner to return symbol
@@ -1178,27 +1042,26 @@ export class ResolveDepUris extends Schema.TaggedRequest<ResolveDepUris>()(
 // caller-side symbol tables before the algorithm runs on the worker.
 // ---------------------------------------------------------------------------
 
-export class ResolveDependentUris extends Schema.TaggedRequest<ResolveDependentUris>()(
+export class ResolveDependentUris extends Schema.TaggedClass<ResolveDependentUris>()(
   'ResolveDependentUris',
   {
-    success: Schema.Struct({
-      entries: Schema.Record({ key: Schema.String, value: Schema.Unknown }),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('ResolveDependentUrisError'),
-      message: Schema.String,
-    }),
-    payload: {
-      uri: Schema.String,
-      // Optional: narrow to dependents that reference a specific symbol
-      // declared in `uri`. When omitted, dependents of *any* symbol in `uri`
-      // are returned. Accepted now to avoid a wire-schema break later.
-      symbolName: Schema.optional(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    uri: Schema.String,
+    // Optional: narrow to dependents that reference a specific symbol
+    // declared in `uri`. When omitted, dependents of *any* symbol in `uri`
+    // are returned. Accepted now to avoid a wire-schema break later.
+    symbolName: Schema.optional(Schema.String),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    entries: Schema.Record(Schema.String, Schema.Unknown),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('ResolveDependentUrisError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // FindOccurrenceCandidates — find-references rebuild asks the data-owner to
@@ -1218,24 +1081,23 @@ export class ResolveDependentUris extends Schema.TaggedRequest<ResolveDependentU
 // filtered behavior for find-references, which intentionally keeps the prefilter.
 // ---------------------------------------------------------------------------
 
-export class FindOccurrenceCandidates extends Schema.TaggedRequest<FindOccurrenceCandidates>()(
+export class FindOccurrenceCandidates extends Schema.TaggedClass<FindOccurrenceCandidates>()(
   'FindOccurrenceCandidates',
   {
-    success: Schema.Struct({
-      candidates: Schema.Array(
-        Schema.Struct({ uri: Schema.String, content: Schema.String }),
-      ),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('FindOccurrenceCandidatesError'),
-      message: Schema.String,
-    }),
-    payload: {
-      symbolName: Schema.String,
-      skipTextFilter: Schema.optional(Schema.Boolean),
-    },
+    symbolName: Schema.String,
+    skipTextFilter: Schema.optional(Schema.Boolean),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    candidates: Schema.Array(
+      Schema.Struct({ uri: Schema.String, content: Schema.String }),
+    ),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('FindOccurrenceCandidatesError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // CheckMemberConflicts — data-owner hierarchy-aware member-name conflict check
@@ -1244,51 +1106,50 @@ export class FindOccurrenceCandidates extends Schema.TaggedRequest<FindOccurrenc
 // whether the rename would conflict with an existing member per jorje rules.
 // ---------------------------------------------------------------------------
 
-export class CheckMemberConflicts extends Schema.TaggedRequest<CheckMemberConflicts>()(
+export class CheckMemberConflicts extends Schema.TaggedClass<CheckMemberConflicts>()(
   'CheckMemberConflicts',
   {
-    success: Schema.Struct({
-      conflict: Schema.Boolean,
-      conflictingTypeFqn: Schema.optional(Schema.String),
-      reason: Schema.optional(
-        Schema.Union(
-          Schema.Literal('same-type'),
-          Schema.Literal('ancestor'),
-          Schema.Literal('descendant'),
-        ),
-      ),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('CheckMemberConflictsError'),
-      message: Schema.String,
-    }),
-    payload: {
-      definingTypeFqn: Schema.String,
-      newName: Schema.String,
-      memberKind: Schema.Union(
-        Schema.Literal('field'),
-        Schema.Literal('method'),
-      ),
-      isRenamedMemberPrivate: Schema.Boolean,
-      // The current (pre-rename) name of the member being renamed. When present,
-      // a no-op or case-only rename (newName equals currentName ignoring case) is
-      // short-circuited to conflict:false so the member never conflicts with
-      // itself in the same-type lookup. Optional for backward compatibility.
-      currentName: Schema.optional(Schema.String),
-      // The renamed METHOD's parameter-type signature. Methods overload on
-      // signature, so a same-named method is a conflict only when its signature
-      // ALSO matches (WI 5.3) — `foo(Integer)`→`bar` does not collide with an
-      // existing `bar(String)`. Absent (or memberKind 'field') → name-only match.
-      signature: Schema.optional(Schema.Array(Schema.String)),
-      // Whether the renamed method is static. Static methods are NOT polymorphic:
-      // a same-name static in an ancestor/descendant is legal method HIDING, a
-      // distinct member — not a conflict. When true, only the same-type check
-      // applies (the ancestor/descendant walk is skipped). Optional; absent means
-      // instance (walk the hierarchy), preserving the field/legacy behavior.
-      isStatic: Schema.optional(Schema.Boolean),
-    },
+    definingTypeFqn: Schema.String,
+    newName: Schema.String,
+    memberKind: Schema.Union([
+      Schema.Literal('field'),
+      Schema.Literal('method'),
+    ]),
+    isRenamedMemberPrivate: Schema.Boolean,
+    // The current (pre-rename) name of the member being renamed. When present,
+    // a no-op or case-only rename (newName equals currentName ignoring case) is
+    // short-circuited to conflict:false so the member never conflicts with
+    // itself in the same-type lookup. Optional for backward compatibility.
+    currentName: Schema.optional(Schema.String),
+    // The renamed METHOD's parameter-type signature. Methods overload on
+    // signature, so a same-named method is a conflict only when its signature
+    // ALSO matches (WI 5.3) — `foo(Integer)`→`bar` does not collide with an
+    // existing `bar(String)`. Absent (or memberKind 'field') → name-only match.
+    signature: Schema.optional(Schema.Array(Schema.String)),
+    // Whether the renamed method is static. Static methods are NOT polymorphic:
+    // a same-name static in an ancestor/descendant is legal method HIDING, a
+    // distinct member — not a conflict. When true, only the same-type check
+    // applies (the ancestor/descendant walk is skipped). Optional; absent means
+    // instance (walk the hierarchy), preserving the field/legacy behavior.
+    isStatic: Schema.optional(Schema.Boolean),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    conflict: Schema.Boolean,
+    conflictingTypeFqn: Schema.optional(Schema.String),
+    reason: Schema.optional(
+      Schema.Union([
+        Schema.Literal('same-type'),
+        Schema.Literal('ancestor'),
+        Schema.Literal('descendant'),
+      ]),
+    ),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('CheckMemberConflictsError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // ResolveMethodRenameFamily — data-owner method-rename edit-target discovery
@@ -1302,35 +1163,34 @@ export class CheckMemberConflicts extends Schema.TaggedRequest<CheckMemberConfli
 // request-subset graph never fetches unloaded subtypes/implementors.
 // ---------------------------------------------------------------------------
 
-export class ResolveMethodRenameFamily extends Schema.TaggedRequest<ResolveMethodRenameFamily>()(
+export class ResolveMethodRenameFamily extends Schema.TaggedClass<ResolveMethodRenameFamily>()(
   'ResolveMethodRenameFamily',
   {
-    success: Schema.Struct({
-      familyFqns: Schema.Array(Schema.String),
-      overrideSites: Schema.Array(
-        Schema.Struct({ typeFqn: Schema.String, fileUri: Schema.String }),
-      ),
-      // True when the family declares ≥2 distinct overloads named the target at
-      // the target arity. `argumentTypes` are never populated in this build, so a
-      // caller file cannot detect same-arity overload ambiguity locally; the pool
-      // must decline every UNTYPED same-arity call when this is set (else it could
-      // rewrite a call that binds a DIFFERENT overload). Optional for wire compat.
-      targetArityAmbiguous: Schema.optional(Schema.Boolean),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('ResolveMethodRenameFamilyError'),
-      message: Schema.String,
-    }),
-    payload: {
-      definingTypeFqn: Schema.String,
-      methodName: Schema.String,
-      // Target parameter type strings, for signature-equivalence when a family
-      // type declares same-named overloads. Absent → name-only match.
-      signature: Schema.optional(Schema.Array(Schema.String)),
-      isStatic: Schema.Boolean,
-    },
+    definingTypeFqn: Schema.String,
+    methodName: Schema.String,
+    // Target parameter type strings, for signature-equivalence when a family
+    // type declares same-named overloads. Absent → name-only match.
+    signature: Schema.optional(Schema.Array(Schema.String)),
+    isStatic: Schema.Boolean,
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    familyFqns: Schema.Array(Schema.String),
+    overrideSites: Schema.Array(
+      Schema.Struct({ typeFqn: Schema.String, fileUri: Schema.String }),
+    ),
+    // True when the family declares ≥2 distinct overloads named the target at
+    // the target arity. `argumentTypes` are never populated in this build, so a
+    // caller file cannot detect same-arity overload ambiguity locally; the pool
+    // must decline every UNTYPED same-arity call when this is set (else it could
+    // rewrite a call that binds a DIFFERENT overload). Optional for wire compat.
+    targetArityAmbiguous: Schema.optional(Schema.Boolean),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('ResolveMethodRenameFamilyError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // EnsureWorkspaceLoaded — worker → coordinator (over the assistance bus) to
@@ -1341,21 +1201,20 @@ export class ResolveMethodRenameFamily extends Schema.TaggedRequest<ResolveMetho
 // enrichment worker, which has no LSP Connection of its own.
 // ---------------------------------------------------------------------------
 
-export class EnsureWorkspaceLoaded extends Schema.TaggedRequest<EnsureWorkspaceLoaded>()(
+export class EnsureWorkspaceLoaded extends Schema.TaggedClass<EnsureWorkspaceLoaded>()(
   'EnsureWorkspaceLoaded',
   {
-    success: Schema.Void,
-    failure: Schema.Struct({
-      _tag: Schema.Literal('EnsureWorkspaceLoadedError'),
-      message: Schema.String,
-    }),
-    payload: {
-      workDoneToken: Schema.optional(
-        Schema.Union(Schema.String, Schema.Number),
-      ),
-    },
+    workDoneToken: Schema.optional(
+      Schema.Union([Schema.String, Schema.Number]),
+    ),
   },
-) {}
+) {
+  static readonly success = Schema.Void;
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('EnsureWorkspaceLoadedError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // BeginWorkspaceLoadSession — coordinator asks the data-owner to begin a workspace
@@ -1364,16 +1223,15 @@ export class EnsureWorkspaceLoaded extends Schema.TaggedRequest<EnsureWorkspaceL
 // the session. Sent once before the first workspace batch ingest chunk.
 // ---------------------------------------------------------------------------
 
-export class BeginWorkspaceLoadSession extends Schema.TaggedRequest<BeginWorkspaceLoadSession>()(
+export class BeginWorkspaceLoadSession extends Schema.TaggedClass<BeginWorkspaceLoadSession>()(
   'BeginWorkspaceLoadSession',
   {
-    success: Schema.Struct({ ok: Schema.Literal(true) }),
-    failure: Schema.Never,
-    payload: {
-      sessionId: Schema.String,
-    },
+    sessionId: Schema.String,
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ ok: Schema.Literal(true) });
+  static readonly failure = Schema.Never;
+}
 
 // ---------------------------------------------------------------------------
 // DrainDeferredReferences — coordinator asks the data-owner to synchronously
@@ -1382,25 +1240,24 @@ export class BeginWorkspaceLoadSession extends Schema.TaggedRequest<BeginWorkspa
 // populated for Find References. Carries no payload.
 // ---------------------------------------------------------------------------
 
-export class DrainDeferredReferences extends Schema.TaggedRequest<DrainDeferredReferences>()(
+export class DrainDeferredReferences extends Schema.TaggedClass<DrainDeferredReferences>()(
   'DrainDeferredReferences',
   {
-    success: Schema.Struct({
-      resolved: Schema.Number, // Count of deferred references turned into edges
-      processedCount: Schema.Number, // Count of files resolved (from endWorkspaceSession)
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('DrainDeferredReferencesError'),
-      message: Schema.String,
-    }),
-    payload: {
-      /** Session ID for workspace load (optional for backward compatibility) */
-      sessionId: Schema.optional(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    /** Session ID for workspace load (optional for backward compatibility) */
+    sessionId: Schema.optional(Schema.String),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    resolved: Schema.Number, // Count of deferred references turned into edges
+    processedCount: Schema.Number, // Count of files resolved (from endWorkspaceSession)
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('DrainDeferredReferencesError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // QueryGraphData — coordinator asks data-owner to compute graph data
@@ -1408,41 +1265,39 @@ export class DrainDeferredReferences extends Schema.TaggedRequest<DrainDeferredR
 // after compilation and enrichment write-backs).
 // ---------------------------------------------------------------------------
 
-export class QueryGraphData extends Schema.TaggedRequest<QueryGraphData>()(
+export class QueryGraphData extends Schema.TaggedClass<QueryGraphData>()(
   'QueryGraphData',
   {
-    success: Schema.Unknown,
-    failure: Schema.Struct({
-      _tag: Schema.Literal('QueryGraphDataError'),
-      message: Schema.String,
-    }),
-    payload: {
-      type: Schema.Literal('all', 'file', 'type'),
-      fileUri: Schema.optional(Schema.String),
-      symbolType: Schema.optional(Schema.String),
-      includeMetadata: Schema.optional(Schema.Boolean),
-      includeDiagnostics: Schema.optional(Schema.Boolean),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    type: Schema.Literals(['all', 'file', 'type']),
+    fileUri: Schema.optional(Schema.String),
+    symbolType: Schema.optional(Schema.String),
+    includeMetadata: Schema.optional(Schema.Boolean),
+    includeDiagnostics: Schema.optional(Schema.Boolean),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Unknown;
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('QueryGraphDataError'),
+    message: Schema.String,
+  });
+}
 
 /** Coordinator request for parser-backed debugger metadata owned by one document. */
-export class QueryDebuggerMetadata extends Schema.TaggedRequest<QueryDebuggerMetadata>()(
+export class QueryDebuggerMetadata extends Schema.TaggedClass<QueryDebuggerMetadata>()(
   'QueryDebuggerMetadata',
   {
-    success: Schema.Unknown,
-    failure: Schema.TaggedStruct('QueryDebuggerMetadataError', {
-      message: Schema.String,
-    }),
-    payload: {
-      uri: Schema.String,
-      kind: Schema.Literal('lineBreakpoints', 'exceptionBreakpoints'),
-      traceContext: Schema.optional(Schema.String),
-    },
+    uri: Schema.String,
+    kind: Schema.Literals(['lineBreakpoints', 'exceptionBreakpoints']),
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Unknown;
+  static readonly failure = Schema.TaggedStruct('QueryDebuggerMetadataError', {
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // DataOwnerQuerySymbolByName — enrichment worker asks the data-owner (which
@@ -1456,52 +1311,51 @@ export class QueryDebuggerMetadata extends Schema.TaggedRequest<QueryDebuggerMet
 // a hot path like completion — into a single IPC hop.
 // ---------------------------------------------------------------------------
 
-export class DataOwnerQuerySymbolByName extends Schema.TaggedRequest<DataOwnerQuerySymbolByName>()(
+export class DataOwnerQuerySymbolByName extends Schema.TaggedClass<DataOwnerQuerySymbolByName>()(
   'DataOwnerQuerySymbolByName',
   {
-    success: Schema.Struct({
-      /** Name matches found on the data-owner (empty when nothing matched). */
-      matches: Schema.Array(
-        Schema.Struct({
-          name: Schema.String,
-          fileUri: Schema.String,
-          kind: Schema.optional(Schema.String),
-        }),
-      ),
-      /**
-       * Serialized symbol tables keyed by owning file URI, so the worker can
-       * ingest them locally (mirrors ResolveDepUris.entries).
-       */
-      entries: Schema.Record({ key: Schema.String, value: Schema.Unknown }),
-    }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('DataOwnerQuerySymbolByNameError'),
-      message: Schema.String,
-    }),
-    payload: {
-      // Single name to resolve. Optional because a batched caller sends `names`
-      // instead; the handler resolves `names ?? [name]`. Kept for the
-      // single-name call sites (and to avoid a wire-schema break).
-      name: Schema.optional(Schema.String),
-      // Batched names to resolve in one round-trip. An enrichment worker
-      // accumulates every unresolved reference name and sends them together so
-      // a file with N cross-file misses costs one IPC hop, not N sequential
-      // blocking hops on each keystroke. When present, takes precedence over
-      // `name`. The success `entries` map is keyed by owning file URI, so it
-      // naturally carries the tables for all matched names at once.
-      names: Schema.optional(Schema.Array(Schema.String)),
-      // Optional namespace/qualifier hint (e.g. the leading qualifier of a
-      // qualified TypeReference). The data-owner uses it as a SOFT preference
-      // to disambiguate same-named matches across namespaces: matches whose
-      // namespace equals the hint are preferred, but if none match it falls
-      // back to all matches (so an inner-class qualifier like `Outer` in
-      // `Outer.Inner`, which is not a namespace, does not drop valid results).
-      namespace: Schema.optional(Schema.String),
-      /** W3C traceparent for distributed tracing (optional) */
-      traceContext: Schema.optional(Schema.String),
-    },
+    // Single name to resolve. Optional because a batched caller sends `names`
+    // instead; the handler resolves `names ?? [name]`. Kept for the
+    // single-name call sites (and to avoid a wire-schema break).
+    name: Schema.optional(Schema.String),
+    // Batched names to resolve in one round-trip. An enrichment worker
+    // accumulates every unresolved reference name and sends them together so
+    // a file with N cross-file misses costs one IPC hop, not N sequential
+    // blocking hops on each keystroke. When present, takes precedence over
+    // `name`. The success `entries` map is keyed by owning file URI, so it
+    // naturally carries the tables for all matched names at once.
+    names: Schema.optional(Schema.Array(Schema.String)),
+    // Optional namespace/qualifier hint (e.g. the leading qualifier of a
+    // qualified TypeReference). The data-owner uses it as a SOFT preference
+    // to disambiguate same-named matches across namespaces: matches whose
+    // namespace equals the hint are preferred, but if none match it falls
+    // back to all matches (so an inner-class qualifier like `Outer` in
+    // `Outer.Inner`, which is not a namespace, does not drop valid results).
+    namespace: Schema.optional(Schema.String),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({
+    /** Name matches found on the data-owner (empty when nothing matched). */
+    matches: Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        fileUri: Schema.String,
+        kind: Schema.optional(Schema.String),
+      }),
+    ),
+    /**
+     * Serialized symbol tables keyed by owning file URI, so the worker can
+     * ingest them locally (mirrors ResolveDepUris.entries).
+     */
+    entries: Schema.Record(Schema.String, Schema.Unknown),
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('DataOwnerQuerySymbolByNameError'),
+    message: Schema.String,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Role-partitioned tag unions

@@ -63,10 +63,10 @@ export interface FileStateStoreShape {
   readonly clear: () => Effect.Effect<void>;
 }
 
-export class FileStateStore extends Context.Tag('FileStateStore')<
+export class FileStateStore extends Context.Service<
   FileStateStore,
   FileStateStoreShape
->() {}
+>()('FileStateStore') {}
 
 /** Shim Layer that delegates to existing HashMap fields */
 export const fileStateStoreShim = (

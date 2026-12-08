@@ -131,7 +131,7 @@ export class SystemNamespaceCompletionStrategy implements CompletionStrategy {
             });
           }
           if ((i + 1) % batchSize === 0 && i + 1 < SYSTEM_NAMESPACES.length) {
-            yield* Effect.yieldNow();
+            yield* Effect.yieldNow;
           }
         }
       }

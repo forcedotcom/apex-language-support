@@ -49,18 +49,24 @@ function makeFakeTopology() {
   const sent: unknown[] = [];
   const pooled: unknown[] = [];
   const topology: WorkerTopology = {
-    dataOwner: {
-      executeEffect: (msg: unknown) => {
-        sent.push(msg);
-        return Effect.succeed({ entries: {} });
+    dataOwner: new Proxy(
+      {},
+      {
+        get: () => (message: unknown) => {
+          sent.push(message);
+          return Effect.succeed({ entries: {} });
+        },
       },
-    } as any,
-    requestPool: {
-      executeEffect: (msg: unknown) => {
-        pooled.push(msg);
-        return Effect.succeed({ result: null });
+    ) as WorkerTopology['dataOwner'],
+    requestPool: new Proxy(
+      {},
+      {
+        get: () => (message: unknown) => {
+          pooled.push(message);
+          return Effect.succeed({ result: null });
+        },
       },
-    } as any,
+    ) as WorkerTopology['requestPool'],
     resourceLoader: null,
     compilationPoolSize: 2,
     compilationConcurrency: 1,

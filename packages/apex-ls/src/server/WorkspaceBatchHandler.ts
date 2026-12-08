@@ -537,7 +537,7 @@ function processStoredBatches(
   });
 
   return effect.pipe(
-    Effect.catchAll((error: unknown) =>
+    Effect.catch((error: unknown) =>
       Effect.gen(function* () {
         const errorMessage =
           error instanceof Error ? error.message : String(error);

@@ -911,19 +911,19 @@
     }
   },
   "dependencies": {
-    "@salesforce/apex-language-server-extension-api": "workspace:*",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/sdk-trace-base": "^2.11.0",
+    "@salesforce/apex-language-server-extension-api": "workspace:*",
     "@salesforce/apex-lsp-client": "workspace:*",
     "@salesforce/apex-lsp-compliant-services": "workspace:*",
     "@salesforce/apex-lsp-shared": "workspace:*",
-    "effect": "^3.22.4",
-    "vscode-languageclient": "^9.0.1",
+    "effect": "^4.2.0",
     "vscode-jsonrpc": "^8.2.1",
+    "vscode-languageclient": "^9.0.1",
     "web-worker": "^1.5.0"
   },
   "devDependencies": {
-    "@effect/opentelemetry": "^0.64.0",
+    "@effect/opentelemetry": "^4.2.0",
     "@esbuild-plugins/node-globals-polyfill": "^0.2.3",
     "@esbuild-plugins/node-modules-polyfill": "^0.2.2",
     "@salesforce/apex-tmlanguage": "^2.0.3",

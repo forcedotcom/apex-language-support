@@ -120,7 +120,7 @@ const data = JSON.parse(text) as MyType;
 import * as Schema from 'effect/Schema';
 
 const MyConfigSchema = Schema.Struct({
-  orgs: Schema.Record({ key: Schema.String, value: Schema.String })
+  orgs: Schema.Record(Schema.String, Schema.String)
 });
 
 const data = yield * api.services.FsService.readJSON(filePath, MyConfigSchema);

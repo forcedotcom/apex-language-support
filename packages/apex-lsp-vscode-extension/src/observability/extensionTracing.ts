@@ -112,7 +112,7 @@ export function injectTraceContextFromCurrentEffectSpan<
       ...payload,
       traceContext: `00-${span.traceId}-${span.spanId}-${span.sampled ? '01' : '00'}`,
     })),
-    Effect.catchTag('NoSuchElementException', () => Effect.succeed(payload)),
+    Effect.catchTag('NoSuchElementError', () => Effect.succeed(payload)),
   );
 }
 
@@ -232,7 +232,7 @@ async function buildTracingRuntime(
           ),
         ),
       ),
-      Effect.catchAll((error) =>
+      Effect.catch((error) =>
         Effect.sync(() =>
           logToOutputChannel(
             `Failed to initialize extension-host OTEL tracing: ${formattedError(error)}`,

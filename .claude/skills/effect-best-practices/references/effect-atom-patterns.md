@@ -334,7 +334,7 @@ const localStorageRuntime = Atom.runtime(BrowserKeyValueStore.layerLocalStorage)
 const themeAtom = Atom.kvs({
     runtime: localStorageRuntime,
     key: "app-theme",
-    schema: Schema.Literal("dark", "light", "system"),
+    schema: Schema.Literals(["dark", "light", "system"]),
     defaultValue: () => "system" as const,
 })
 ```

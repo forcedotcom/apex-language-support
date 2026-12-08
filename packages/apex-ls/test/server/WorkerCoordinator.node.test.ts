@@ -24,9 +24,10 @@ import {
   QuerySymbolSubset,
   UpdateSymbolSubset,
   InstallSObjectArtifacts,
+  type WorkerRole,
+  type LoggerInterface,
 } from '@salesforce/apex-lsp-shared';
 import { Effect, Exit, Scope } from 'effect';
-import type { LoggerInterface } from '@salesforce/apex-lsp-shared';
 import type { WorkerTopology } from '../../src/server/WorkerCoordinator';
 type DispatcherResult = ReturnType<typeof makeWorkerDispatcher>;
 import type {
@@ -38,6 +39,8 @@ import type {
 } from '@salesforce/apex-lsp-compliant-services';
 
 const WORKER_ENTRY = path.resolve(__dirname, '../../dist/worker.platform.js');
+const workerLayerFactory = (role: WorkerRole) =>
+  makeNodeWorkerLayer(WORKER_ENTRY, { workerData: { role } });
 
 function createSpyLogger(): LoggerInterface & { messages: string[] } {
   const messages: string[] = [];
@@ -75,7 +78,7 @@ describe('WorkerCoordinator', () => {
     describe('without resource loader', () => {
       let topology: WorkerTopology;
       let logger: ReturnType<typeof createSpyLogger>;
-      let scope: Scope.CloseableScope;
+      let scope: Scope.Closeable;
 
       beforeAll(async () => {
         logger = createSpyLogger();
@@ -85,8 +88,9 @@ describe('WorkerCoordinator', () => {
             poolSize: 1,
             enableResourceLoader: false,
             logger,
+            workerLayerFactory,
           });
-        }).pipe(Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+        });
         topology = await Effect.runPromise(
           Effect.provideService(program, Scope.Scope, scope),
         );
@@ -97,15 +101,15 @@ describe('WorkerCoordinator', () => {
       }, 30_000);
 
       it('spawns data-owner + enrichment pool, ping round-trips on both', async () => {
-        const ping = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
-            new PingWorker({ echo: 'data-owner-ping' }),
+        const dataOwnerResult = await Effect.runPromise(
+          topology.dataOwner.QuerySymbolSubset(
+            new QuerySymbolSubset({ uris: [] }),
           ),
         );
-        expect(ping.echo).toBe('data-owner-ping');
+        expect(dataOwnerResult.entries).toEqual({});
 
         const poolPing = await Effect.runPromise(
-          topology.requestPool.executeEffect(
+          topology.requestPool.PingWorker(
             new PingWorker({ echo: 'pool-ping' }),
           ),
         );
@@ -121,7 +125,7 @@ describe('WorkerCoordinator', () => {
 
       it('data-owner handles QuerySymbolSubset with mock data', async () => {
         const result = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
+          topology.dataOwner.QuerySymbolSubset(
             new QuerySymbolSubset({ uris: ['file:///a.cls', 'file:///b.cls'] }),
           ),
         );
@@ -136,7 +140,7 @@ describe('WorkerCoordinator', () => {
 
       it('returns metadata without symbol entries when requested', async () => {
         const result = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
+          topology.dataOwner.QuerySymbolSubset(
             new QuerySymbolSubset({
               uris: ['file:///a.cls'],
               includeEntries: false,
@@ -151,7 +155,7 @@ describe('WorkerCoordinator', () => {
 
       it('data-owner handles UpdateSymbolSubset and rejects when document not found', async () => {
         const result = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
+          topology.dataOwner.UpdateSymbolSubset(
             new UpdateSymbolSubset({
               uri: 'file:///test.cls',
               documentVersion: 1,
@@ -181,7 +185,7 @@ describe('WorkerCoordinator', () => {
       it('installs sObject artifacts without requiring a source document', async () => {
         const ownerUri = 'apex-sobject://graph/property__c';
         const result = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
+          topology.dataOwner.InstallSObjectArtifacts(
             new InstallSObjectArtifacts({
               artifacts: [
                 {
@@ -204,7 +208,7 @@ describe('WorkerCoordinator', () => {
         expect(result.installed).toBe(1);
 
         const subset = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
+          topology.dataOwner.QuerySymbolSubset(
             new QuerySymbolSubset({ uris: [ownerUri] }),
           ),
         );
@@ -222,7 +226,7 @@ describe('WorkerCoordinator', () => {
 
       it('data-owner rejects UpdateSymbolSubset when detail level is not higher', async () => {
         const result1 = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
+          topology.dataOwner.UpdateSymbolSubset(
             new UpdateSymbolSubset({
               uri: 'file:///test.cls',
               documentVersion: 1,
@@ -258,7 +262,7 @@ describe('WorkerCoordinator', () => {
     describe('with resource loader', () => {
       let topology: WorkerTopology;
       let logger: ReturnType<typeof createSpyLogger>;
-      let scope: Scope.CloseableScope;
+      let scope: Scope.Closeable;
 
       beforeAll(async () => {
         logger = createSpyLogger();
@@ -268,8 +272,9 @@ describe('WorkerCoordinator', () => {
             poolSize: 1,
             enableResourceLoader: true,
             logger,
+            workerLayerFactory,
           });
-        }).pipe(Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+        });
         topology = await Effect.runPromise(
           Effect.provideService(program, Scope.Scope, scope),
         );
@@ -282,12 +287,10 @@ describe('WorkerCoordinator', () => {
       it('spawns optional resource-loader when enabled', async () => {
         expect(topology.resourceLoader).not.toBeNull();
 
-        const ping = await Effect.runPromise(
-          topology.resourceLoader!.executeEffect(
-            new PingWorker({ echo: 'loader-ping' }),
-          ),
+        const namespaces = await Effect.runPromise(
+          topology.resourceLoader!.ResourceLoaderGetStandardNamespaces({}),
         );
-        expect(ping.echo).toBe('loader-ping');
+        expect(namespaces.namespaces).toBeDefined();
 
         expect(logger.messages).toContainEqual(
           expect.stringContaining('Resource loader initialized'),
@@ -309,7 +312,7 @@ describe('WorkerCoordinator', () => {
 
   describe('makeWorkerDispatcher (step 5 + step 6)', () => {
     let topology: WorkerTopology;
-    let scope: Scope.CloseableScope;
+    let scope: Scope.Closeable;
 
     beforeAll(async () => {
       const logger = createSpyLogger();
@@ -319,8 +322,9 @@ describe('WorkerCoordinator', () => {
           poolSize: 1,
           enableResourceLoader: false,
           logger,
+          workerLayerFactory,
         });
-      }).pipe(Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+      });
       topology = await Effect.runPromise(
         Effect.provideService(program, Scope.Scope, scope),
       );
@@ -349,12 +353,12 @@ describe('WorkerCoordinator', () => {
       const logger = createSpyLogger();
       const dispatcher = makeWorkerDispatcher(topology, logger);
 
-      const ping = await Effect.runPromise(
-        topology.dataOwner.executeEffect(
-          new PingWorker({ echo: 'dispatcher-test' }),
+      const queryResult = await Effect.runPromise(
+        topology.dataOwner.QuerySymbolSubset(
+          new QuerySymbolSubset({ uris: [] }),
         ),
       );
-      expect(ping.echo).toBe('dispatcher-test');
+      expect(queryResult.entries).toEqual({});
       expect(dispatcher.isAvailable()).toBe(true);
     });
 
@@ -414,6 +418,7 @@ describe('WorkerCoordinator', () => {
           poolSize: 1,
           enableResourceLoader: false,
           logger,
+          workerLayerFactory,
         });
 
         const dispatcher = makeWorkerDispatcher(topology, logger);
@@ -437,7 +442,7 @@ describe('WorkerCoordinator', () => {
         );
 
         expect(result.processedCount).toBe(2);
-      }).pipe(Effect.scoped, Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+      }).pipe(Effect.scoped);
 
       await Effect.runPromise(program);
     }, 120_000);

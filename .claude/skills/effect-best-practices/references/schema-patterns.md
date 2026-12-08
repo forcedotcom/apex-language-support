@@ -67,7 +67,7 @@ export const User = Schema.Struct({
     email: Schema.String,
     name: Schema.String,
     organizationId: OrganizationId,
-    role: Schema.Literal("admin", "member", "viewer"),
+    role: Schema.Literals(["admin", "member", "viewer"]),
     createdAt: Schema.DateTimeUtc,
     updatedAt: Schema.DateTimeUtc,
 })
@@ -91,7 +91,7 @@ export const CreateUserInput = Schema.Struct({
     ),
     organizationId: OrganizationId,
     role: Schema.optionalWith(
-        Schema.Literal("admin", "member", "viewer"),
+        Schema.Literals(["admin", "member", "viewer"]),
         { default: () => "member" as const }
     ),
 })
@@ -99,7 +99,7 @@ export type CreateUserInput = Schema.Schema.Type<typeof CreateUserInput>
 
 export const UpdateUserInput = Schema.Struct({
     name: Schema.optional(Schema.String.pipe(Schema.minLength(1))),
-    role: Schema.optional(Schema.Literal("admin", "member", "viewer")),
+    role: Schema.optional(Schema.Literals(["admin", "member", "viewer"])),
 })
 export type UpdateUserInput = Schema.Schema.Type<typeof UpdateUserInput>
 ```
@@ -177,7 +177,7 @@ export class User extends Schema.Class<User>("User")({
     id: UserId,
     email: Schema.String,
     name: Schema.String,
-    role: Schema.Literal("admin", "member", "viewer"),
+    role: Schema.Literals(["admin", "member", "viewer"]),
     createdAt: Schema.DateTimeUtc,
 }) {
     get isAdmin(): boolean {
@@ -246,7 +246,7 @@ Use `Schema.optional` and `Schema.optionalWith`:
 ```typescript
 export const UserPreferences = Schema.Struct({
     // Optional, undefined if not provided
-    theme: Schema.optional(Schema.Literal("light", "dark")),
+    theme: Schema.optional(Schema.Literals(["light", "dark"])),
 
     // Optional with default value
     language: Schema.optionalWith(Schema.String, { default: () => "en" }),
@@ -263,14 +263,14 @@ export const UserPreferences = Schema.Struct({
 
 ```typescript
 // Simple union
-export const PaymentMethod = Schema.Union(
+export const PaymentMethod = Schema.Union([
     Schema.Literal("card"),
     Schema.Literal("bank_transfer"),
     Schema.Literal("crypto"),
-)
+])
 
 // Discriminated union (tagged)
-export const PaymentDetails = Schema.Union(
+export const PaymentDetails = Schema.Union([
     Schema.Struct({
         _tag: Schema.Literal("Card"),
         cardNumber: Schema.String,
@@ -285,9 +285,9 @@ export const PaymentDetails = Schema.Union(
     Schema.Struct({
         _tag: Schema.Literal("Crypto"),
         walletAddress: Schema.String,
-        network: Schema.Literal("ethereum", "bitcoin", "solana"),
+        network: Schema.Literals(["ethereum", "bitcoin", "solana"]),
     }),
-)
+])
 export type PaymentDetails = Schema.Schema.Type<typeof PaymentDetails>
 
 // Usage with match
@@ -307,7 +307,7 @@ const processPayment = (details: PaymentDetails) => {
 
 ```typescript
 // Use Literal for small, fixed sets
-export const UserRole = Schema.Literal("admin", "member", "viewer")
+export const UserRole = Schema.Literals(["admin", "member", "viewer"])
 export type UserRole = Schema.Schema.Type<typeof UserRole>
 
 // Use Enums for larger sets or when you need runtime values

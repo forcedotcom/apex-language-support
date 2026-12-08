@@ -25,7 +25,7 @@ import { Schema } from 'effect';
 
 export const MAX_SOBJECT_WIRE_BYTES = 5 * 1024 * 1024;
 
-const NonEmptyWireString = Schema.NonEmptyTrimmedString;
+const NonEmptyWireString = Schema.Trimmed.check(Schema.isNonEmpty());
 
 export function isWithinSObjectWireLimit(value: unknown): boolean {
   try {
@@ -95,17 +95,18 @@ export const MissingArtifactPayloadSchema = Schema.Struct({
   identifierType: Schema.Literal('sobject'),
   name: NonEmptyWireString,
   describe: SObjectDescribeSchema,
-}).pipe(
-  Schema.filter(isWithinSObjectWireLimit, {
-    message: () =>
-      `SObject artifact exceeds the ${MAX_SOBJECT_WIRE_BYTES}-byte wire limit`,
-  }),
+}).check(
+  Schema.makeFilter((value) =>
+    isWithinSObjectWireLimit(value)
+      ? undefined
+      : `SObject artifact exceeds the ${MAX_SOBJECT_WIRE_BYTES}-byte wire limit`,
+  ),
 );
 export type WireMissingArtifactPayload = Schema.Schema.Type<
   typeof MissingArtifactPayloadSchema
 >;
 
-export const FindMissingArtifactResultSchema = Schema.Union(
+export const FindMissingArtifactResultSchema = Schema.Union([
   Schema.Struct({
     artifacts: Schema.Array(MissingArtifactPayloadSchema),
     opened: Schema.optional(Schema.Array(Schema.String)),
@@ -113,7 +114,7 @@ export const FindMissingArtifactResultSchema = Schema.Union(
   Schema.Struct({ opened: Schema.Array(Schema.String) }),
   Schema.Struct({ notFound: Schema.Literal(true) }),
   Schema.Struct({ accepted: Schema.Literal(true) }),
-);
+]);
 export type WireFindMissingArtifactResult = Schema.Schema.Type<
   typeof FindMissingArtifactResultSchema
 >;
@@ -134,13 +135,13 @@ const LocationSchema = Schema.Struct({
 export const WireTypeReferenceSchema = Schema.Struct({
   name: Schema.String,
   location: LocationSchema,
-  context: Schema.Union(Schema.String, Schema.Number),
+  context: Schema.Union([Schema.String, Schema.Number]),
   qualifier: Schema.optional(Schema.String),
   qualifierLocation: Schema.optional(LocationSchema),
   memberLocation: Schema.optional(LocationSchema),
   parentContext: Schema.optional(Schema.String),
   isResolved: Schema.optional(Schema.Boolean),
-  access: Schema.optional(Schema.Literal('read', 'write', 'readwrite')),
+  access: Schema.optional(Schema.Literals(['read', 'write', 'readwrite'])),
 });
 export type WireTypeReference = Schema.Schema.Type<
   typeof WireTypeReferenceSchema
@@ -148,9 +149,9 @@ export type WireTypeReference = Schema.Schema.Type<
 
 export const WireSearchHintSchema = Schema.Struct({
   searchPatterns: Schema.Array(Schema.String),
-  priority: Schema.Literal('exact', 'high', 'medium', 'low'),
+  priority: Schema.Literals(['exact', 'high', 'medium', 'low']),
   reasoning: Schema.String,
-  expectedFileType: Schema.Literal('class', 'trigger'),
+  expectedFileType: Schema.Literals(['class', 'trigger']),
   namespace: Schema.optional(Schema.String),
   fallbackPatterns: Schema.optional(Schema.Array(Schema.String)),
   confidence: Schema.Number,
@@ -158,7 +159,7 @@ export const WireSearchHintSchema = Schema.Struct({
 export type WireSearchHint = Schema.Schema.Type<typeof WireSearchHintSchema>;
 
 export const WireResolvedQualifierSchema = Schema.Struct({
-  type: Schema.Literal('class', 'interface', 'enum', 'variable', 'unknown'),
+  type: Schema.Literals(['class', 'interface', 'enum', 'variable', 'unknown']),
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
   isStatic: Schema.Boolean,
@@ -192,7 +193,7 @@ export const WireSemanticArtifactProvenanceSchema = Schema.Struct({
   referenceIdentity: Schema.String,
   resolvedSymbolId: Schema.optional(Schema.String),
   resolvedTypeId: Schema.optional(Schema.String),
-  parseCompleteness: Schema.Literal('complete', 'incomplete', 'unknown'),
+  parseCompleteness: Schema.Literals(['complete', 'incomplete', 'unknown']),
 });
 export type WireSemanticArtifactProvenance = Schema.Schema.Type<
   typeof WireSemanticArtifactProvenanceSchema
@@ -205,7 +206,7 @@ export const WireIdentifierSpecSchema = Schema.Struct({
   // identifiers without provenance before they can trigger artifact loading.
   provenance: Schema.optional(WireSemanticArtifactProvenanceSchema),
   identifierType: Schema.optional(
-    Schema.Literal('sobject', 'apex-class', 'trigger'),
+    Schema.Literals(['sobject', 'apex-class', 'trigger']),
   ),
   allowSObjectPlaceholder: Schema.optional(Schema.Boolean),
   typeReference: Schema.optional(WireTypeReferenceSchema),

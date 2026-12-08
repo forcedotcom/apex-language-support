@@ -125,7 +125,7 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       // This ensures validators are registered before first use
       Effect.runPromise(
         initializeValidators().pipe(
-          Effect.catchAll((error) =>
+          Effect.catch((error) =>
             Effect.gen(function* () {
               logger.warn(
                 () =>
@@ -197,7 +197,7 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
     const logger = this.logger;
     return Effect.gen(function* () {
       // Yield control before starting compilation
-      yield* Effect.yieldNow();
+      yield* Effect.yieldNow;
 
       const compilerService = new CompilerService();
       let result:
@@ -828,7 +828,7 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
 
           // Yield after every batchSize symbols
           if ((i + 1) % batchSize === 0 && i + 1 < fileSymbols.length) {
-            yield* Effect.yieldNow();
+            yield* Effect.yieldNow;
           }
         }
 
@@ -867,7 +867,7 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
           symbolTable,
           options,
         ).pipe(
-          Effect.catchAll((error) =>
+          Effect.catch((error) =>
             Effect.gen(function* () {
               const errorMessage =
                 error instanceof Error ? error.message : String(error);

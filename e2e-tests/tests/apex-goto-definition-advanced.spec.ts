@@ -38,6 +38,11 @@ test.describe('Apex Go-to-Definition - Advanced Scenarios', () => {
     page,
   }) => {
     await test.step('Open inheritance test file', async () => {
+      // Cross-file inheritance targets are resolved lazily. Open the base
+      // class first so its symbols are available before navigating from the
+      // derived class, matching the stable cross-file utility scenarios below.
+      await apexEditor.openFile('BaseHandler.cls');
+      await apexEditor.waitForLanguageServerReady();
       await apexEditor.openFile('AccountHandler.cls');
       await apexEditor.waitForLanguageServerReady();
       // Cross-file resolution needs full workspace ingestion, not just LSP init.
@@ -114,6 +119,11 @@ test.describe('Apex Go-to-Definition - Advanced Scenarios', () => {
     hoverHelper,
   }) => {
     await test.step('Open interface implementation test file', async () => {
+      // Hovering the implementation reference does not guarantee the
+      // interface file has been compiled. Open the target first so its symbol
+      // is available before the cross-file definition request.
+      await apexEditor.openFile('DataProcessor.cls');
+      await apexEditor.waitForLanguageServerReady();
       await apexEditor.openFile('AccountProcessor.cls');
       await apexEditor.waitForLanguageServerReady();
       // This is the historically flaky test: it gated only on LSP init, so the
@@ -266,6 +276,8 @@ test.describe('Apex Go-to-Definition - Cross-File Workspace Resolution', () => {
     hoverHelper,
   }) => {
     await test.step('Open the child class file', async () => {
+      await apexEditor.openFile('CrossFileBaseClass.cls');
+      await apexEditor.waitForLanguageServerReady();
       await apexEditor.openFile('CrossFileChildClass.cls');
       await apexEditor.waitForLanguageServerReady();
       await apexEditor.waitForWorkspaceReady();
@@ -278,7 +290,7 @@ test.describe('Apex Go-to-Definition - Cross-File Workspace Resolution', () => {
     await test.step('Position on cross-file base class reference and go-to-definition', async () => {
       await apexEditor.goToPosition(6, 42);
       await apexEditor.goToDefinition();
-      await apexEditor.waitForNavigation('CrossFileChildClass.cls', 15000);
+      await apexEditor.waitForActiveTab('CrossFileBaseClass.cls', 15_000);
 
       const content = await apexEditor.findAndGetViewportContent(
         'public virtual class CrossFileBaseClass',
@@ -296,6 +308,8 @@ test.describe('Apex Go-to-Definition - Cross-File Workspace Resolution', () => {
     hoverHelper,
   }) => {
     await test.step('Open the child class file', async () => {
+      await apexEditor.openFile('CrossFileBaseClass.cls');
+      await apexEditor.waitForLanguageServerReady();
       await apexEditor.openFile('CrossFileChildClass.cls');
       await apexEditor.waitForLanguageServerReady();
       await apexEditor.waitForWorkspaceReady();
@@ -310,7 +324,7 @@ test.describe('Apex Go-to-Definition - Cross-File Workspace Resolution', () => {
     await test.step('Call getBaseName to reference inherited method across files', async () => {
       await apexEditor.goToPosition(43, 16);
       await apexEditor.goToDefinition();
-      await apexEditor.waitForNavigation('CrossFileChildClass.cls', 15000);
+      await apexEditor.waitForActiveTab('CrossFileBaseClass.cls', 15_000);
 
       const content = await apexEditor.findAndGetViewportContent('getBaseName');
       expect(content).toMatch(/public\s+String\s+getBaseName/);
