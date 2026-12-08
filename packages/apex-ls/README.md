@@ -305,6 +305,11 @@ Effect's ESM export conditions (`import`, `module`, and `default`) and bundle
 the resolved modules into those CommonJS artifacts; do not remove those
 conditions merely because the output format is CJS.
 
+During extension development, the bundled desktop server is the default. Set
+`APEX_LS_DEBUG_USE_INDIVIDUAL_FILES=true` only to launch the individual Node
+build for debugging with an ESM-aware loader; its extensionless ESM imports do
+not resolve with Node's standard ESM loader.
+
 The Node worker also forces the parser's ANTLR dependency to its CommonJS entry.
 This prevents ANTLR's ESM-only `createRequire(import.meta.url)` path from being
 emitted into the CommonJS worker bundle. Browser worker bundles remain IIFEs

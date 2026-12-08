@@ -184,10 +184,32 @@ export function clearRawWorkers(): void {
 export interface BrowserWorkerLike {
   postMessage(data: unknown, transfer?: unknown[]): void;
   addEventListener(
-    type: 'message',
-    listener: (event: { data: unknown }) => void,
+    type: 'error',
+    listener: (event: {
+      message?: string;
+      error?: unknown;
+      filename?: string;
+      lineno?: number;
+      colno?: number;
+    }) => void,
   ): void;
 }
+
+const describeWorkerProtocolFailure = (value: unknown): string => {
+  if (value instanceof Error) {
+    return value.stack ?? `${value.name}: ${value.message}`;
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(describeWorkerProtocolFailure).join(', ')}]`;
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>);
+    return `{${entries
+      .map(([key, entry]) => `${key}: ${describeWorkerProtocolFailure(entry)}`)
+      .join(', ')}}`;
+  }
+  return String(value);
+};
 
 /**
  * Minimal MessagePort interface — avoids DOM lib dependency in Node tsconfig.
@@ -214,51 +236,79 @@ export interface BrowserWorkerBootstrapOptions {
   readonly compilationPoolSize?: number;
   readonly compilationConcurrency?: number;
   readonly workerPlatformUrl?: string;
+  readonly logger?: LoggerInterface;
 }
 
 function browserWorkerLayer(
-  blobUrl: string,
+  workerUrl: string,
   bootstrap: BrowserWorkerBootstrapOptions,
   BrowserWorker: typeof import('@effect/platform-browser/BrowserWorker'),
   W: new (url: string | URL) => BrowserWorkerLike,
   MC: new () => { port1: BrowserMessagePort; port2: BrowserMessagePort },
 ): Layer.Layer<Worker.WorkerPlatform | Worker.Spawner> {
   return BrowserWorker.layer((_id: number) => {
-    const rawWorker = new W(blobUrl);
+    const { logger, ...workerBootstrap } = bootstrap;
+    let rawWorker: BrowserWorkerLike;
+    try {
+      rawWorker = new W(workerUrl);
+    } catch (error) {
+      logger?.error(
+        `[WorkerCoordinator] Browser ${bootstrap.role ?? 'unknown'} worker construction failed: ` +
+          describeWorkerProtocolFailure(error),
+      );
+      throw error;
+    }
+    rawWorker.addEventListener('error', (event) => {
+      // Effect routes worker protocol failures through the MessagePort, but a
+      // browser syntax/load failure happens before that channel is available.
+      // Surface it in the coordinator worker's console so extension hosts and
+      // Web E2E runs expose the actual startup fault.
+      logger?.error(
+        `[WorkerCoordinator] Browser ${bootstrap.role ?? 'unknown'} worker failed: ` +
+          (event.message ?? String(event.error ?? 'unknown error')) +
+          ` (${event.filename ?? 'unknown source'}:${event.lineno ?? 0}:${event.colno ?? 0})`,
+      );
+    });
     const mcEffect = new MC();
     const mcAssist = new MC();
+    mcAssist.port1.start();
+    mcEffect.port1.start();
 
-    rawWorker.postMessage(
-      {
-        _tag: 'WorkerPortsInit',
-        effectPort: mcEffect.port2,
-        assistPort: mcAssist.port2,
-        ...bootstrap,
-      },
-      [mcEffect.port2, mcAssist.port2],
-    );
+    try {
+      rawWorker.postMessage(
+        {
+          _tag: 'WorkerPortsInit',
+          effectPort: mcEffect.port2,
+          assistPort: mcAssist.port2,
+          ...workerBootstrap,
+        },
+        [mcEffect.port2, mcAssist.port2],
+      );
+    } catch (error) {
+      logger?.error(
+        `[WorkerCoordinator] Browser ${bootstrap.role ?? 'unknown'} WorkerPortsInit transfer failed: ` +
+          describeWorkerProtocolFailure(error),
+      );
+      throw error;
+    }
     browserAssistancePorts.push(mcAssist.port1);
 
     return mcEffect.port1 as never;
   });
 }
 
-function withBlobUrlCleanup(
-  layer: Layer.Layer<Worker.WorkerPlatform | Worker.Spawner>,
-  blobUrls: ReadonlyArray<string>,
-): Layer.Layer<Worker.WorkerPlatform | Worker.Spawner> {
-  return Layer.merge(
-    layer,
-    Layer.effectDiscard(
-      Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          for (const blobUrl of blobUrls) {
-            URL.revokeObjectURL(blobUrl);
-          }
-        }),
-      ),
-    ),
-  );
+function rebaseWorkerUrlToCoordinatorOrigin(workerScriptUrl: string): string {
+  const coordinatorOrigin = (globalThis as any).location?.origin as
+    string | undefined;
+  if (!coordinatorOrigin || coordinatorOrigin === 'null') {
+    return workerScriptUrl;
+  }
+
+  const extensionUrl = new URL(workerScriptUrl);
+  return new URL(
+    `${extensionUrl.pathname}${extensionUrl.search}${extensionUrl.hash}`,
+    coordinatorOrigin,
+  ).href;
 }
 
 /**
@@ -278,20 +328,14 @@ export async function makeBrowserWorkerLayer(
 ): Promise<Layer.Layer<Worker.WorkerPlatform | Worker.Spawner>> {
   const BrowserWorker = await import('@effect/platform-browser/BrowserWorker');
 
-  // Fetch the script and create a blob URL so the sub-worker shares the same
-  // origin as the parent (server.web.js). Direct HTTP URLs fail with a
-  // SecurityError when the parent runs from a different-origin blob context
-  // (e.g. VS Code web extension subdomain isolation).
+  // Validate that the extension asset is reachable before spawning a worker.
   const response = await fetch(workerScriptUrl);
   if (!response.ok) {
     throw new Error(
       `Unable to load browser worker bundle ${workerScriptUrl}: ${response.status} ${response.statusText}`,
     );
   }
-  const scriptText = await response.text();
-  const blobUrl = URL.createObjectURL(
-    new Blob([scriptText], { type: 'application/javascript' }),
-  );
+  await response.text();
 
   const W = (globalThis as any).Worker as new (
     url: string | URL,
@@ -301,9 +345,12 @@ export async function makeBrowserWorkerLayer(
     port1: BrowserMessagePort;
     port2: BrowserMessagePort;
   };
-  return withBlobUrlCleanup(
-    browserWorkerLayer(blobUrl, bootstrap, BrowserWorker, W, MC),
-    [blobUrl],
+  return browserWorkerLayer(
+    rebaseWorkerUrlToCoordinatorOrigin(workerScriptUrl),
+    bootstrap,
+    BrowserWorker,
+    W,
+    MC,
   );
 }
 
@@ -312,6 +359,7 @@ export async function makeBrowserWorkerLayerFactory(
   options: {
     readonly compilationPoolSize: number;
     readonly compilationConcurrency: number;
+    readonly logger?: LoggerInterface;
   },
 ): Promise<
   (role: WorkerRole) => Layer.Layer<Worker.WorkerPlatform | Worker.Spawner>
@@ -324,10 +372,16 @@ export async function makeBrowserWorkerLayerFactory(
     );
   }
 
-  const workerScript = await workerResponse.text();
-  const workerBlobUrl = URL.createObjectURL(
-    new Blob([workerScript], { type: 'application/javascript' }),
-  );
+  // Keep the fetch as an early reachability check. VS Code Web runs the
+  // coordinator under a virtual `v--…localhost` origin but injects extension
+  // asset URLs under plain `localhost`; direct construction from the injected
+  // URL is therefore cross-origin. A blob worker is rejected by the host's
+  // worker isolation policy. Rebase the extension asset path onto the
+  // coordinator's own virtual origin so the child is same-origin without a
+  // blob indirection.
+  await workerResponse.text();
+  const sameOriginWorkerUrl =
+    rebaseWorkerUrlToCoordinatorOrigin(workerScriptUrl);
   const W = (globalThis as any).Worker as new (
     url: string | URL,
   ) => BrowserWorkerLike;
@@ -337,20 +391,20 @@ export async function makeBrowserWorkerLayerFactory(
   };
 
   return (role) =>
-    withBlobUrlCleanup(
-      browserWorkerLayer(
-        workerBlobUrl,
-        {
-          role,
-          compilationPoolSize: options.compilationPoolSize,
-          compilationConcurrency: options.compilationConcurrency,
-          ...(role === 'dataOwner' ? { workerPlatformUrl: workerBlobUrl } : {}),
-        },
-        BrowserWorker,
-        W,
-        MC,
-      ),
-      [workerBlobUrl],
+    browserWorkerLayer(
+      sameOriginWorkerUrl,
+      {
+        role,
+        compilationPoolSize: options.compilationPoolSize,
+        compilationConcurrency: options.compilationConcurrency,
+        logger: options.logger,
+        ...(role === 'dataOwner'
+          ? { workerPlatformUrl: sameOriginWorkerUrl }
+          : {}),
+      },
+      BrowserWorker,
+      W,
+      MC,
     );
 }
 

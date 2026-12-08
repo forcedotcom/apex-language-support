@@ -2993,6 +2993,7 @@ export class LCSAdapter {
           makeBrowserWorkerLayerFactory(workerUrl, {
             compilationPoolSize,
             compilationConcurrency,
+            logger: adapter.logger,
           }),
         );
 
