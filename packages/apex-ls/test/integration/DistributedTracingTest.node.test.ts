@@ -19,7 +19,9 @@
  */
 
 import * as http from 'http';
+import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
+import * as Exit from 'effect/Exit';
 import {
   initWorkerTracing,
   getActiveWorkerTraceContextEffect,
@@ -207,6 +209,20 @@ describe('withExtractedTraceContext()', () => {
     expect(orphanSpan).toBeDefined();
     expect(orphanSpan?.parentSpanId).toBeUndefined(); // No parent
   }, 30_000);
+
+  it('preserves typed failures while tracing is enabled', async () => {
+    const spanCollectorUrl = `http://127.0.0.1:${collectorPort}`;
+    await initWorkerTracing(spanCollectorUrl, 'test-worker-typed-failure');
+
+    const exit = await Effect.runPromise(
+      Effect.exit(withExtractedTraceContext({}, Effect.fail('expected'))),
+    );
+
+    expect(Exit.isFailure(exit)).toBe(true);
+    if (Exit.isFailure(exit)) {
+      expect(Cause.squash(exit.cause)).toBe('expected');
+    }
+  });
 
   it('uses the coordinator parent for every worker role', async () => {
     const spanCollectorUrl = `http://127.0.0.1:${collectorPort}`;

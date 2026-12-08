@@ -90,7 +90,7 @@ function docEvent(uri: string, version: number, text: string) {
 
 describe('document lifecycle through the worker topology (W-23631139)', () => {
   let logger: LoggerInterface;
-  let scope: Scope.CloseableScope | undefined;
+  let scope: Scope.Closeable | undefined;
   let dispatcher: Dispatcher;
 
   const storedContent = async (

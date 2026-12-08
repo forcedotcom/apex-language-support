@@ -513,10 +513,10 @@ Tests include comprehensive logging:
 
 ### Browser Diagnostics
 
-To print browser console errors, failed network responses, and terse LSP
-request/response messages, set `E2E_APEX_DIAGNOSTICS=1`. This supplements the
-normal captured-error assertions and is useful when diagnosing Web worker and
-language-server request failures.
+For Web tests, set `E2E_APEX_DIAGNOSTICS=1` to print browser console errors and
+failed network responses, and to enable debug-level Apex logs plus verbose LSP
+server tracing. This supplements the normal captured-error assertions and is
+useful when diagnosing Web worker and language-server request failures.
 
 ```bash
 E2E_APEX_DIAGNOSTICS=1 pnpm run test:e2e
@@ -596,7 +596,7 @@ Tests provide real-time console output with:
 - `VSCODE_DESKTOP` - Set when running desktop (Electron) tests
 - `E2E_SEQUENTIAL` - Run tests sequentially (used for `--last-failed` retry step)
 - `E2E_NO_RETRIES` - Disable Playwright retries (used for try-run in CI)
-- `E2E_APEX_DIAGNOSTICS=1` - Print browser console errors and failed network responses as they occur
+- `E2E_APEX_DIAGNOSTICS=1` - For Web tests, print browser console errors and failed network responses, and enable debug-level Apex logs plus verbose server tracing
 
 ---
 

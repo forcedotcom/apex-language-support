@@ -18,6 +18,7 @@ import { layerJson as OtlpSerializationLayer } from 'effect/observability/OtlpSe
 import * as EffectTracer from 'effect/Tracer';
 import { layer as FetchHttpClientLayer } from 'effect/http/FetchHttpClient';
 import * as Effect from 'effect/Effect';
+import * as Exit from 'effect/Exit';
 import * as Layer from 'effect/Layer';
 import * as ManagedRuntime from 'effect/ManagedRuntime';
 import { context, propagation } from '@opentelemetry/api';
@@ -133,13 +134,28 @@ export function getWorkerTracerRuntime():
  * @returns A function that provides the tracer layer to an Effect
  */
 export function provideWorkerTracing<A, E>() {
-  return (effect: Effect.Effect<A, E, never>): Effect.Effect<A, E, never> => {
-    const runtime = getWorkerTracerRuntime();
-    if (!runtime) {
-      return effect;
-    }
-    return Effect.promise(() => runtime.runPromise(effect));
-  };
+  return (effect: Effect.Effect<A, E, never>): Effect.Effect<A, E, never> =>
+    runWithWorkerTracer(effect);
+}
+
+/**
+ * Run an effect in the worker tracer runtime without collapsing its typed
+ * failure channel into a rejected Promise defect.
+ */
+function runWithWorkerTracer<A, E>(
+  effect: Effect.Effect<A, E, never>,
+): Effect.Effect<A, E, never> {
+  const runtime = getWorkerTracerRuntime();
+  return runtime
+    ? Effect.promise(() => runtime.runPromiseExit(effect)).pipe(
+        Effect.flatMap(
+          Exit.match({
+            onSuccess: Effect.succeed,
+            onFailure: Effect.failCause,
+          }),
+        ),
+      )
+    : effect;
 }
 
 /**
@@ -192,9 +208,8 @@ export function withExtractedTraceContext<A, E>(
   effect: Effect.Effect<A, E, never>,
 ): Effect.Effect<A, E, never> {
   if (!request.traceContext) {
-    // No trace context in request - run normally
-    const runtime = getWorkerTracerRuntime();
-    return runtime ? Effect.promise(() => runtime.runPromise(effect)) : effect;
+    // No coordinator parent: run in the worker tracer runtime without one.
+    return runWithWorkerTracer(effect);
   }
 
   // Parse W3C traceparent format: 00-{traceId}-{spanId}-{flags}
@@ -206,10 +221,7 @@ export function withExtractedTraceContext<A, E>(
         'warning',
         `[traceContext] Invalid traceparent format: ${request.traceContext}`,
       );
-      const runtime = getWorkerTracerRuntime();
-      return runtime
-        ? Effect.promise(() => runtime.runPromise(effect))
-        : effect;
+      return runWithWorkerTracer(effect);
     }
 
     const [, traceId, spanId, flagsHex] = parts;
@@ -231,15 +243,11 @@ export function withExtractedTraceContext<A, E>(
     });
 
     // Apply the worker-lifetime tracer and set the coordinator parent span.
-    const runtime = getWorkerTracerRuntime();
     const effectWithParent = Effect.withParentSpan(effect, parentSpan);
-    return runtime
-      ? Effect.promise(() => runtime.runPromise(effectWithParent))
-      : effectWithParent;
+    return runWithWorkerTracer(effectWithParent);
   } catch (error) {
-    // Trace context extraction failed - run effect normally
+    // Trace context extraction failed: run in the worker tracer runtime without a parent.
     getLogger().log('error', `Failed to extract trace context: ${error}`);
-    const runtime = getWorkerTracerRuntime();
-    return runtime ? Effect.promise(() => runtime.runPromise(effect)) : effect;
+    return runWithWorkerTracer(effect);
   }
 }

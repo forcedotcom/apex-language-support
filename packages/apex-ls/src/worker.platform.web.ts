@@ -462,32 +462,42 @@ function makeCompilationWorkerPoolLayer(data: WorkerPortsInit) {
 
   return Layer.effect(
     CompilationWorkerPool,
-    withCompilationWorkerStartupTimeout(
-      Effect.gen(function* () {
-        const protocol = yield* RpcClient.makeProtocolWorker({
-          size: poolSize,
-          concurrency,
-        }).pipe(
-          Effect.provide(
-            RpcWorker.layerInitialMessage(
-              InitializeCompilationWorker,
-              Effect.succeed(new InitializeCompilationWorker({})),
+    Effect.suspend(() => {
+      let initializedWorkers = 0;
+      return withCompilationWorkerStartupTimeout(
+        Effect.gen(function* () {
+          const protocol = yield* RpcClient.makeProtocolWorker({
+            size: poolSize,
+            concurrency,
+          }).pipe(
+            Effect.provide(
+              RpcWorker.layerInitialMessage(
+                InitializeCompilationWorker,
+                Effect.succeed(new InitializeCompilationWorker({})),
+              ),
             ),
-          ),
-        );
-        const client = yield* RpcClient.make(CompilationWorkerRpcGroup).pipe(
-          Effect.provideService(RpcClient.Protocol, protocol),
-        );
-        yield* Effect.forEach(
-          Array.from({ length: poolSize }),
-          () => client.InitializeCompilationWorker({}),
-          { concurrency: 'unbounded' },
-        );
-        return fromCompilationWorkerRpcClient(client, poolSize, concurrency);
-      }),
-      () => poolSize,
-      poolSize,
-    ).pipe(Effect.provide(BrowserWorker.layer(spawnCompilerWorker))),
+          );
+          const client = yield* RpcClient.make(CompilationWorkerRpcGroup).pipe(
+            Effect.provideService(RpcClient.Protocol, protocol),
+          );
+          yield* Effect.forEach(
+            Array.from({ length: poolSize }),
+            () =>
+              client.InitializeCompilationWorker({}).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    initializedWorkers += 1;
+                  }),
+                ),
+              ),
+            { concurrency: 'unbounded' },
+          );
+          return fromCompilationWorkerRpcClient(client, poolSize, concurrency);
+        }),
+        () => initializedWorkers,
+        poolSize,
+      ).pipe(Effect.provide(BrowserWorker.layer(spawnCompilerWorker)));
+    }),
   );
 }
 

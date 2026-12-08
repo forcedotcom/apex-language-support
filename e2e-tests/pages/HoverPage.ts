@@ -33,10 +33,12 @@ export class HoverPage extends BasePage {
 
   constructor(page: Page) {
     super(page);
-    // Monaco retains hidden hover widgets for inactive editors. Restrict reads
-    // to visible hover widgets, but do not rely on a workbench-specific active
-    // editor wrapper: VS Code Web changes that wrapper while panels open.
-    this.hoverWidget = page.locator('.monaco-hover:visible');
+    // Monaco retains hidden hover widgets for inactive editors. Scope all
+    // reads to the visible editor in the active group so first() cannot bind to
+    // a stale diagnostic or semantic hover from another editor instance.
+    this.hoverWidget = page.locator(
+      '.editor-group-container.active .monaco-editor:visible .monaco-hover:visible',
+    );
     this.hoverContent = this.hoverWidget.locator(
       '.monaco-hover-content, .hover-contents',
     );
@@ -132,11 +134,19 @@ export class HoverPage extends BasePage {
         (await contentEl.textContent()) ||
         '';
       if (content.trim().length > 0) return content;
-      // Fallback: use page.evaluate to find tooltip in DOM (handles shadow DOM, etc.)
+      // Fallback: find the hover in the active editor (handles shadow DOM, etc.)
       content =
         (await this.page.evaluate(() => {
+          const editors = Array.from(
+            document.querySelectorAll(
+              '.editor-group-container.active .monaco-editor',
+            ),
+          );
+          const activeEditor = editors.find(
+            (editor) => (editor as HTMLElement).offsetParent !== null,
+          );
           const el = Array.from(
-            document.querySelectorAll('.monaco-hover'),
+            activeEditor?.querySelectorAll('.monaco-hover') ?? [],
           ).find((hover) => (hover as HTMLElement).offsetParent !== null);
           return el ? (el as HTMLElement).innerText : '';
         })) || '';

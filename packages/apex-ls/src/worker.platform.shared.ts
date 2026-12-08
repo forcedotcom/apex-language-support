@@ -5546,9 +5546,9 @@ export const requestPoolWorkerHandlers = {
 export const initializeWorker = workerHandlers.WorkerInit;
 
 /**
- * Every decoded coordinator request enters through this table. Wrap the whole
- * table once so data-owner, compilation, resource-loader, and request-pool
- * workers all extract and use the same parent-context contract.
+ * Wrap every decoded coordinator request served by this shared table once so
+ * its roles use the same parent-context contract. Role-specific handlers
+ * outside this table use the same tracing helper at their own boundary.
  */
 export const handlers = Object.fromEntries(
   Object.entries(workerHandlers).map(([tag, untypedHandler]) => {

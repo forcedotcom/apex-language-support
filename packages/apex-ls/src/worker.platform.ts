@@ -492,36 +492,46 @@ const CompilationWorkerPoolLive =
   runtimeWorkerData?.role === 'dataOwner'
     ? Layer.effect(
         CompilationWorkerPool,
-        withCompilationWorkerStartupTimeout(
-          Effect.gen(function* () {
-            const protocol = yield* RpcClient.makeProtocolWorker({
-              size: compilationPoolSize,
-              concurrency: compilationConcurrency,
-            }).pipe(
-              Effect.provide(
-                RpcWorker.layerInitialMessage(
-                  InitializeCompilationWorker,
-                  Effect.succeed(new InitializeCompilationWorker({})),
+        Effect.suspend(() => {
+          let initializedWorkers = 0;
+          return withCompilationWorkerStartupTimeout(
+            Effect.gen(function* () {
+              const protocol = yield* RpcClient.makeProtocolWorker({
+                size: compilationPoolSize,
+                concurrency: compilationConcurrency,
+              }).pipe(
+                Effect.provide(
+                  RpcWorker.layerInitialMessage(
+                    InitializeCompilationWorker,
+                    Effect.succeed(new InitializeCompilationWorker({})),
+                  ),
                 ),
-              ),
-            );
-            const client = yield* RpcClient.make(
-              CompilationWorkerRpcGroup,
-            ).pipe(Effect.provideService(RpcClient.Protocol, protocol));
-            yield* Effect.forEach(
-              Array.from({ length: compilationPoolSize }),
-              () => client.InitializeCompilationWorker({}),
-              { concurrency: 'unbounded' },
-            );
-            return fromCompilationWorkerRpcClient(
-              client,
-              compilationPoolSize,
-              compilationConcurrency,
-            );
-          }),
-          () => compilationPoolSize,
-          compilationPoolSize,
-        ).pipe(Effect.provide(NodeWorker.layer(spawnCompilerWorker))),
+              );
+              const client = yield* RpcClient.make(
+                CompilationWorkerRpcGroup,
+              ).pipe(Effect.provideService(RpcClient.Protocol, protocol));
+              yield* Effect.forEach(
+                Array.from({ length: compilationPoolSize }),
+                () =>
+                  client.InitializeCompilationWorker({}).pipe(
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        initializedWorkers += 1;
+                      }),
+                    ),
+                  ),
+                { concurrency: 'unbounded' },
+              );
+              return fromCompilationWorkerRpcClient(
+                client,
+                compilationPoolSize,
+                compilationConcurrency,
+              );
+            }),
+            () => initializedWorkers,
+            compilationPoolSize,
+          ).pipe(Effect.provide(NodeWorker.layer(spawnCompilerWorker)));
+        }),
       )
     : Layer.succeed(CompilationWorkerPool, unavailableCompilationWorkerPool);
 
