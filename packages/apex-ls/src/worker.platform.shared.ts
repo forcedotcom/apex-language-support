@@ -1056,7 +1056,8 @@ export function loadSymbolDataForEnrichment(
                   true,
                 ),
               catch: () => undefined,
-            })) as { entries: Record<string, unknown> } | undefined;
+            }).pipe(Effect.orElseSucceed(() => undefined))) as
+              { entries: Record<string, unknown> } | undefined;
           }).pipe(
             Effect.withSpan('worker.enrichment.resolveDepUris', {
               attributes: { uri, depCount: classNames.size },
@@ -1086,7 +1087,7 @@ export function loadSymbolDataForEnrichment(
             const ingested = yield* Effect.tryPromise({
               try: () => resolveMissingNamesViaDataOwner(svc, [...classNames]),
               catch: () => 0,
-            });
+            }).pipe(Effect.orElseSucceed(() => 0));
             yield* Effect.annotateCurrentSpan({ ingested });
           }).pipe(
             Effect.withSpan('worker.enrichment.resolveMissingNames', {
@@ -1807,7 +1808,8 @@ function loadCursorTargetDependencies(
               true,
             ),
           catch: () => undefined,
-        })) as { entries?: Record<string, unknown> } | undefined;
+        }).pipe(Effect.orElseSucceed(() => undefined))) as
+          { entries?: Record<string, unknown> } | undefined;
         for (const [fileUri, data] of Object.entries(response?.entries ?? {})) {
           if (!data || fileUri === uri) continue;
           const table = SymbolTable.fromSerializedData(
@@ -1827,7 +1829,7 @@ function loadCursorTargetDependencies(
               new Set([uri]),
             ),
           catch: () => 0,
-        });
+        }).pipe(Effect.orElseSucceed(() => 0));
         ingestedCount += fallbackIngested;
         addedDependencyTable ||= fallbackIngested > 0;
       }
@@ -2067,7 +2069,7 @@ function loadCursorTargetDependencies(
                     true,
                   ),
                 catch: () => undefined,
-              })
+              }).pipe(Effect.orElseSucceed(() => undefined))
           : undefined;
         const { decodeFindMissingArtifactResult } = yield* Effect.promise(
           () => import('@salesforce/apex-lsp-compliant-services'),
@@ -2139,7 +2141,7 @@ function loadCursorTargetDependencies(
             retriedIngested = yield* Effect.tryPromise({
               try: () => resolveMissingNamesViaDataOwner(svc, names),
               catch: () => 0,
-            });
+            }).pipe(Effect.orElseSucceed(() => 0));
             if (retriedIngested > 0) break;
           }
           artifactIngested += retriedIngested;
@@ -2168,7 +2170,8 @@ function loadCursorTargetDependencies(
               true,
             ),
           catch: () => undefined,
-        })) as { entries?: Record<string, unknown> } | undefined;
+        }).pipe(Effect.orElseSucceed(() => undefined))) as
+          { entries?: Record<string, unknown> } | undefined;
         for (const [fileUri, data] of Object.entries(response?.entries ?? {})) {
           if (!data) continue;
           const table = SymbolTable.fromSerializedData(
@@ -3392,7 +3395,7 @@ const requestHandlers = {
                 req.textDocument.uri,
               ),
             catch: () => false,
-          });
+          }).pipe(Effect.orElseSucceed(() => false));
           if (!prerequisitesChanged) return;
 
           const table = yield* Effect.promise(() =>
@@ -3431,7 +3434,7 @@ const requestHandlers = {
                   false,
                 ),
               catch: () => undefined,
-            }).pipe(Effect.asVoid);
+            }).pipe(Effect.ignore);
           }
         });
         const result = yield* Effect.promise(() =>

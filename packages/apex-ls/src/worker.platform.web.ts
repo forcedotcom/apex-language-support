@@ -36,7 +36,7 @@ import * as BrowserWorkerRunner from '@effect/platform-browser/BrowserWorkerRunn
 import * as RpcClient from 'effect/rpc/RpcClient';
 import * as RpcServer from 'effect/rpc/RpcServer';
 import * as RpcWorker from 'effect/rpc/RpcWorker';
-import { Effect, Layer, Logger, LogLevel, Schema } from 'effect';
+import { Effect, Layer, Logger, LogLevel, References, Schema } from 'effect';
 import {
   InitializeCompilationWorker,
   WorkerInit,
@@ -371,7 +371,12 @@ const workerLogger = Logger.make(({ logLevel, message }) => {
   }
 });
 
-const WorkerLoggerLayer = Logger.layer([workerLogger]);
+// The custom logger filters by `currentWorkerLogLevel`, so let every level
+// reach it. Effect's default minimum level (Info) would drop debug messages.
+const WorkerLoggerLayer = Layer.merge(
+  Logger.layer([workerLogger]),
+  Layer.succeed(References.MinimumLogLevel, 'Debug'),
+);
 
 // ---------------------------------------------------------------------------
 // Bootstrap — Browser worker runner (deferred until WorkerPortsInit)

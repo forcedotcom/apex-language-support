@@ -230,6 +230,27 @@ export interface BrowserMessagePort {
  * WorkerPortsInit. Mirrors the Node `assistancePorts` pattern exactly.
  */
 const browserAssistancePorts: BrowserMessagePort[] = [];
+const browserAssistancePortListeners = new Set<
+  (port: BrowserMessagePort, index: number) => void
+>();
+
+/**
+ * Subscribe to browser assistance ports: the listener runs for every port that
+ * already exists and for every port registered later.
+ *
+ * Effect v4 spawns pooled workers lazily, on the first request, so ports can be
+ * registered after topology initialization has returned. Attaching only to the
+ * ports that exist at that moment would leave later workers with no mediator.
+ */
+export function onBrowserAssistancePort(
+  listener: (port: BrowserMessagePort, index: number) => void,
+): () => void {
+  browserAssistancePorts.forEach((port, index) => listener(port, index));
+  browserAssistancePortListeners.add(listener);
+  return () => {
+    browserAssistancePortListeners.delete(listener);
+  };
+}
 
 export interface BrowserWorkerBootstrapOptions {
   readonly role?: WorkerRole;
@@ -292,6 +313,10 @@ function browserWorkerLayer(
       throw error;
     }
     browserAssistancePorts.push(mcAssist.port1);
+    const portIndex = browserAssistancePorts.length - 1;
+    for (const listener of browserAssistancePortListeners) {
+      listener(mcAssist.port1, portIndex);
+    }
 
     return mcEffect.port1 as never;
   });
@@ -520,6 +545,38 @@ function injectTraceContextIntoMessage(message: Record<string, unknown>): void {
 // Topology initialization
 // ---------------------------------------------------------------------------
 
+/** Workers registered so far, across the Node and browser registries. */
+const registeredWorkerCount = (): number =>
+  rawWorkers.length + browserAssistancePorts.length;
+
+const WORKER_REGISTRATION_TIMEOUT_MS = 5_000;
+
+/**
+ * Wait until `expected` workers have been registered since `before`.
+ *
+ * Layers that do not register workers (for example test doubles) never reach
+ * the target, so the wait is bounded and only logs when it gives up.
+ */
+const waitForWorkersRegistered = (
+  before: number,
+  expected: number,
+  logger: LoggerInterface,
+) =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + WORKER_REGISTRATION_TIMEOUT_MS;
+    while (registeredWorkerCount() - before < expected) {
+      if (Date.now() >= deadline) {
+        logger.debug(
+          () =>
+            `[WorkerCoordinator] ${registeredWorkerCount() - before}/${expected} ` +
+            'workers registered before the startup wait expired',
+        );
+        return;
+      }
+      yield* Effect.sleep(5);
+    }
+  });
+
 /**
  * Spawn the full worker topology and return handles.
  *
@@ -584,6 +641,8 @@ export function initializeTopology(
           >)
         : eff;
 
+    const spawnedBefore = registeredWorkerCount();
+
     // Spawn all workers in parallel for faster initialization
     const [resourceLoader, dataOwner, requestPool] = yield* Effect.all(
       [
@@ -607,9 +666,6 @@ export function initializeTopology(
                   RpcClient.make(ResourceLoaderWorkerRpcGroup).pipe(
                     Effect.provideService(RpcClient.Protocol, protocol),
                   ),
-                ),
-                Effect.tap((client) =>
-                  client.WorkerRemoteStdlibWarmup({}).pipe(Effect.orDie),
                 ),
               ),
               'resourceLoader',
@@ -666,6 +722,16 @@ export function initializeTopology(
         ),
       ],
       { concurrency: 'unbounded' },
+    );
+
+    // Effect v4 pools fill in the background, so the clients above can exist
+    // before their workers do. Callers attach the assistance mediator right
+    // after this returns, so wait until every worker is spawned and registered
+    // (the guarantee `Worker.makePoolSerialized` gave implicitly).
+    yield* waitForWorkersRegistered(
+      spawnedBefore,
+      (config.enableResourceLoader ? 1 : 0) + 1 + poolSize,
+      logger,
     );
 
     // Log after all are initialized

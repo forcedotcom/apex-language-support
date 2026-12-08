@@ -92,9 +92,11 @@ const initDataOwnerQueues: Effect.Effect<DOQueues> = Effect.cached(
 
     const loop = Effect.forever(
       Effect.gen(function* () {
-        const readItem = yield* Queue.poll(read);
-        if (Option.isSome(readItem)) {
-          yield* processItem(readItem.value);
+        // Drain every pending read before taking a write, so queued reads are
+        // never interleaved one-for-one with writes.
+        const readItems = yield* Queue.clear(read);
+        for (const item of readItems) {
+          yield* processItem(item);
         }
 
         const writeItem = yield* Queue.poll(write);
@@ -102,7 +104,7 @@ const initDataOwnerQueues: Effect.Effect<DOQueues> = Effect.cached(
           yield* processItem(writeItem.value);
         }
 
-        if (Option.isNone(readItem) && Option.isNone(writeItem)) {
+        if (readItems.length === 0 && Option.isNone(writeItem)) {
           yield* Effect.sleep('1 millis');
         }
       }),
