@@ -2827,7 +2827,7 @@ export class LCSAdapter {
         makeBrowserWorkerLayerFactory,
         makeWorkerDispatcher,
         getRawWorkers,
-        getBrowserAssistancePorts,
+        onBrowserAssistancePort,
         getAssistancePorts,
         getWorkerNames,
         runRemoteStdlibWarmupPhase,
@@ -3064,7 +3064,11 @@ export class LCSAdapter {
           getWorkerNames(),
         );
       } else {
-        mediator.attachToBrowserAssistancePorts(getBrowserAssistancePorts());
+        // Workers spawn lazily, so attach each port as it is registered rather
+        // than only to the ports that exist right now.
+        onBrowserAssistancePort((port, index) =>
+          mediator.attachToBrowserAssistancePorts([port], index),
+        );
       }
 
       const preloadResult = yield* runRemoteStdlibWarmupPhase(

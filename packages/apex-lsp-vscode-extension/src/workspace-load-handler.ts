@@ -5,7 +5,7 @@
  * For full license text, see LICENSE.txt file in the
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
-import { Effect, Ref, Context, Layer, pipe, Scope } from 'effect';
+import { Cause, Effect, Ref, Context, Layer, pipe, Scope } from 'effect';
 import type {
   LoadWorkspaceParams,
   LoadWorkspaceResult,
@@ -123,7 +123,7 @@ const launchWorkspaceLoaderEffect = (
     if (result._tag === 'Failure') {
       yield* setWorkspaceFailed(true);
       // Send failure notification to server
-      const error = result.cause as unknown;
+      const error = Cause.squash(result.cause);
       const errorMessage =
         error instanceof Error ? error.message : String(error);
       yield* Effect.tryPromise(() =>

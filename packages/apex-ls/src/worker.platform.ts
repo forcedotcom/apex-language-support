@@ -24,7 +24,7 @@ import * as NodeWorker from '@effect/platform-node/NodeWorker';
 import * as RpcClient from 'effect/rpc/RpcClient';
 import * as RpcServer from 'effect/rpc/RpcServer';
 import * as RpcWorker from 'effect/rpc/RpcWorker';
-import { Cause, Effect, Layer, Logger, LogLevel } from 'effect';
+import { Cause, Effect, Layer, Logger, LogLevel, References } from 'effect';
 import {
   InitializeCompilationWorker,
   WorkerInit,
@@ -429,7 +429,12 @@ const workerLogger = Logger.make(({ logLevel, message }) => {
 // to avoid collisions with the @effect/platform worker protocol.
 // Set minimum log level to Debug so all messages reach our custom logger,
 // which does its own filtering based on currentWorkerLogLevel.
-const WorkerLoggerLayer: Layer.Layer<never> = Logger.layer([workerLogger]);
+// The custom logger filters by `currentWorkerLogLevel`, so let every level
+// reach it. Effect's default minimum level (Info) would drop debug messages.
+const WorkerLoggerLayer: Layer.Layer<never> = Layer.merge(
+  Logger.layer([workerLogger]),
+  Layer.succeed(References.MinimumLogLevel, 'Debug'),
+);
 
 // ---------------------------------------------------------------------------
 // Bootstrap — Node worker runner

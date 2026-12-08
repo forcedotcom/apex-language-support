@@ -108,10 +108,11 @@ export class CoordinatorAssistanceMediator {
    */
   attachToBrowserAssistancePorts(
     ports: import('./WorkerCoordinator').BrowserMessagePort[],
+    firstIndex = 0,
   ): void {
     for (let i = 0; i < ports.length; i++) {
       const port = ports[i];
-      const label = `browser-worker:${i}`;
+      const label = `browser-worker:${firstIndex + i}`;
 
       port.addEventListener('message', (event: { data: unknown }) => {
         const data = event.data;
