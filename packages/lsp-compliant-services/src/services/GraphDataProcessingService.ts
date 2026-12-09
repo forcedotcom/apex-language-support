@@ -13,8 +13,9 @@ import {
   GraphData,
   FileGraphData,
   TypeGraphData,
+  SymbolKind,
 } from '@salesforce/apex-lsp-parser-ast';
-import type { Diagnostic } from 'vscode-languageserver';
+import { DiagnosticSeverity, type Diagnostic } from 'vscode-languageserver';
 import type { DiagnosticGraphCorrelation } from '../types/diagnosticGraph';
 import { DiagnosticProcessingService } from './DiagnosticProcessingService';
 import { DiagnosticGraphCorrelationService } from './DiagnosticGraphCorrelationService';
@@ -128,13 +129,7 @@ export class GraphDataProcessingService implements IGraphDataProcessor {
       // Include diagnostics and correlations when requested
       if (params.includeDiagnostics && params.fileUri) {
         try {
-          const diagnosticService = new DiagnosticProcessingService(
-            this.logger,
-            this.symbolManager,
-          );
-          const diagnostics = await diagnosticService.processDiagnostic({
-            textDocument: { uri: params.fileUri },
-          });
+          const diagnostics = await this.getGraphDiagnostics(params.fileUri);
           const correlations =
             this.correlationService.correlateDiagnosticsWithGraph(
               diagnostics,
@@ -156,13 +151,7 @@ export class GraphDataProcessingService implements IGraphDataProcessor {
         const firstFile = data.nodes[0]?.fileUri;
         if (firstFile) {
           try {
-            const diagnosticService = new DiagnosticProcessingService(
-              this.logger,
-              this.symbolManager,
-            );
-            const diagnostics = await diagnosticService.processDiagnostic({
-              textDocument: { uri: firstFile },
-            });
+            const diagnostics = await this.getGraphDiagnostics(firstFile);
             const correlations =
               this.correlationService.correlateDiagnosticsWithGraph(
                 diagnostics,
@@ -199,5 +188,74 @@ export class GraphDataProcessingService implements IGraphDataProcessor {
   private getSymbolManager(): ISymbolManager {
     // Use the singleton ApexSymbolProcessingManager as fallback
     return ApexSymbolProcessingManager.getInstance().getSymbolManager();
+  }
+
+  private async getGraphDiagnostics(fileUri: string): Promise<Diagnostic[]> {
+    const diagnosticService = new DiagnosticProcessingService(
+      this.logger,
+      this.symbolManager,
+    );
+    const [documentDiagnostics, graphAdvisories] = await Promise.all([
+      diagnosticService.processDiagnostic({ textDocument: { uri: fileUri } }),
+      this.getGraphAdvisories(fileUri),
+    ]);
+    return [...documentDiagnostics, ...graphAdvisories];
+  }
+
+  /** Graph-only dependency findings must not be returned as editor diagnostics. */
+  private async getGraphAdvisories(fileUri: string): Promise<Diagnostic[]> {
+    const symbols = await this.symbolManager.findSymbolsInFile(fileUri);
+    const typeSymbols = symbols.filter(
+      (symbol) =>
+        symbol.kind === SymbolKind.Class ||
+        symbol.kind === SymbolKind.Interface ||
+        symbol.kind === SymbolKind.Trigger ||
+        symbol.kind === SymbolKind.Enum,
+    );
+    const analyses = await Promise.all(
+      typeSymbols.map(async (symbol) => ({
+        symbol,
+        analysis: await this.symbolManager.analyzeDependencies(symbol),
+      })),
+    );
+
+    return analyses.flatMap(({ symbol, analysis }) => {
+      const range = {
+        start: {
+          line: symbol.location.identifierRange.startLine - 1,
+          character: symbol.location.identifierRange.startColumn,
+        },
+        end: {
+          line: symbol.location.identifierRange.endLine - 1,
+          character: symbol.location.identifierRange.endColumn,
+        },
+      };
+      const circularAdvisories =
+        analysis.circularDependencies.length > 0
+          ? [
+              {
+                range,
+                message: `Circular dependency detected for ${symbol.name}`,
+                severity: DiagnosticSeverity.Warning,
+                code: 'CIRCULAR_DEPENDENCY',
+                source: 'apex-symbol-manager',
+              },
+            ]
+          : [];
+      const impactAdvisories =
+        analysis.impactScore > 0.8
+          ? [
+              {
+                range,
+                message: `High impact symbol: ${symbol.name} affects ${analysis.dependents.length} symbols`,
+                severity: DiagnosticSeverity.Information,
+                code: 'HIGH_IMPACT_SYMBOL',
+                source: 'apex-symbol-manager',
+              },
+            ]
+          : [];
+
+      return [...circularAdvisories, ...impactAdvisories];
+    });
   }
 }

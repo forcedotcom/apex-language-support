@@ -85,6 +85,10 @@ export interface ClientState {
   readonly workspaceLoadScope?: Scope.Closeable;
 }
 
+interface StartedClientState extends ClientState {
+  readonly serverMode: ServerMode;
+}
+
 type CleanupStage = readonly [
   name: string,
   cleanup: () => void | Promise<void>,
@@ -437,7 +441,8 @@ const startConfiguredClient = async (
   rawClient: BaseLanguageClient,
   environment: 'desktop' | 'web',
   context: vscode.ExtensionContext,
-): Promise<ClientState> => {
+  serverMode: ServerMode,
+): Promise<StartedClientState> => {
   const state = await createClientState(
     rawClient,
     environment,
@@ -446,7 +451,7 @@ const startConfiguredClient = async (
   );
   startingCore = state.core;
   observeRawClient(rawClient);
-  return state;
+  return { ...state, serverMode };
 };
 
 export const createWebClientOptions = (
@@ -471,15 +476,16 @@ export const createWebClientOptions = (
 const createWebLanguageClient = async (
   context: vscode.ExtensionContext,
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
-): Promise<ClientState> => {
+): Promise<StartedClientState> => {
   const [{ default: Worker }, { LanguageClient }] = await Promise.all([
     import('web-worker'),
     import('vscode-languageclient/browser'),
   ]);
+  const serverMode = determineServerMode(context);
   const initializationOptions = await createEnhancedInitializationOptions(
     context,
     'web',
-    determineServerMode(context),
+    serverMode,
   );
   const options = createWebClientOptions(
     initializationOptions,
@@ -496,13 +502,13 @@ const createWebLanguageClient = async (
     options,
     new Worker(workerUri.toString(), { type: 'classic' }),
   );
-  return startConfiguredClient(rawClient, 'web', context);
+  return startConfiguredClient(rawClient, 'web', context, serverMode);
 };
 
 const createDesktopLanguageClient = async (
   context: vscode.ExtensionContext,
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
-): Promise<ClientState> => {
+): Promise<StartedClientState> => {
   const [serverConfig, { LanguageClient }] = await Promise.all([
     import('./server-config'),
     import('vscode-languageclient/lib/node/main'),
@@ -518,7 +524,12 @@ const createDesktopLanguageClient = async (
       workspaceFileSyncMiddleware,
     ),
   );
-  const state = await startConfiguredClient(rawClient, 'desktop', context);
+  const state = await startConfiguredClient(
+    rawClient,
+    'desktop',
+    context,
+    serverMode,
+  );
   logDesktopServerStartStatus(rawClient);
   return state;
 };
@@ -543,7 +554,11 @@ export const createAndStartClient = async (
           candidateState.rawClient,
         ),
       initializeApexLib: () => initializeApexLib(candidateState.core, context),
-      sendConfiguration: () => sendInitialConfiguration(candidateState.core),
+      sendConfiguration: () =>
+        sendInitialConfiguration(
+          candidateState.core,
+          candidateState.serverMode,
+        ),
       loadWorkspace: () =>
         runWorkspaceLoad(
           candidateState.core,

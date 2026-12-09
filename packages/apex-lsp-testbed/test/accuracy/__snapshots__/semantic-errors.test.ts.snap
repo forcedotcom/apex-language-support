@@ -15783,22 +15783,6 @@ exports[`Semantic Error Detection > Class: type-self-reference/InterfaceSelfExte
   "response": {
     "items": [
       {
-        "code": "CIRCULAR_DEPENDENCY",
-        "message": "Circular dependency detected for InterfaceSelfExtending",
-        "range": {
-          "end": {
-            "character": 0,
-            "line": 0,
-          },
-          "start": {
-            "character": 0,
-            "line": 0,
-          },
-        },
-        "severity": 2,
-        "source": "apex-symbol-manager",
-      },
-      {
         "code": "circular.definition",
         "message": "Circular definition: InterfaceSelfExtending",
         "range": {
@@ -15882,22 +15866,6 @@ exports[`Semantic Error Detection > Class: type-self-reference/SelfExtending.cls
   },
   "response": {
     "items": [
-      {
-        "code": "CIRCULAR_DEPENDENCY",
-        "message": "Circular dependency detected for SelfExtending",
-        "range": {
-          "end": {
-            "character": 0,
-            "line": 0,
-          },
-          "start": {
-            "character": 0,
-            "line": 0,
-          },
-        },
-        "severity": 2,
-        "source": "apex-symbol-manager",
-      },
     ],
     "kind": "full",
   },
@@ -15916,22 +15884,6 @@ exports[`Semantic Error Detection > Class: type-self-reference/SelfImplementing.
   },
   "response": {
     "items": [
-      {
-        "code": "CIRCULAR_DEPENDENCY",
-        "message": "Circular dependency detected for SelfImplementing",
-        "range": {
-          "end": {
-            "character": 0,
-            "line": 0,
-          },
-          "start": {
-            "character": 0,
-            "line": 0,
-          },
-        },
-        "severity": 2,
-        "source": "apex-symbol-manager",
-      },
       {
         "code": "circular.definition",
         "message": "Circular definition: SelfImplementing",
@@ -27055,22 +27007,6 @@ exports[`Semantic Error Detection Class: type-self-reference/InterfaceSelfExtend
   "response": {
     "items": [
       {
-        "code": "CIRCULAR_DEPENDENCY",
-        "message": "Circular dependency detected for InterfaceSelfExtending",
-        "range": {
-          "end": {
-            "character": 0,
-            "line": 0,
-          },
-          "start": {
-            "character": 0,
-            "line": 0,
-          },
-        },
-        "severity": 2,
-        "source": "apex-symbol-manager",
-      },
-      {
         "code": "circular.definition",
         "message": "Circular definition: InterfaceSelfExtending",
         "range": {
@@ -27155,22 +27091,6 @@ exports[`Semantic Error Detection Class: type-self-reference/SelfExtending.cls s
   "response": {
     "items": [
       {
-        "code": "CIRCULAR_DEPENDENCY",
-        "message": "Circular dependency detected for SelfExtending",
-        "range": {
-          "end": {
-            "character": 0,
-            "line": 0,
-          },
-          "start": {
-            "character": 0,
-            "line": 0,
-          },
-        },
-        "severity": 2,
-        "source": "apex-symbol-manager",
-      },
-      {
         "code": "circular.definition",
         "message": "Circular definition: SelfExtending",
         "range": {
@@ -27236,22 +27156,6 @@ exports[`Semantic Error Detection Class: type-self-reference/SelfImplementing.cl
   },
   "response": {
     "items": [
-      {
-        "code": "CIRCULAR_DEPENDENCY",
-        "message": "Circular dependency detected for SelfImplementing",
-        "range": {
-          "end": {
-            "character": 0,
-            "line": 0,
-          },
-          "start": {
-            "character": 0,
-            "line": 0,
-          },
-        },
-        "severity": 2,
-        "source": "apex-symbol-manager",
-      },
       {
         "code": "circular.definition",
         "message": "Circular definition: SelfImplementing",

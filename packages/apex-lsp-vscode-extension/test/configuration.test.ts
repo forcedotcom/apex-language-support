@@ -22,6 +22,7 @@ import {
   getDebugConfig,
   getTraceServerConfig,
   registerConfigurationChangeListener,
+  sendInitialConfiguration,
 } from '../src/configuration';
 
 // Mock vscode-languageclient
@@ -379,6 +380,31 @@ describe('Configuration Module', () => {
       const config = getTraceServerConfig();
 
       expect(config).toBe('off');
+    });
+  });
+
+  describe('sendInitialConfiguration', () => {
+    it('uses the resolved server mode instead of the contributed configuration default', () => {
+      mockGetConfiguration.mockImplementation((key: string) =>
+        key === 'apex'
+          ? { environment: { serverMode: 'production' } }
+          : undefined,
+      );
+
+      sendInitialConfiguration(mockClient, 'development');
+
+      expect(mockClient.notify).toHaveBeenCalledWith(
+        'workspace/didChangeConfiguration',
+        expect.objectContaining({
+          settings: expect.objectContaining({
+            apex: expect.objectContaining({
+              environment: expect.objectContaining({
+                serverMode: 'development',
+              }),
+            }),
+          }),
+        }),
+      );
     });
   });
 

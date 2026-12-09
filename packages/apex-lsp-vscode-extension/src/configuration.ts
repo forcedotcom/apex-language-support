@@ -22,6 +22,7 @@ import {
   mergeWithDefaults,
 } from '@salesforce/apex-lsp-shared';
 import { detectEnvironment } from './utils/serverUtils';
+import type { ServerMode } from './utils/serverUtils';
 import type { ApexClientCore } from '@salesforce/apex-lsp-client';
 import type { BaseLanguageClient } from 'vscode-languageclient';
 
@@ -225,10 +226,22 @@ export const registerConfigurationChangeListener = (
  * This should be called when the language server starts up
  * @param client The client (any client with sendNotification method)
  */
-export const sendInitialConfiguration = (client: {
-  notify: (method: string, params?: unknown) => void;
-}): void => {
-  const settings = getWorkspaceSettings();
+export const sendInitialConfiguration = (
+  client: {
+    notify: (method: string, params?: unknown) => void;
+  },
+  serverMode: ServerMode,
+): void => {
+  const workspaceSettings = getWorkspaceSettings();
+  const settings: ApexLanguageServerSettings = {
+    apex: {
+      ...workspaceSettings.apex,
+      environment: {
+        ...workspaceSettings.apex.environment,
+        serverMode,
+      },
+    },
+  };
   logToOutputChannel(
     'Sending initial configuration to language server',
     'debug',
@@ -244,9 +257,7 @@ export const sendInitialConfiguration = (client: {
       'debug',
     );
   }
-  alwaysLogToOutputChannel(
-    generateStartupSummary(settings, settings.apex.environment.serverMode),
-  );
+  alwaysLogToOutputChannel(generateStartupSummary(settings, serverMode));
 
   // Send initial configuration to the server
   try {
