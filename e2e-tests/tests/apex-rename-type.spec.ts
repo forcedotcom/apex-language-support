@@ -15,8 +15,9 @@ import { test, expect } from '../fixtures/apexFixtures';
  * The e2e client is real VS Code, which advertises `documentChanges` +
  * `resourceOperations: ['rename']`, so the server returns `RenameFile` ops
  * alongside the text edits (W-23631139). Cases:
- *  1. class-name cursor: declaration, BOTH constructor declarations and the
- *     cross-file `new` usage are rewritten, and the `.cls` + `.cls-meta.xml`
+ *  1. class-name cursor: declaration, ALL constructor declarations and the
+ *     cross-file `new` usages (including `new Foo(Account.sObjectType)`,
+ *     W-8029848) are rewritten, and the `.cls` + `.cls-meta.xml`
  *     files are renamed;
  *  2. constructor-declaration cursor renames the type (and the cross-file use);
  *  3. `new Foo()` cursor in a consumer file renames the type;
@@ -77,7 +78,7 @@ test.describe('Apex Rename Symbol - Type', () => {
       await apexEditor.waitForActiveTab('RenameTypeFileRenamed.cls');
     });
 
-    await test.step('Assert the declaration and both constructors are renamed', async () => {
+    await test.step('Assert the declaration and all constructors are renamed', async () => {
       await apexEditor.waitForContentToInclude('RenameTypeFileRenamed');
       const normalized = normalize(await apexEditor.getContent());
       expect(normalized).toMatch(/class\s+RenameTypeFileRenamed\s*\{/);
@@ -86,6 +87,9 @@ test.describe('Apex Rename Symbol - Type', () => {
       );
       expect(normalized).toMatch(
         /public\s+RenameTypeFileRenamed\s*\(\s*Integer\s+initial\s*\)\s*\{/,
+      );
+      expect(normalized).toMatch(
+        /public\s+RenameTypeFileRenamed\s*\(\s*SObjectType\s+sobType\s*\)\s*\{/,
       );
       const body = normalized.slice(normalized.indexOf('public with sharing'));
       expect(body).not.toContain('RenameTypeFileSubject');
@@ -103,6 +107,10 @@ test.describe('Apex Rename Symbol - Type', () => {
       const normalized = normalize(await apexEditor.getContent());
       expect(normalized).toMatch(
         /RenameTypeFileRenamed\s+made\s*=\s*new\s+RenameTypeFileRenamed\s*\(\s*3\s*\)\s*;/,
+      );
+      // W-8029848: a constructor call whose argument is an SObjectType token.
+      expect(normalized).toMatch(
+        /RenameTypeFileRenamed\s+typed\s*=\s*new\s+RenameTypeFileRenamed\s*\(\s*Account\.sObjectType\s*\)\s*;/,
       );
       const body = normalized.slice(normalized.indexOf('public with sharing'));
       expect(body).not.toContain('RenameTypeFileSubject');

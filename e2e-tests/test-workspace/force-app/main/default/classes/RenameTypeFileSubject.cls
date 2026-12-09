@@ -9,4 +9,8 @@ public with sharing class RenameTypeFileSubject {
     public RenameTypeFileSubject(Integer initial) {
         this.size = initial;
     }
+
+    public RenameTypeFileSubject(SObjectType sobType) {
+        this.size = 1;
+    }
 }
