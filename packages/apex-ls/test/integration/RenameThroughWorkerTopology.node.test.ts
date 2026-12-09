@@ -2124,8 +2124,9 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       'file:///t/OuterT.cls': 'public class OuterT {\n  public class Bar {}\n}',
       'file:///t/Elsewhere.cls': 'public class Elsewhere {\n  Integer Quux;\n}',
       'file:///t/QuuxSrc.cls': 'public class QuuxSrc {}',
-      // Property types (W-19688623, salesforcedx-vscode#6555): the property
-      // names repeat the type name case-insensitively on purpose.
+      // Property types (W-19688623, salesforcedx-vscode#6555): the plain
+      // properties (`propT`, `propSelf`) are spelled like the type
+      // case-insensitively on purpose; the List/Map properties are not.
       'file:///t/PropT.cls': 'public class PropT {}',
       'file:///t/PropTUser.cls': [
         'public class PropTUser {',
@@ -2144,6 +2145,17 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
         '  public List<PropSelf> items { get; set; }',
         '  public Map<PropSelf, String> m { get; set; }',
         '  public Map<String, PropSelf> r { get; set; }',
+        '}',
+      ].join('\n'),
+      // The #6555 repro: nested `Foo` used as property types by a sibling.
+      'file:///t/RenameBugDemo.cls': [
+        'public class RenameBugDemo {',
+        '  public class Foo {}',
+        '  public class Baz {',
+        '    public Foo foo { get; set; }',
+        '    public List<Foo> foos { get; set; }',
+        '    public Map<String, Foo> byName { get; set; }',
+        '  }',
         '}',
       ].join('\n'),
     };
@@ -2286,11 +2298,11 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
     }, 120_000);
 
     it.each([
-      ['a plain property type', 1, 11],
-      ['a Map<> key property type', 3, 15],
-      ['a Map<> value property type', 4, 23],
+      ['a plain property type (property spelled like the type)', 1, 11],
+      ['a Map<> key property type (property `m`)', 3, 15],
+      ['a Map<> value property type (property `r`)', 4, 23],
     ])(
-      'renames the type from the cursor on %s whose property is spelled like the type',
+      'renames the type from the cursor on %s',
       async (_label, line, character) => {
         const result = await rename(
           'file:///t/PropTUser.cls',
@@ -2299,11 +2311,29 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
           'PropT4',
         );
         expect(result?.error).toBeUndefined();
-        expect(editsFor(result, 'file:///t/PropTUser.cls')).toHaveLength(5);
+        expect(editsFor(result, 'file:///t/PropTUser.cls')).toEqual([
+          '1:9-14',
+          '2:14-19',
+          '3:13-18',
+          '4:21-26',
+          '6:21-26',
+        ]);
         expect(editsFor(result, 'file:///t/PropT.cls')).toEqual(['0:13-18']);
       },
       120_000,
     );
+
+    // The W-19688623 / salesforcedx-vscode#6555 repro is a NESTED class. Nested
+    // type rename is out of scope for renameType (top-level types only), so it is
+    // declined with no edits rather than half-renamed.
+    it('nested-class rename declined by design (no edits, even with sibling property types)', async () => {
+      const result = await rename('file:///t/RenameBugDemo.cls', 1, 15, 'Foo2');
+      expect(result?.error?.message).toContain(
+        'only top-level types declared in user-owned Apex sources can be renamed',
+      );
+      expect(result).not.toHaveProperty('changes');
+      expect(result).not.toHaveProperty('documentChanges');
+    }, 120_000);
 
     // Standard SObject names (`Account`, …) are NOT covered: the codebase has no
     // static list of them (SObjectRegistry recognizes custom suffixes only), and

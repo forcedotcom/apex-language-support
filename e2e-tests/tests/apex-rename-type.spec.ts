@@ -21,7 +21,11 @@ import { test, expect } from '../fixtures/apexFixtures';
  *     files are renamed;
  *  2. constructor-declaration cursor renames the type (and the cross-file use);
  *  3. `new Foo()` cursor in a consumer file renames the type;
- *  4. a type-name conflict is declined with an error and edits nothing.
+ *  4. a type-name conflict is declined with an error and edits nothing;
+ *  5. a type used as a property, List<> and Map<> key/value type in another
+ *     file is rewritten while the same-spelled property name is untouched
+ *     (W-19688623). Nested-class rename (the salesforcedx-vscode#6555 repro) is
+ *     declined by design and covered at the integration level, not here.
  *
  * Every case uses its own fixture files, because file renames mutate the
  * workspace and the cases share one serial session. Fixture bodies never repeat
@@ -429,7 +433,8 @@ test.describe('Apex Rename Symbol - Type', () => {
       expect(normalized).toMatch(
         /this\.renameTypePropTarget\s*=\s*new\s+RenameTypePropRenamed\s*\(\s*\)\s*;/,
       );
-      // Case-insensitive search for the old type name leaves only the property.
+      // Case-sensitive check: the only remaining occurrences of the old name are
+      // spelled `renameTypePropTarget` (the property), which is stripped first.
       const body = normalized.slice(normalized.indexOf('public with sharing'));
       expect(body.replace(/renameTypePropTarget/g, '')).not.toContain(
         'RenameTypePropTarget',
