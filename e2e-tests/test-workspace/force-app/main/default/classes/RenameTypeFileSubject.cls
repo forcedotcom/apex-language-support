@@ -1,4 +1,4 @@
-// renameType e2e fixture (W-23631150): top-level class with two constructors.
+// renameType e2e fixture (W-23631150): top-level class with three constructors.
 public with sharing class RenameTypeFileSubject {
     public Integer size;
 
