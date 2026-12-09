@@ -281,19 +281,24 @@ describe('scanTypeOccurrences case-insensitivity (W-19688623)', () => {
     expect(starts(r.edits)).toEqual(['2:9', '3:14']);
   });
 
-  it('keeps the type token distinct from a property whose name differs only in case', () => {
+  it('does not flag a differently-cased head bound to a variable as ambiguous', () => {
+    // `FOO` is not spelled like the type `Foo`, so the `token.text === typeName`
+    // guard keeps it out of the "type or same-named variable" unsafe path even
+    // though it binds to the differently spelled local `foo`.
     const src = [
-      'public class FooUser {',
-      '  public Foo FOO { get; set; }',
-      '  public void m() { Object o = this.foo; }',
+      'public class User {',
+      '  void m() {',
+      '    Foo foo = null;',
+      '    FOO.run();',
+      '  }',
       '}',
     ].join('\n');
     const r = scan(src, 'Foo');
     expect(r.unsafe).toEqual([]);
-    expect(starts(r.edits)).toEqual(['2:9']);
+    expect(starts(r.edits)).toEqual(['3:4']);
   });
 
-  it('defers a case-variant chain head `foo.bar()` beside a property named `foo`', () => {
+  it('excludes a chain head bound to the same-named property `foo`', () => {
     const src = [
       'public class FooUser {',
       '  public Foo foo { get; set; }',
