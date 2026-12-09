@@ -212,6 +212,46 @@ describe('DiagnosticRefreshService', () => {
       expect(refreshMock).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [
+        'connection is absent',
+        (service: DiagnosticRefreshService) => {
+          service.setDiagnosticsEnabled(true);
+          service.setClientSupportsRefresh(true);
+        },
+      ],
+      [
+        'diagnostics are disabled',
+        (service: DiagnosticRefreshService) => {
+          service.setConnection(mockConnection);
+          service.setClientSupportsRefresh(true);
+        },
+      ],
+      [
+        'client refresh support is absent',
+        (service: DiagnosticRefreshService) => {
+          service.setConnection(mockConnection);
+          service.setDiagnosticsEnabled(true);
+        },
+      ],
+    ])('does not retain invalidations when %s', async (_, configure) => {
+      const service = getDiagnosticRefreshService();
+      configure(service);
+      service.markDocumentOpen('file:///Observed.cls');
+
+      await Effect.runPromise(
+        service.invalidateSemanticDiagnostics({
+          uri: 'file:///Observed.cls',
+          documentVersion: 1,
+          reason: 'symbol-write-back',
+          canAffectDiagnostics: true,
+        }),
+      );
+
+      expect(service.getPendingInvalidations()).toEqual([]);
+      expect(refreshMock).not.toHaveBeenCalled();
+    });
+
     it('coalesces compatible graph mutations while retaining the latest state per URI', async () => {
       const service = getDiagnosticRefreshService();
       fullyEnabled(service);

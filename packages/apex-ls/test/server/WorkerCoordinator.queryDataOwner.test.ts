@@ -250,7 +250,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
     expect(invalidate).not.toHaveBeenCalled();
   });
 
-  it('invalidates observed diagnostics after deferred references drain or sObject installation', async () => {
+  it('invalidates the workspace after deferred references drain or shared sObject installation', async () => {
     const logger = createSpyLogger();
     const invalidate = vi.fn();
     const { topology } = makeFakeTopology((message) => {
@@ -283,7 +283,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       reason: 'deferred-reference-drain',
     });
     expect(invalidate).toHaveBeenNthCalledWith(2, {
-      uri: 'file:///workspace/Consumer.cls',
+      uri: 'apex://workspace-semantic-graph',
       documentVersion: -1,
       reason: 'artifact-installation',
     });

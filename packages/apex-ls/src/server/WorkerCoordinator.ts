@@ -1112,7 +1112,10 @@ function createDispatcher(
         const install = result as { installed?: number };
         if ((install.installed ?? 0) > 0) {
           callbacks.invalidateSemanticDiagnostics?.({
-            uri: message.originUri ?? 'apex://workspace-semantic-graph',
+            // Installed SObject artifacts are shared workspace state. An
+            // observed dependent may need new diagnostics even after the
+            // originating document has closed.
+            uri: 'apex://workspace-semantic-graph',
             documentVersion: -1,
             reason: 'artifact-installation',
           });

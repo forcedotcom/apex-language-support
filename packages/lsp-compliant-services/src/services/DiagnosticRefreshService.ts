@@ -157,6 +157,12 @@ export class DiagnosticRefreshService {
   invalidateSemanticDiagnostics(
     event: Omit<SemanticDiagnosticInvalidation, 'graphRevision'>,
   ): Effect.Effect<void, never, never> {
+    if (!this.isRefreshAvailable()) {
+      return Effect.logDebug(
+        `DiagnosticRefreshService: ignoring semantic mutation while refresh is unavailable for ${event.uri}`,
+      );
+    }
+
     const hasObservedDocument =
       this.openDocuments.size > 0 || this.diagnosedDocuments.size > 0;
     const isWorkspaceMutation = event.uri === 'apex://workspace-semantic-graph';
@@ -182,14 +188,18 @@ export class DiagnosticRefreshService {
     return [...this.pendingInvalidations.values()];
   }
 
+  private isRefreshAvailable(): boolean {
+    return (
+      this.connection !== null &&
+      this.diagnosticsEnabled &&
+      this.clientSupportsRefresh
+    );
+  }
+
   private requestRefresh(): Effect.Effect<void, never, never> {
     const self = this;
     return Effect.gen(function* () {
-      if (
-        !self.connection ||
-        !self.diagnosticsEnabled ||
-        !self.clientSupportsRefresh
-      ) {
+      if (!self.isRefreshAvailable()) {
         yield* Effect.logDebug(
           'DiagnosticRefreshService: skipping refresh ' +
             `(connected=${!!self.connection}, ` +
