@@ -19,7 +19,7 @@ The server already has the foundations needed for this work:
 - debounced `workspace/diagnostic/refresh` support;
 - asynchronous enrichment, dependency resolution, and artifact loading.
 
-The central weakness is that symbol readiness and diagnostic freshness are separate implicit concepts. There is no authoritative state transition saying that a semantic graph mutation has invalidated diagnostics for a document. Refresh coverage therefore depends on the path that changed the graph.
+Symbol readiness and diagnostic freshness remain separate concepts, but semantic graph commits now cross a centralized invalidation boundary. The coordinator assigns a monotonic invalidation revision after accepted data-owner commits, retains mutations for observed documents, and requests one debounced refresh. Explicit diagnostic freshness metadata is still needed before the server can represent a cached semantic result as current.
 
 The most immediate defect is that queued prerequisite enrichment creates, but does not execute, the Effect that emits `workspace/diagnostic/refresh`. Diagnostics can therefore remain preliminary after that asynchronous enrichment completes.
 
@@ -73,20 +73,20 @@ Impact before the fix: queued prerequisite enrichment could update semantic stat
 
 This behavior is reasonable for responsiveness. The correctness requirement is that every state transition capable of changing semantic diagnostics must invalidate the earlier result and cause a later re-pull.
 
-### 3. Refresh signaling is path-specific rather than mutation-driven
+### 3. Semantic graph mutations now use a central invalidation boundary
 
-Some paths signal a refresh:
+W-25023963 introduced structured invalidation events at data-owner graph commit points. Accepted symbol write-backs, deferred-reference drains, and SObject artifact installation assign a graph revision and route through coordinator-owned diagnostic refresh. The service retains per-URI mutations and suppresses refresh when no open or previously diagnosed document can be affected.
 
 - asynchronous document-open and file-open enrichment: `packages/lsp-compliant-services/src/services/PrerequisiteOrchestrationService.ts:441-459`;
 - coordinated prerequisite completion: `packages/lsp-compliant-services/src/services/PrerequisiteOrchestrationService.ts:558-565`;
 - queued prerequisite enrichment: `packages/lsp-compliant-services/src/services/PrerequisiteEnrichmentService.ts:39-48`;
 - background SObject enrichment: `packages/lsp-compliant-services/src/services/SObjectEnrichmentService.ts:219-237`.
 
-However, accepted symbol-table write-backs are the general state-commit point. They update document state and resolve waiters, but do not centrally invalidate diagnostics:
+The accepted symbol-table write-back remains the general state-commit point:
 
 - `packages/apex-ls/src/worker.platform.shared.ts:3594-3663`.
 
-Impact: new enrichment, artifact, or deferred-reference paths can change the graph without refreshing affected diagnostics.
+Remaining coverage to add: interactive compilation, non-SObject Apex artifact installation, and validation-affecting configuration changes. Dependent-URI precision can also replace the current graph-wide fallback used when a mutation cannot identify an affected document.
 
 ### 4. Cached document state cannot express semantic diagnostic freshness
 

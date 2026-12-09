@@ -161,6 +161,114 @@ describe('DiagnosticRefreshService', () => {
       expect(refreshMock).toHaveBeenCalledTimes(1);
     });
 
+    it('refreshes graph mutations only for documents that are open or diagnosed', async () => {
+      const service = getDiagnosticRefreshService();
+      fullyEnabled(service);
+
+      await Effect.runPromise(
+        service.invalidateSemanticDiagnostics({
+          uri: 'file:///NotObserved.cls',
+          documentVersion: 1,
+          reason: 'symbol-write-back',
+          canAffectDiagnostics: true,
+        }),
+      );
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      expect(refreshMock).not.toHaveBeenCalled();
+
+      service.markDocumentOpen('file:///Observed.cls');
+      await Effect.runPromise(
+        service.invalidateSemanticDiagnostics({
+          uri: 'file:///Observed.cls',
+          documentVersion: 1,
+          reason: 'symbol-write-back',
+          canAffectDiagnostics: true,
+        }),
+      );
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+
+      expect(refreshMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not retain a closed document that has never requested diagnostics', async () => {
+      const service = getDiagnosticRefreshService();
+      fullyEnabled(service);
+      service.markDocumentOpen('file:///Closed.cls');
+      service.markDocumentClosed('file:///Closed.cls');
+
+      await Effect.runPromise(
+        service.invalidateSemanticDiagnostics({
+          uri: 'file:///Closed.cls',
+          documentVersion: 1,
+          reason: 'symbol-write-back',
+          canAffectDiagnostics: true,
+        }),
+      );
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+
+      expect(refreshMock).not.toHaveBeenCalled();
+    });
+
+    it('coalesces compatible graph mutations while retaining the latest state per URI', async () => {
+      const service = getDiagnosticRefreshService();
+      fullyEnabled(service);
+      service.markDiagnosticRequested('file:///Observed.cls');
+
+      await Effect.runPromise(
+        service.invalidateSemanticDiagnostics({
+          uri: 'file:///Observed.cls',
+          documentVersion: 1,
+          reason: 'symbol-write-back',
+          canAffectDiagnostics: true,
+        }),
+      );
+      await Effect.runPromise(
+        service.invalidateSemanticDiagnostics({
+          uri: 'file:///Observed.cls',
+          documentVersion: 1,
+          reason: 'deferred-reference-drain',
+          canAffectDiagnostics: true,
+        }),
+      );
+
+      expect(service.getPendingInvalidations()).toEqual([
+        {
+          uri: 'file:///Observed.cls',
+          documentVersion: 1,
+          graphRevision: 2,
+          reason: 'deferred-reference-drain',
+          canAffectDiagnostics: true,
+        },
+      ]);
+
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+      expect(refreshMock).toHaveBeenCalledTimes(1);
+      expect(service.getPendingInvalidations()).toEqual([]);
+    });
+
+    it('refreshes graph-wide mutations when any document is observed', async () => {
+      const service = getDiagnosticRefreshService();
+      fullyEnabled(service);
+      service.markDiagnosticRequested('file:///Observed.cls');
+
+      await Effect.runPromise(
+        service.invalidateSemanticDiagnostics({
+          uri: 'apex://workspace-semantic-graph',
+          documentVersion: -1,
+          reason: 'deferred-reference-drain',
+          canAffectDiagnostics: true,
+        }),
+      );
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+
+      expect(refreshMock).toHaveBeenCalledTimes(1);
+    });
+
     it('ignores a rejected refresh request', async () => {
       refreshMock.mockRejectedValue(new Error('client disconnected'));
       const service = getDiagnosticRefreshService();
