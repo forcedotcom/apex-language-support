@@ -12,12 +12,16 @@
  * `typeRename.ts`; both only ever decline or pass.
  */
 
-import { getLogger } from '@salesforce/apex-lsp-shared';
+import {
+  getLogger,
+  type DataOwnerQuerySymbolByName,
+} from '@salesforce/apex-lsp-shared';
 import {
   ErrorCodes,
   localizeTyped,
   SymbolKind,
   type ApexSymbol,
+  type SerializedSymbolTableData,
   type TypeSymbol,
 } from '@salesforce/apex-lsp-parser-ast';
 import type { WorkerAssistancePort } from '../assistance/WorkerAssistancePort';
@@ -27,11 +31,10 @@ import { isTypeSymbolKind } from './typeOccurrences';
 
 /** The few symbol fields these checks read (data-owner entries are plain objects). */
 type SymbolStub = { name?: string; kind?: unknown; parentId?: string | null };
-type QueryMatch = { name: string; fileUri: string; kind?: string };
-type QueryEntry = { symbols?: SymbolStub[] };
-type DataOwnerQuery = {
-  matches?: QueryMatch[];
-  entries?: Record<string, QueryEntry>;
+type WireQueryResult = typeof DataOwnerQuerySymbolByName.success.Type;
+/** Wire result (all fields optional: a null/partial reply is tolerated), with `entries` refined from `Unknown`. */
+type DataOwnerQuery = Partial<Omit<WireQueryResult, 'entries'>> & {
+  entries?: Record<string, SerializedSymbolTableData>;
 };
 
 export const decline = (message: string): RenameErrorResult => {
