@@ -2258,12 +2258,12 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       expect(editsFor(result, 'file:///t/Mid.cls')).toEqual(['0:21-24']);
     }, 120_000);
 
-    // Cold-state caveat (follow-up tracked separately, product bug not fixed
-    // here): with the declaring file PropT.cls not yet compiled, a cursor on the
-    // type token `List<PropT>` in PropTUser.cls renames the PROPERTY `propT`
-    // instead of the type. Renaming from the declaring file first warms that
-    // state, so cursor-in-consumer tests warm it themselves (once) and pass in
-    // isolation as well as in full order.
+    // Cold-state caveat (W-25227672, product bug not fixed here): with the
+    // declaring file PropT.cls not yet compiled, a cursor on a type token such as
+    // `List<PropT>` in PropTUser.cls renames the PROPERTY `propT` instead of the
+    // type (plain-property and `Map<>` key cursors behave the same). Renaming from
+    // the declaring file first warms that state, so cursor-in-consumer tests warm
+    // it themselves (once) and pass in isolation as well as in full order.
     let propTWarm: Promise<unknown> | undefined;
     const warmPropT = () =>
       (propTWarm ??= rename('file:///t/PropT.cls', 0, 14, 'PropTWarm'));
