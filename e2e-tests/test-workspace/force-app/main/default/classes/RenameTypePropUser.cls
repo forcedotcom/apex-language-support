@@ -1,4 +1,4 @@
-// renameType e2e fixture (W-19688623): property type shapes; names match the type case-insensitively.
+// renameType e2e fixture (W-19688623): property type shapes; only the plain property renameTypePropTarget is spelled like the type (case-insensitively).
 public with sharing class RenameTypePropUser {
     public RenameTypePropTarget renameTypePropTarget { get; set; }
     public List<RenameTypePropTarget> targets { get; set; }
