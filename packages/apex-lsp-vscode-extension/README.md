@@ -32,6 +32,60 @@ A Visual Studio Code extension providing comprehensive Apex language support pow
 2. Open a workspace containing Apex files (`.cls`, `.trigger`, `.apex`)
 3. The language server starts automatically
 
+### Services root API removal gate
+
+W-25219242 moves workspace and org artifact lookup, target-org watching, and
+desktop tracing to `api.v2.services`. Apex `0.13.8` is a candidate. The gate
+remains open until a published Apex VSIX containing the migration passes the
+checks below. Record the actual Apex release tag and link to the test evidence.
+
+The build requires the npm package `@salesforce/vscode-services` with the `/v2`
+export. `68.4.1` only exports the root API. Once the v2 declarations are
+published, regenerate `pnpm-lock.yaml` with `pnpm install --lockfile-only` and
+verify `pnpm install --frozen-lockfile` before packaging.
+
+#### Desktop release smoke test
+
+1. Use fresh VS Code desktop directories (`--user-data-dir` and
+   `--extensions-dir`). Install the candidate Apex VSIX and record its tag,
+   version, and SHA-256. Extract the `extension/` contents from the
+   [Services 68.19.8 VSIX][services-68-19-8] into
+   `salesforce.salesforcedx-vscode-services-68.19.8` in that extensions directory.
+   In the extracted `package.json`, set `main` to `./v2-only.mjs`. Add that file
+   next to the manifest so Services activates normally and Apex can only see
+   the v2 API:
+
+   ```javascript
+   import { activate as activateServices } from './dist/index.mjs';
+   export { deactivate } from './dist/index.mjs';
+
+   export const activate = async (context) => {
+     const { v2 } = await activateServices(context);
+     return { v2 };
+   };
+   ```
+
+2. Enable `salesforcedx-vscode-salesforcedx.enableFileTraces` and disable
+   `apex.loadWorkspace.enabled`. Open a Salesforce DX project with a class that
+   references another class in a package directory. Keep the target file closed
+   until Go to Definition on the reference opens its local `.cls` file via
+   on-demand workspace lookup.
+3. Configure a test org as the project target with
+   `sf config set target-org=<org-a>`. Reference a custom sObject and an Apex
+   class present only in the org. Go to Definition on the sObject field and Apex
+   class should open `apex-org-artifact:` documents with the expected describe
+   metadata and Apex source.
+4. Keep VS Code open and switch to a second test org with
+   `sf config set target-org=<org-b>`. Use the same artifact names with a
+   different field type and different Apex source in the second org. Repeat Go
+   to Definition. The results should reflect the second org without reloading
+   the window or restarting the Apex language server.
+5. Inspect the new JSONL files in `~/.sf/vscode-spans/` for
+   `apex-language-server-extension.activate` and replayed spans with a service
+   name beginning with `apex-ls-worker-`.
+
+[services-68-19-8]: https://github.com/forcedotcom/salesforcedx-vscode/releases/download/v68.19.8-nightly.develop.20261209/salesforcedx-vscode-services-68.19.8.vsix
+
 ## Extension API
 
 Debugger extensions can consume the activated language-server extension rather

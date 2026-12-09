@@ -7,6 +7,7 @@
  */
 
 import type { Mock } from 'vitest';
+import type { SalesforceVSCodeServicesApiV2 } from '@salesforce/vscode-services/v2';
 import { vi } from 'vitest';
 // vi.mock calls are hoisted before imports
 vi.mock('../src/logging', () => ({
@@ -48,7 +49,7 @@ vi.mock('vscode', () => ({
 }));
 
 import * as vscode from 'vscode';
-import { Effect, ManagedRuntime } from 'effect';
+import { Context, Effect, Layer, ManagedRuntime } from 'effect';
 import { logToOutputChannel } from '../src/logging';
 import {
   initializeExtensionTracing,
@@ -73,9 +74,12 @@ function makeChangeEvent(
 describe('extensionTracing', () => {
   let mockContext: vscode.ExtensionContext;
   let mockServicesApi: {
-    services: {
-      SdkLayerFor: Mock;
-      getSdkLayerConfigFromContext?: Mock;
+    v2: {
+      services: {
+        prebuiltServicesDependencies: Context.Context<never>;
+        SdkLayerFor: Mock;
+        getSdkLayerConfigFromContext: Mock;
+      };
     };
   };
 
@@ -103,7 +107,13 @@ describe('extensionTracing', () => {
     } as unknown as vscode.ExtensionContext;
 
     mockServicesApi = {
-      services: { SdkLayerFor: vi.fn().mockReturnValue({}) },
+      v2: {
+        services: {
+          prebuiltServicesDependencies: Context.empty(),
+          SdkLayerFor: vi.fn().mockReturnValue(Layer.empty),
+          getSdkLayerConfigFromContext: vi.fn(),
+        },
+      },
     };
 
     // Default: services extension not found
@@ -172,30 +182,21 @@ describe('extensionTracing', () => {
 
       await initializeExtensionTracing(mockContext);
 
-      expect(mockServicesApi.services.SdkLayerFor).toHaveBeenCalledWith(
+      expect(mockServicesApi.v2.services.SdkLayerFor).toHaveBeenCalledWith(
         mockContext,
       );
     });
 
     it('creates collected-span SDK runtimes with the original service identity', () => {
-      const fallbackRuntime = {
-        runPromise: vi.fn(),
-      } as unknown as import('effect').ManagedRuntime.ManagedRuntime<
-        never,
-        never
-      >;
-      mockServicesApi.services.getSdkLayerConfigFromContext = vi
-        .fn()
-        .mockReturnValue({
-          extensionName: 'apex-language-server-extension',
-          extensionVersion: '0.9.18',
-          productFeatureId: 'apex-ls',
-        });
+      mockServicesApi.v2.services.getSdkLayerConfigFromContext.mockReturnValue({
+        extensionName: 'apex-language-server-extension',
+        extensionVersion: '0.9.18',
+        productFeatureId: 'apex-ls',
+      });
 
       const factory = makeCollectedSpanRuntimeFactory(
-        mockServicesApi as never,
+        mockServicesApi as unknown as SalesforceVSCodeServicesApiV2,
         mockContext,
-        fallbackRuntime,
       );
       factory({
         serviceName: 'apex-ls-worker-dataOwner',
@@ -204,9 +205,9 @@ describe('extensionTracing', () => {
       });
 
       expect(
-        mockServicesApi.services.getSdkLayerConfigFromContext,
+        mockServicesApi.v2.services.getSdkLayerConfigFromContext,
       ).toHaveBeenCalledWith(mockContext);
-      expect(mockServicesApi.services.SdkLayerFor).toHaveBeenCalledWith({
+      expect(mockServicesApi.v2.services.SdkLayerFor).toHaveBeenCalledWith({
         extensionName: 'apex-ls-worker-dataOwner',
         extensionVersion: '1.2.3',
         productFeatureId: 'apex-ls',

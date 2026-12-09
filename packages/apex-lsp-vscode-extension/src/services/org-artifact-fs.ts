@@ -14,10 +14,9 @@ import * as SubscriptionRef from 'effect/SubscriptionRef';
 import * as vscode from 'vscode';
 import type { TextDocumentFilter } from 'vscode-languageserver-protocol';
 import {
-  type OrgArtifactServicesApi,
+  getServicesApi,
   type ServicesApiProvider,
-  vscodeServicesApiProvider,
-} from './org-artifact-adapter';
+} from './salesforce-services-extension';
 
 const ORG_ARTIFACT_SCHEME = 'apex-org-artifact';
 const ORG_ARTIFACT_SOURCE_PATTERNS = ['**/*.cls', '**/*.trigger'] as const;
@@ -176,7 +175,7 @@ export function getOrgArtifactFileSystem(): OrgArtifactFileSystem {
 
 export function registerOrgArtifactFileSystem(
   context: vscode.ExtensionContext,
-  provider: ServicesApiProvider = vscodeServicesApiProvider,
+  provider: ServicesApiProvider = { getServicesApi },
 ): OrgArtifactFileSystem {
   const fileSystem = getOrgArtifactFileSystem();
   const registration = vscode.workspace.registerTextDocumentContentProvider(
@@ -194,129 +193,33 @@ export function startOrgChangeWatcher(
   onOrgChange?: () => Promise<void> | void,
 ): vscode.Disposable {
   const watchEffect = provider.getServicesApi().pipe(
-    Effect.flatMap((api) => {
-      const targetOrgRef = api.services.TargetOrgRef;
-      if (!targetOrgRef) {
-        return Effect.void;
-      }
-      return provideServices(api, targetOrgRef()).pipe(
-        Effect.flatMap((ref) =>
-          SubscriptionRef.changes(ref).pipe(
-            Stream.map((value) => ({
-              value,
-              identity: targetOrgIdentity(value),
-            })),
-            Stream.changesWith(
-              (left, right) => left.identity === right.identity,
-            ),
-            Stream.drop(1),
-            Stream.runForEach(() =>
-              Effect.gen(function* () {
-                fileSystem.clear();
-                // Switching orgs is ordinary state invalidation. Never restart
-                // the language server from this watcher.
-                if (onOrgChange) {
-                  yield* Effect.tryPromise(() =>
-                    Promise.resolve(onOrgChange()),
-                  );
-                }
-              }).pipe(Effect.catch(() => Effect.void)),
-            ),
+    Effect.flatMap(({ v2: { services } }) =>
+      services.TargetOrgRef.use((ref) =>
+        SubscriptionRef.changes(ref).pipe(
+          Stream.changesWith(
+            (left, right) =>
+              left.orgId === right.orgId && left.username === right.username,
+          ),
+          Stream.drop(1),
+          Stream.runForEach(() =>
+            Effect.gen(function* () {
+              fileSystem.clear();
+              // Switching orgs is ordinary state invalidation. Never restart
+              // the language server from this watcher.
+              if (onOrgChange) {
+                yield* Effect.tryPromise(() => Promise.resolve(onOrgChange()));
+              }
+            }).pipe(Effect.catch(() => Effect.void)),
           ),
         ),
-      );
-    }),
+      ).pipe(Effect.provide(services.prebuiltServicesDependencies)),
+    ),
     Effect.catch(() => Effect.void),
   );
   const fiber = Effect.runFork(watchEffect);
   return new vscode.Disposable(() => {
     Effect.runFork(Fiber.interrupt(fiber));
   });
-}
-
-/**
- * TargetOrgRef may publish newly allocated wrappers for the same org. Restart
- * only when stable org identity changes; otherwise a restart can itself cause
- * another ref emission and form a language-client restart loop.
- */
-function targetOrgIdentity(value: unknown): string {
-  const identity = findTargetOrgIdentity(value, new Set<object>());
-  return identity ?? stablePrimitiveShape(value, new Set<object>());
-}
-
-function findTargetOrgIdentity(
-  value: unknown,
-  visited: Set<object>,
-): string | undefined {
-  if (!isRecord(value) || visited.has(value)) {
-    return undefined;
-  }
-  visited.add(value);
-  const identityKeys = [
-    'orgId',
-    'organizationId',
-    'username',
-    'alias',
-    'instanceUrl',
-  ] as const;
-  const parts = identityKeys.flatMap((key) => {
-    const candidate = value[key];
-    return typeof candidate === 'string' && candidate.length > 0
-      ? [`${key}:${candidate}`]
-      : [];
-  });
-  if (parts.length > 0) {
-    return parts.join('|');
-  }
-  for (const key of ['value', 'current', 'targetOrg', 'org'] as const) {
-    const nested = findTargetOrgIdentity(value[key], visited);
-    if (nested) {
-      return nested;
-    }
-  }
-  return undefined;
-}
-
-function stablePrimitiveShape(value: unknown, visited: Set<object>): string {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value);
-  }
-  if (visited.has(value)) {
-    return '"[circular]"';
-  }
-  visited.add(value);
-  if (Array.isArray(value)) {
-    return `[${value
-      .map((entry) => stablePrimitiveShape(entry, visited))
-      .join(',')}]`;
-  }
-  return `{${Object.keys(value)
-    .filter((key) => !/token|secret|password|authorization/i.test(key))
-    .sort()
-    .map(
-      (key) =>
-        `${JSON.stringify(key)}:${stablePrimitiveShape(
-          (value as Record<string, unknown>)[key],
-          visited,
-        )}`,
-    )
-    .join(',')}}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-function provideServices<A>(
-  api: OrgArtifactServicesApi,
-  effect: Effect.Effect<A, unknown, unknown>,
-): Effect.Effect<A, unknown> {
-  return effect.pipe(
-    Effect.provide(
-      api.services
-        .prebuiltServicesDependencies as import('effect/Context').Context<never>,
-    ),
-  ) as Effect.Effect<A, unknown>;
 }
 
 function createArtifactUri(
