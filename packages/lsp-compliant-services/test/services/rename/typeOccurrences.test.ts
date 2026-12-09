@@ -304,3 +304,57 @@ describe('scanTypeOccurrences.declaresTopLevelType', () => {
     );
   });
 });
+
+describe('scanTypeOccurrences constructor calls with SObjectType args (W-8029848)', () => {
+  const declaring = [
+    'public class Foo {',
+    '  public Foo(SObjectType sobType) {}',
+    '  public void Blah() {}',
+    '}',
+  ].join('\n');
+
+  it('rewrites the class name and constructor name in the declaring file', () => {
+    const r = scan(declaring, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.edits)).toEqual(['1:13', '2:9']);
+  });
+
+  it.each([
+    'Account.sObjectType',
+    'Account.SObjectType',
+    'Schema.SObjectType.Account',
+    'Schema.Account.SObjectType',
+    '',
+    'null',
+    'Account.sObjectType.getDescribe()',
+  ])('rewrites both `Foo` tokens for `Foo f = new Foo(%s)`', (arg) => {
+    const src = [
+      'public class Consumer {',
+      '  public void run() {',
+      `    Foo f = new Foo(${arg});`,
+      '    f.Blah();',
+      '  }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.edits)).toEqual(['3:4', '3:16']);
+  });
+
+  it("rewrites only `new Foo` in the reporter's `Bar f = new Foo(Account.sObjectType)`", () => {
+    const src = [
+      'public class Consumer {',
+      '  public void run() {',
+      '    Bar f = new Foo(Account.sObjectType);',
+      '    f.Blah();',
+      '  }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.edits)).toEqual(['3:16']);
+  });
+});
