@@ -29,6 +29,7 @@ import {
   ErrorType,
   validateRenameName,
   lexMentionsIdentifier,
+  isExplicitTypeReferenceContext,
   type SourceToken,
   type ApexSymbol,
 } from '@salesforce/apex-lsp-parser-ast';
@@ -39,6 +40,7 @@ import type {
 import {
   targetSymbolForCursor,
   resolveCursorSymbol,
+  exactCursorReference,
   type OccurrenceRange,
   type SymbolManagerHost,
 } from '../cursor/cursorResolution';
@@ -269,6 +271,35 @@ async function resolveRenameableType(
   return { name: typeSym.name, fileUri, symbol: typeSym };
 }
 
+/**
+ * The cursor resolved to no symbol. When the parser classified the token under
+ * it as a type reference, the cursor is a type cursor whose declaration is not
+ * in the loaded semantic state (e.g. its declaring file is not yet indexed).
+ * Claim it with a decline rather than fall through: no other kind may take a
+ * type token, and an unexplained `null` hides why nothing was renamed
+ * (W-25227672). Any other unresolved cursor is not ours (`null`).
+ */
+async function declineUnresolvedTypeCursor(
+  svc: SymbolManagerHost,
+  uri: string,
+  parserPosition: { line: number; character: number },
+): Promise<RenameErrorResult | null> {
+  const references = await svc.symbolManager.getReferencesAtPosition(
+    uri,
+    parserPosition,
+  );
+  const { reference } = exactCursorReference(references ?? [], parserPosition);
+  if (!reference || !isExplicitTypeReferenceContext(reference.context)) {
+    return null;
+  }
+  const name = reference.name.slice(reference.name.lastIndexOf('.') + 1);
+  return decline(
+    `Cannot rename '${name}': the type could not be resolved from the loaded ` +
+      'sources (its declaring file may not be indexed yet). Try again once ' +
+      'the workspace has finished loading.',
+  );
+}
+
 /** A decline whose reason is that the rename could not be proven safe. */
 const declineUnsafe = (typeName: string, detail: string): RenameErrorResult =>
   decline(`Cannot safely rename '${typeName}': ${detail}`);
@@ -400,15 +431,17 @@ export async function resolveTypeRename(
     if (!recompiled && !cursorTextAvailable) return null;
     await loadReferencedTypesForFile(svc, uri, port.transport);
 
-    const target = await targetSymbolForCursor(svc, uri, req.position);
-    if (!target?.name) return null;
-    if (target.kind !== 'constructor' && !isTypeSymbolKind(target.kind)) {
-      return null;
-    }
     const parserPosition = {
       line: req.position.line + 1,
       character: req.position.character,
     };
+    const target = await targetSymbolForCursor(svc, uri, req.position);
+    if (!target?.name) {
+      return declineUnresolvedTypeCursor(svc, uri, parserPosition);
+    }
+    if (target.kind !== 'constructor' && !isTypeSymbolKind(target.kind)) {
+      return null;
+    }
     const typeSym = await resolveRenameableType(svc, uri, parserPosition);
     if (!typeSym) {
       // A type/constructor cursor we will not rename (nested, stdlib, …): claim
