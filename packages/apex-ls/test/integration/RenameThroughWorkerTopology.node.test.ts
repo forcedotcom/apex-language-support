@@ -2147,6 +2147,24 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
         '  public Map<String, PropSelf> r { get; set; }',
         '}',
       ].join('\n'),
+      // Cold-state fixtures (W-25227672): each is used by exactly one test, so
+      // the declaring file is never in the request worker's graph before the
+      // consumer-cursor request, in any order. The property is spelled like the
+      // type case-insensitively on purpose.
+      'file:///t/ColdT.cls': 'public class ColdT {}',
+      'file:///t/ColdTUser.cls': [
+        'public class ColdTUser {',
+        '  public ColdT coldT { get; set; }',
+        '  public List<ColdT> coldTs { get; set; }',
+        '}',
+      ].join('\n'),
+      'file:///t/ColdP.cls': 'public class ColdP {}',
+      'file:///t/ColdPUser.cls': [
+        'public class ColdPUser {',
+        '  public ColdP coldP { get; set; }',
+        '  public List<ColdP> coldPs { get; set; }',
+        '}',
+      ].join('\n'),
       // The #6555 repro: nested `Foo` used as property types by a sibling.
       'file:///t/RenameBugDemo.cls': [
         'public class RenameBugDemo {',
@@ -2258,16 +2276,6 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       expect(editsFor(result, 'file:///t/Mid.cls')).toEqual(['0:21-24']);
     }, 120_000);
 
-    // Cold-state caveat (W-25227672, product bug not fixed here): with the
-    // declaring file PropT.cls not yet compiled, a cursor on a type token such as
-    // `List<PropT>` in PropTUser.cls renames the PROPERTY `propT` instead of the
-    // type (plain-property and `Map<>` key cursors behave the same). Renaming from
-    // the declaring file first warms that state, so cursor-in-consumer tests warm
-    // it themselves (once) and pass in isolation as well as in full order.
-    let propTWarm: Promise<unknown> | undefined;
-    const warmPropT = () =>
-      (propTWarm ??= rename('file:///t/PropT.cls', 0, 14, 'PropTWarm'));
-
     // W-19688623 / salesforcedx-vscode#6555: property type references.
     it('renames property, List<> and Map<> key/value property types in a second file', async () => {
       const result = await rename('file:///t/PropT.cls', 0, 14, 'PropT2');
@@ -2295,7 +2303,6 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
     }, 120_000);
 
     it('renames the type from a property type token in a second file', async () => {
-      await warmPropT();
       const result = await rename('file:///t/PropTUser.cls', 2, 16, 'PropT3');
       expect(result?.error).toBeUndefined();
       expect(editsFor(result, 'file:///t/PropT.cls')).toEqual(['0:13-18']);
@@ -2315,7 +2322,6 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
     ])(
       'renames the type from the cursor on %s',
       async (_label, line, character) => {
-        await warmPropT();
         const result = await rename(
           'file:///t/PropTUser.cls',
           line,
@@ -2334,6 +2340,39 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       },
       120_000,
     );
+
+    // W-25227672: a consumer-file type cursor whose declaring file was never
+    // loaded by the request worker renames the TYPE, not the same-named
+    // property (`coldT`), which a case-insensitive name lookup also matches.
+    it('renames the type, not a same-named property, from a cold consumer cursor', async () => {
+      const result = await rename('file:///t/ColdTUser.cls', 2, 16, 'ColdT2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/ColdT.cls')).toEqual(['0:13-18']);
+      expect(editsFor(result, 'file:///t/ColdTUser.cls')).toEqual([
+        '1:9-14',
+        '2:14-19',
+      ]);
+    }, 120_000);
+
+    it('prepareRename offers the type, not a same-named property, from a cold consumer cursor', async () => {
+      const result = (await dispatcher.dispatch('prepareRename', {
+        textDocument: { uri: 'file:///t/ColdPUser.cls' },
+        position: { line: 2, character: 16 },
+      })) as {
+        range: {
+          start: { line: number; character: number };
+          end: { line: number; character: number };
+        };
+        placeholder: string;
+      } | null;
+      expect(result).toEqual({
+        range: {
+          start: { line: 2, character: 14 },
+          end: { line: 2, character: 19 },
+        },
+        placeholder: 'ColdP',
+      });
+    }, 120_000);
 
     // The W-19688623 / salesforcedx-vscode#6555 repro is a NESTED class. Nested
     // type rename is out of scope for renameType (top-level types only), so it is
