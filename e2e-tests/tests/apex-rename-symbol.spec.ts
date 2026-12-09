@@ -551,67 +551,70 @@ test.describe('Apex Rename Symbol - Method', () => {
     });
   });
 
-  test('interface implementer: renaming an interface method renames the implementing class method + call site', async ({
-    apexEditor,
-    outlineView,
-  }) => {
-    await test.step('Open the implementer (consumer) then the interface (rename source)', async () => {
-      await apexEditor.openFile('RenameMethodImplementer.cls');
-      await apexEditor.waitForLanguageServerReady();
-      await apexEditor.openFile('RenameMethodContract.cls');
-      await apexEditor.waitForLanguageServerReady();
-    });
+  test(
+    'interface implementer: renaming an interface method renames the ' +
+      'implementing class method + call site',
+    async ({ apexEditor, outlineView }) => {
+      await test.step('Open the implementer (consumer) then the interface (rename source)', async () => {
+        await apexEditor.openFile('RenameMethodImplementer.cls');
+        await apexEditor.waitForLanguageServerReady();
+        await apexEditor.openFile('RenameMethodContract.cls');
+        await apexEditor.waitForLanguageServerReady();
+      });
 
-    await test.step('Wait for full workspace ingestion', async () => {
-      // The implementor must be stored so the interface's cone (interface →
-      // implementor) resolves before F2; otherwise renameMethod declines.
-      await apexEditor.waitForWorkspaceReady();
-    });
+      await test.step('Wait for full workspace ingestion', async () => {
+        // The implementor must be stored so the interface's cone (interface →
+        // implementor) resolves before F2; otherwise renameMethod declines.
+        await apexEditor.waitForWorkspaceReady();
+      });
 
-    await test.step('Warm the request pool for prepareRename on the interface file', async () => {
-      await apexEditor.openFile('RenameMethodContract.cls');
-      await outlineView.open();
-      const mainType = await outlineView.findSymbol(
-        'RenameMethodContract',
-        20000,
-      );
-      expect(
-        mainType,
-        'Outline (documentSymbol) must resolve RenameMethodContract before F2',
-      ).not.toBeNull();
-    });
+      await test.step('Warm the request pool for prepareRename on the interface file', async () => {
+        await apexEditor.openFile('RenameMethodContract.cls');
+        await outlineView.open();
+        const mainType = await outlineView.findSymbol(
+          'RenameMethodContract',
+          20000,
+        );
+        expect(
+          mainType,
+          'Outline (documentSymbol) must resolve RenameMethodContract before F2',
+        ).not.toBeNull();
+      });
 
-    await test.step('Position on the interface `handleRecord` declaration', async () => {
-      // Line 8: `    void handleRecord();` — `handleRecord` starts at column 10;
-      // column 13 is INSIDE the token.
-      await apexEditor.goToPosition(8, 13);
-    });
+      await test.step('Position on the interface `handleRecord` declaration', async () => {
+        // Line 8: `    void handleRecord();` — `handleRecord` starts at column 10;
+        // column 13 is INSIDE the token.
+        await apexEditor.goToPosition(8, 13);
+      });
 
-    await test.step('Rename `handleRecord` to `processRecord`', async () => {
-      await apexEditor.rename('processRecord');
-    });
+      await test.step('Rename `handleRecord` to `processRecord`', async () => {
+        await apexEditor.rename('processRecord');
+      });
 
-    await test.step('Assert the interface declaration is renamed', async () => {
-      await apexEditor.waitForContentToInclude('processRecord');
-      const content = await apexEditor.getContent();
-      const normalized = content.replace(/ /g, ' ');
-      // `void processRecord();`
-      expect(normalized).toMatch(/void\s+processRecord\s*\(\s*\)\s*;/);
-      const bodyText = normalized.slice(normalized.indexOf('public interface'));
-      expect(bodyText).not.toContain('handleRecord');
-    });
+      await test.step('Assert the interface declaration is renamed', async () => {
+        await apexEditor.waitForContentToInclude('processRecord');
+        const content = await apexEditor.getContent();
+        const normalized = content.replace(/ /g, ' ');
+        // `void processRecord();`
+        expect(normalized).toMatch(/void\s+processRecord\s*\(\s*\)\s*;/);
+        const bodyText = normalized.slice(
+          normalized.indexOf('public interface'),
+        );
+        expect(bodyText).not.toContain('handleRecord');
+      });
 
-    await test.step('Assert the implementing class method + call site are renamed cross-file', async () => {
-      await apexEditor.openFile('RenameMethodImplementer.cls');
-      await apexEditor.waitForContentToInclude('processRecord');
-      const content = await apexEditor.getContent();
-      const normalized = content.replace(/ /g, ' ');
-      // Implementation declaration: `public void processRecord() {`
-      expect(normalized).toMatch(/public\s+void\s+processRecord\s*\(\s*\)/);
-      // Call site: `impl.processRecord();`
-      expect(normalized).toMatch(/impl\.processRecord\s*\(\s*\)/);
-      const classBody = normalized.slice(normalized.indexOf('public class'));
-      expect(classBody).not.toContain('handleRecord');
-    });
-  });
+      await test.step('Assert the implementing class method + call site are renamed cross-file', async () => {
+        await apexEditor.openFile('RenameMethodImplementer.cls');
+        await apexEditor.waitForContentToInclude('processRecord');
+        const content = await apexEditor.getContent();
+        const normalized = content.replace(/ /g, ' ');
+        // Implementation declaration: `public void processRecord() {`
+        expect(normalized).toMatch(/public\s+void\s+processRecord\s*\(\s*\)/);
+        // Call site: `impl.processRecord();`
+        expect(normalized).toMatch(/impl\.processRecord\s*\(\s*\)/);
+        const classBody = normalized.slice(normalized.indexOf('public class'));
+        expect(classBody).not.toContain('handleRecord');
+      });
+    },
+  );
 });

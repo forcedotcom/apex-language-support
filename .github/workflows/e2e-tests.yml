@@ -47,6 +47,7 @@ jobs:
           - apex-lsp-integration.spec.ts
           - apex-outline.spec.ts
           - apex-rename-symbol.spec.ts
+          - apex-rename-type.spec.ts
 
     steps:
       - name: Checkout code
@@ -281,6 +282,7 @@ jobs:
             "apex-lsp-integration.spec.ts"
             "apex-outline.spec.ts"
             "apex-rename-symbol.spec.ts"
+            "apex-rename-type.spec.ts"
           )
 
           # Track which specs produced results
