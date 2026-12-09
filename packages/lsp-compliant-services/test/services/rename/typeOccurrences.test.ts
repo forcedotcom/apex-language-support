@@ -204,8 +204,9 @@ describe('scanTypeOccurrences (W-23631144)', () => {
 });
 
 describe('scanTypeOccurrences property types (W-19688623)', () => {
-  // Property names deliberately repeat the type name case-insensitively
-  // (`foo`): a type token must not bind to the same-named property.
+  // The plain property `foo` is deliberately spelled like the type
+  // case-insensitively: a type token must not bind to the same-named property.
+  // (`foos`, `m` and `r` are not.)
   const consumer = [
     'public class FooUser {',
     '  public Foo foo { get; set; }',
@@ -264,6 +265,45 @@ describe('scanTypeOccurrences property types (W-19688623)', () => {
     const r = scan(`public class FooUser {\n  ${member}\n}`, 'Foo');
     expect(r.unsafe).toEqual([]);
     expect(starts(r.edits)).toEqual([expected]);
+  });
+});
+
+describe('scanTypeOccurrences case-insensitivity (W-19688623)', () => {
+  it('rewrites a type token spelled in a different case than the type', () => {
+    const src = [
+      'public class FooUser {',
+      '  public foo x { get; set; }',
+      '  public List<FOO> xs { get; set; }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toEqual(['2:9', '3:14']);
+  });
+
+  it('keeps the type token distinct from a property whose name differs only in case', () => {
+    const src = [
+      'public class FooUser {',
+      '  public Foo FOO { get; set; }',
+      '  public void m() { Object o = this.foo; }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toEqual(['2:9']);
+  });
+
+  it('defers a case-variant chain head `foo.bar()` beside a property named `foo`', () => {
+    const src = [
+      'public class FooUser {',
+      '  public Foo foo { get; set; }',
+      '  public void m() { foo.bar(); }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Foo');
+    expect(starts(r.edits)).toEqual(['2:9']);
+    expect(starts(r.deferredHeads)).toEqual([]);
+    expect(r.unsafe).toEqual([]);
   });
 });
 
