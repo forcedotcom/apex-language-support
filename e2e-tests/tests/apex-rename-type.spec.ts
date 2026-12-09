@@ -360,6 +360,75 @@ test.describe('Apex Rename Symbol - Type', () => {
     });
   });
 
+  test('renames a type used as property, List<> and Map<> key/value types in another file', async ({
+    apexEditor,
+    outlineView,
+  }) => {
+    // W-19688623 / salesforcedx-vscode#6555.
+    await test.step('Open the consumer then the declaring file', async () => {
+      await apexEditor.openFile('RenameTypePropUser.cls');
+      await apexEditor.waitForLanguageServerReady();
+      await apexEditor.openFile('RenameTypePropTarget.cls');
+      await apexEditor.waitForLanguageServerReady();
+    });
+
+    await test.step('Wait for full workspace ingestion', async () => {
+      await apexEditor.waitForWorkspaceReady();
+    });
+
+    await test.step('Warm the request pool for prepareRename', async () => {
+      await apexEditor.openFile('RenameTypePropTarget.cls');
+      await outlineView.open();
+      const mainClass = await outlineView.findSymbol(
+        'RenameTypePropTarget',
+        20000,
+      );
+      expect(
+        mainClass,
+        'Outline (documentSymbol) must resolve RenameTypePropTarget before F2',
+      ).not.toBeNull();
+    });
+
+    await test.step('Position on the class name and rename', async () => {
+      // Line 2: `public with sharing class RenameTypePropTarget {` — the name
+      // starts at column 27; column 32 is INSIDE the token.
+      await apexEditor.goToPosition(2, 32);
+      await apexEditor.rename('RenameTypePropRenamed');
+    });
+
+    await test.step('Assert the file moved', async () => {
+      await apexEditor.waitForActiveTab('RenameTypePropRenamed.cls');
+      await apexEditor.waitForContentToInclude('RenameTypePropRenamed');
+    });
+
+    await test.step('Assert every property type shape is rewritten', async () => {
+      await apexEditor.openFile('RenameTypePropUser.cls');
+      await apexEditor.waitForContentToInclude('RenameTypePropRenamed');
+      const normalized = normalize(await apexEditor.getContent());
+      // The property keeps its name; only its type token moves.
+      expect(normalized).toMatch(
+        /public\s+RenameTypePropRenamed\s+renameTypePropTarget\s*\{/,
+      );
+      expect(normalized).toMatch(
+        /List\s*<\s*RenameTypePropRenamed\s*>\s+targets\s*\{/,
+      );
+      expect(normalized).toMatch(
+        /Map\s*<\s*RenameTypePropRenamed\s*,\s*String\s*>\s+byTarget\s*\{/,
+      );
+      expect(normalized).toMatch(
+        /Map\s*<\s*String\s*,\s*RenameTypePropRenamed\s*>\s+byName\s*\{/,
+      );
+      expect(normalized).toMatch(
+        /this\.renameTypePropTarget\s*=\s*new\s+RenameTypePropRenamed\s*\(\s*\)\s*;/,
+      );
+      // Case-insensitive search for the old type name leaves only the property.
+      const body = normalized.slice(normalized.indexOf('public with sharing'));
+      expect(body.replace(/renameTypePropTarget/g, '')).not.toContain(
+        'RenameTypePropTarget',
+      );
+    });
+  });
+
   test('renames the same type twice in a row from its constructor', async ({
     apexEditor,
     outlineView,

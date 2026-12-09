@@ -2124,6 +2124,28 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       'file:///t/OuterT.cls': 'public class OuterT {\n  public class Bar {}\n}',
       'file:///t/Elsewhere.cls': 'public class Elsewhere {\n  Integer Quux;\n}',
       'file:///t/QuuxSrc.cls': 'public class QuuxSrc {}',
+      // Property types (W-19688623, salesforcedx-vscode#6555): the property
+      // names repeat the type name case-insensitively on purpose.
+      'file:///t/PropT.cls': 'public class PropT {}',
+      'file:///t/PropTUser.cls': [
+        'public class PropTUser {',
+        '  public PropT propT { get; set; }',
+        '  public List<PropT> propTs { get; set; }',
+        '  public Map<PropT, String> m { get; set; }',
+        '  public Map<String, PropT> r { get; set; }',
+        '  public PropTUser() {',
+        '    this.propT = new PropT();',
+        '  }',
+        '}',
+      ].join('\n'),
+      'file:///t/PropSelf.cls': [
+        'public class PropSelf {',
+        '  public PropSelf propSelf { get; set; }',
+        '  public List<PropSelf> items { get; set; }',
+        '  public Map<PropSelf, String> m { get; set; }',
+        '  public Map<String, PropSelf> r { get; set; }',
+        '}',
+      ].join('\n'),
     };
     let dispatcher: ReturnType<typeof makeWorkerDispatcher>;
 
@@ -2223,6 +2245,65 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       expect(editsFor(result, 'file:///t/Leaf.cls')).toEqual(['0:26-29']);
       expect(editsFor(result, 'file:///t/Mid.cls')).toEqual(['0:21-24']);
     }, 120_000);
+
+    // W-19688623 / salesforcedx-vscode#6555: property type references.
+    it('renames property, List<> and Map<> key/value property types in a second file', async () => {
+      const result = await rename('file:///t/PropT.cls', 0, 14, 'PropT2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/PropT.cls')).toEqual(['0:13-18']);
+      expect(editsFor(result, 'file:///t/PropTUser.cls')).toEqual([
+        '1:9-14',
+        '2:14-19',
+        '3:13-18',
+        '4:21-26',
+        '6:21-26',
+      ]);
+    }, 120_000);
+
+    it('renames property types declared in the declaring file itself', async () => {
+      const result = await rename('file:///t/PropSelf.cls', 0, 14, 'PropSelf2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/PropSelf.cls')).toEqual([
+        '0:13-21',
+        '1:9-17',
+        '2:14-22',
+        '3:13-21',
+        '4:21-29',
+      ]);
+    }, 120_000);
+
+    it('renames the type from a property type token in a second file', async () => {
+      const result = await rename('file:///t/PropTUser.cls', 2, 16, 'PropT3');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/PropT.cls')).toEqual(['0:13-18']);
+      expect(editsFor(result, 'file:///t/PropTUser.cls')).toEqual([
+        '1:9-14',
+        '2:14-19',
+        '3:13-18',
+        '4:21-26',
+        '6:21-26',
+      ]);
+    }, 120_000);
+
+    it.each([
+      ['a plain property type', 1, 11],
+      ['a Map<> key property type', 3, 15],
+      ['a Map<> value property type', 4, 23],
+    ])(
+      'renames the type from the cursor on %s whose property is spelled like the type',
+      async (_label, line, character) => {
+        const result = await rename(
+          'file:///t/PropTUser.cls',
+          line,
+          character,
+          'PropT4',
+        );
+        expect(result?.error).toBeUndefined();
+        expect(editsFor(result, 'file:///t/PropTUser.cls')).toHaveLength(5);
+        expect(editsFor(result, 'file:///t/PropT.cls')).toEqual(['0:13-18']);
+      },
+      120_000,
+    );
 
     // Standard SObject names (`Account`, …) are NOT covered: the codebase has no
     // static list of them (SObjectRegistry recognizes custom suffixes only), and
