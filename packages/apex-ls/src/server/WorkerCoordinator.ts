@@ -72,16 +72,18 @@ import {
   type WorkerRole,
   type MissingArtifactPayload,
 } from '@salesforce/apex-lsp-shared';
-import type {
-  WorkerDispatchStrategy,
-  WorkerTopologyStatus,
-  WorkerTopologyTransport,
-  WorkerHandle,
-  PoolHandle,
-  WorkerDispatchArgs,
-  WorkerDispatchResult,
+import {
+  extractWorkspaceEditCapabilities,
+  getDiagnosticRefreshService,
+  type SemanticDiagnosticInvalidation,
+  type WorkerDispatchStrategy,
+  type WorkerTopologyStatus,
+  type WorkerTopologyTransport,
+  type WorkerHandle,
+  type PoolHandle,
+  type WorkerDispatchArgs,
+  type WorkerDispatchResult,
 } from '@salesforce/apex-lsp-compliant-services';
-import { extractWorkspaceEditCapabilities } from '@salesforce/apex-lsp-compliant-services';
 import { LSPConfigurationManager } from '@salesforce/apex-lsp-shared';
 import { injectTraceContextFromOtelSpan } from './traceContextInjection';
 import {
@@ -1018,6 +1020,12 @@ interface DispatcherCallbacks {
   readonly getDocumentContent?: (uri: string) => string | undefined;
   readonly getDocumentVersion?: (uri: string) => number | undefined;
   readonly broadcastToPool?: (msg: LspRequestMessage) => Promise<unknown>;
+  readonly invalidateSemanticDiagnostics?: (
+    event: Omit<
+      SemanticDiagnosticInvalidation,
+      'graphRevision' | 'canAffectDiagnostics'
+    >,
+  ) => void;
 }
 
 const FILE_OPERATION_TYPES: ReadonlySet<LSPRequestType> = new Set([
@@ -1081,7 +1089,40 @@ function createDispatcher(
     injectTraceContextIntoMessage(
       message as unknown as Record<string, unknown>,
     );
-    return callbacks.sendToDataOwner(message);
+    return callbacks.sendToDataOwner(message).then((result) => {
+      if (message._tag === 'UpdateSymbolSubset') {
+        const update = result as { accepted?: boolean };
+        if (update.accepted) {
+          callbacks.invalidateSemanticDiagnostics?.({
+            uri: message.uri,
+            documentVersion: message.documentVersion,
+            reason: 'symbol-write-back',
+          });
+        }
+      } else if (message._tag === 'DrainDeferredReferences') {
+        const drain = result as { resolved?: number; processedCount?: number };
+        if ((drain.resolved ?? 0) > 0 || (drain.processedCount ?? 0) > 0) {
+          callbacks.invalidateSemanticDiagnostics?.({
+            uri: 'apex://workspace-semantic-graph',
+            documentVersion: -1,
+            reason: 'deferred-reference-drain',
+          });
+        }
+      } else if (message._tag === 'InstallSObjectArtifacts') {
+        const install = result as { installed?: number };
+        if ((install.installed ?? 0) > 0) {
+          callbacks.invalidateSemanticDiagnostics?.({
+            // Installed SObject artifacts are shared workspace state. An
+            // observed dependent may need new diagnostics even after the
+            // originating document has closed.
+            uri: 'apex://workspace-semantic-graph',
+            documentVersion: -1,
+            reason: 'artifact-installation',
+          });
+        }
+      }
+      return result;
+    });
   };
 
   return {
@@ -1518,6 +1559,7 @@ export function makeWorkerDispatcher(
   logger: LoggerInterface,
   getDocumentContent?: (uri: string) => string | undefined,
   getDocumentVersion?: (uri: string) => number | undefined,
+  invalidateSemanticDiagnostics?: DispatcherCallbacks['invalidateSemanticDiagnostics'],
 ) {
   return createDispatcher(
     {
@@ -1534,6 +1576,16 @@ export function makeWorkerDispatcher(
       compilationPoolSize: topology.compilationPoolSize,
       getDocumentContent,
       getDocumentVersion,
+      invalidateSemanticDiagnostics:
+        invalidateSemanticDiagnostics ??
+        ((event) => {
+          void Effect.runPromise(
+            getDiagnosticRefreshService().invalidateSemanticDiagnostics({
+              ...event,
+              canAffectDiagnostics: true,
+            }),
+          );
+        }),
     },
     logger,
   );
@@ -1659,6 +1711,7 @@ export function makeTransportDispatcher(
   logger: LoggerInterface,
   getDocumentContent?: (uri: string) => string | undefined,
   getDocumentVersion?: (uri: string) => number | undefined,
+  invalidateSemanticDiagnostics?: DispatcherCallbacks['invalidateSemanticDiagnostics'],
 ) {
   return createDispatcher(
     {
@@ -1677,6 +1730,16 @@ export function makeTransportDispatcher(
       compilationPoolSize: topology.compilationPoolSize,
       getDocumentContent,
       getDocumentVersion,
+      invalidateSemanticDiagnostics:
+        invalidateSemanticDiagnostics ??
+        ((event) => {
+          void Effect.runPromise(
+            getDiagnosticRefreshService().invalidateSemanticDiagnostics({
+              ...event,
+              canAffectDiagnostics: true,
+            }),
+          );
+        }),
     },
     logger,
   );

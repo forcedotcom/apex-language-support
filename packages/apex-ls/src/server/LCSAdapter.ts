@@ -489,6 +489,7 @@ export class LCSAdapter {
    */
   private setupDocumentHandlers(): void {
     this.documents.onDidOpen((open) => {
+      getDiagnosticRefreshService().markDocumentOpen(open.document.uri);
       // Fire-and-forget: LSP notification, no response expected
       // Diagnostics will be published asynchronously via the batcher
       this.logger.debug(
@@ -525,6 +526,7 @@ export class LCSAdapter {
     });
 
     this.documents.onDidClose((close) => {
+      getDiagnosticRefreshService().markDocumentClosed(close.document.uri);
       // Fire-and-forget: LSP notification, no response expected
       runWithSpan(LSP_SPAN_NAMES.DOCUMENT_CLOSE, () =>
         dispatchProcessOnCloseDocument(close),
@@ -997,6 +999,7 @@ export class LCSAdapter {
           params: DocumentDiagnosticParams,
         ): Promise<DocumentDiagnosticReport> => {
           const uri = params.textDocument.uri;
+          getDiagnosticRefreshService().markDiagnosticRequested(uri);
           const existing = this.inFlightDiagnosticsByUri.get(uri);
           if (existing) {
             return await existing;
