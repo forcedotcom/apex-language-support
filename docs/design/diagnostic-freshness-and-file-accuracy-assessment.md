@@ -75,7 +75,7 @@ This behavior is reasonable for responsiveness. The correctness requirement is t
 
 ### 3. Semantic graph mutations now use a central invalidation boundary
 
-W-25023963 introduced structured invalidation events at data-owner graph commit points. Accepted symbol write-backs, deferred-reference drains, and SObject artifact installation assign a graph revision and route through coordinator-owned diagnostic refresh. The service retains per-URI mutations and suppresses refresh when no open or previously diagnosed document can be affected.
+W-25023963 introduced structured invalidation events at data-owner graph commit points. Accepted symbol write-backs, deferred-reference drains, and SObject artifact installation assign a graph revision and route through coordinator-owned diagnostic refresh. The service retains document-specific mutations, treats shared graph mutations as workspace-wide, and suppresses refresh when no open or previously diagnosed document can be affected.
 
 - asynchronous document-open and file-open enrichment: `packages/lsp-compliant-services/src/services/PrerequisiteOrchestrationService.ts:441-459`;
 - coordinated prerequisite completion: `packages/lsp-compliant-services/src/services/PrerequisiteOrchestrationService.ts:558-565`;
@@ -86,7 +86,7 @@ The accepted symbol-table write-back remains the general state-commit point:
 
 - `packages/apex-ls/src/worker.platform.shared.ts:3594-3663`.
 
-Remaining coverage to add: interactive compilation, non-SObject Apex artifact installation, and validation-affecting configuration changes. Dependent-URI precision can also replace the current graph-wide fallback used when a mutation cannot identify an affected document.
+Remaining coverage to add: interactive compilation, non-SObject Apex artifact installation, and validation-affecting configuration changes. SObject artifact installation remains workspace-wide because shared artifacts can affect documents other than the origin, including documents that have since closed. Dependent-URI precision can narrow graph-wide invalidations only when it can identify all affected documents.
 
 ### 4. Cached document state cannot express semantic diagnostic freshness
 
