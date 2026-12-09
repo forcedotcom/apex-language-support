@@ -21,6 +21,7 @@ import {
   WorkspaceBatchCompileOnDataOwner,
   WorkspaceBatchIngest,
   InstallSObjectArtifacts,
+  UpdateSymbolSubset,
 } from '@salesforce/apex-lsp-shared';
 import { makeWorkerDispatcher } from '../../src/server/WorkerCoordinator';
 import type { WorkerTopology } from '../../src/server/WorkerCoordinator';
@@ -45,7 +46,9 @@ function createSpyLogger(): LoggerInterface {
   } as unknown as LoggerInterface;
 }
 
-function makeFakeTopology() {
+function makeFakeTopology(
+  dataOwnerResult: (message: unknown) => unknown = () => ({ entries: {} }),
+) {
   const sent: unknown[] = [];
   const pooled: unknown[] = [];
   const topology: WorkerTopology = {
@@ -54,7 +57,7 @@ function makeFakeTopology() {
       {
         get: () => (message: unknown) => {
           sent.push(message);
-          return Effect.succeed({ entries: {} });
+          return Effect.succeed(dataOwnerResult(message));
         },
       },
     ) as WorkerTopology['dataOwner'],
@@ -193,6 +196,128 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
     expect((sent[0] as InstallSObjectArtifacts).originUri).toBe(
       'file:///Consumer.cls',
     );
+  });
+
+  it('invalidates diagnostics after accepted symbol write-back, but not rejected write-back', async () => {
+    const logger = createSpyLogger();
+    const invalidate = vi.fn();
+    const { topology } = makeFakeTopology((message) =>
+      message instanceof UpdateSymbolSubset
+        ? { accepted: true, merged: 1, versionMismatch: false }
+        : { entries: {} },
+    );
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      undefined,
+      undefined,
+      invalidate,
+    );
+
+    await dispatcher.queryDataOwner('UpdateSymbolSubset', {
+      uri: 'file:///workspace/Consumer.cls',
+      documentVersion: 4,
+      enrichedSymbolTable: {},
+      enrichedDetailLevel: 'full',
+      sourceWorkerId: 'test-worker',
+    });
+    expect(invalidate).toHaveBeenCalledWith({
+      uri: 'file:///workspace/Consumer.cls',
+      documentVersion: 4,
+      reason: 'symbol-write-back',
+    });
+
+    invalidate.mockClear();
+    const rejected = makeFakeTopology((message) =>
+      message instanceof UpdateSymbolSubset
+        ? { accepted: false, merged: 0, versionMismatch: true }
+        : { entries: {} },
+    );
+    const rejectedDispatcher = makeWorkerDispatcher(
+      rejected.topology,
+      logger,
+      undefined,
+      undefined,
+      invalidate,
+    );
+    await rejectedDispatcher.queryDataOwner('UpdateSymbolSubset', {
+      uri: 'file:///workspace/Consumer.cls',
+      documentVersion: 5,
+      enrichedSymbolTable: {},
+      enrichedDetailLevel: 'full',
+      sourceWorkerId: 'test-worker',
+    });
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it('invalidates observed diagnostics after deferred references drain or sObject installation', async () => {
+    const logger = createSpyLogger();
+    const invalidate = vi.fn();
+    const { topology } = makeFakeTopology((message) => {
+      if (message instanceof DrainDeferredReferences) {
+        return { resolved: 2, processedCount: 0 };
+      }
+      if (message instanceof InstallSObjectArtifacts) {
+        return { installed: 1 };
+      }
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      undefined,
+      undefined,
+      invalidate,
+    );
+
+    await dispatcher.createWorkspaceLoadSessionDispatcher()({
+      _tag: 'DrainDeferredReferences',
+    });
+    await dispatcher.queryDataOwner('InstallSObjectArtifacts', {
+      artifacts: [],
+      originUri: 'file:///workspace/Consumer.cls',
+    });
+    expect(invalidate).toHaveBeenNthCalledWith(1, {
+      uri: 'apex://workspace-semantic-graph',
+      documentVersion: -1,
+      reason: 'deferred-reference-drain',
+    });
+    expect(invalidate).toHaveBeenNthCalledWith(2, {
+      uri: 'file:///workspace/Consumer.cls',
+      documentVersion: -1,
+      reason: 'artifact-installation',
+    });
+  });
+
+  it('does not invalidate when deferred references or sObject installation change nothing', async () => {
+    const logger = createSpyLogger();
+    const invalidate = vi.fn();
+    const { topology } = makeFakeTopology((message) => {
+      if (message instanceof DrainDeferredReferences) {
+        return { resolved: 0, processedCount: 0 };
+      }
+      if (message instanceof InstallSObjectArtifacts) {
+        return { installed: 0 };
+      }
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      undefined,
+      undefined,
+      invalidate,
+    );
+
+    await dispatcher.createWorkspaceLoadSessionDispatcher()({
+      _tag: 'DrainDeferredReferences',
+    });
+    await dispatcher.queryDataOwner('InstallSObjectArtifacts', {
+      artifacts: [],
+      originUri: 'file:///workspace/Consumer.cls',
+    });
+
+    expect(invalidate).not.toHaveBeenCalled();
   });
 
   it('forwards ResolveDependentUris with omitted symbolName (any-symbol mode)', async () => {

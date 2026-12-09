@@ -1556,6 +1556,7 @@ export function makeWorkerDispatcher(
   logger: LoggerInterface,
   getDocumentContent?: (uri: string) => string | undefined,
   getDocumentVersion?: (uri: string) => number | undefined,
+  invalidateSemanticDiagnostics?: DispatcherCallbacks['invalidateSemanticDiagnostics'],
 ) {
   return createDispatcher(
     {
@@ -1572,14 +1573,16 @@ export function makeWorkerDispatcher(
       compilationPoolSize: topology.compilationPoolSize,
       getDocumentContent,
       getDocumentVersion,
-      invalidateSemanticDiagnostics: (event) => {
-        void Effect.runPromise(
-          getDiagnosticRefreshService().invalidateSemanticDiagnostics({
-            ...event,
-            canAffectDiagnostics: true,
-          }),
-        );
-      },
+      invalidateSemanticDiagnostics:
+        invalidateSemanticDiagnostics ??
+        ((event) => {
+          void Effect.runPromise(
+            getDiagnosticRefreshService().invalidateSemanticDiagnostics({
+              ...event,
+              canAffectDiagnostics: true,
+            }),
+          );
+        }),
     },
     logger,
   );
@@ -1705,6 +1708,7 @@ export function makeTransportDispatcher(
   logger: LoggerInterface,
   getDocumentContent?: (uri: string) => string | undefined,
   getDocumentVersion?: (uri: string) => number | undefined,
+  invalidateSemanticDiagnostics?: DispatcherCallbacks['invalidateSemanticDiagnostics'],
 ) {
   return createDispatcher(
     {
@@ -1723,14 +1727,16 @@ export function makeTransportDispatcher(
       compilationPoolSize: topology.compilationPoolSize,
       getDocumentContent,
       getDocumentVersion,
-      invalidateSemanticDiagnostics: (event) => {
-        void Effect.runPromise(
-          getDiagnosticRefreshService().invalidateSemanticDiagnostics({
-            ...event,
-            canAffectDiagnostics: true,
-          }),
-        );
-      },
+      invalidateSemanticDiagnostics:
+        invalidateSemanticDiagnostics ??
+        ((event) => {
+          void Effect.runPromise(
+            getDiagnosticRefreshService().invalidateSemanticDiagnostics({
+              ...event,
+              canAffectDiagnostics: true,
+            }),
+          );
+        }),
     },
     logger,
   );
