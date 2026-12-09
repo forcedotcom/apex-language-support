@@ -17,7 +17,14 @@
  * owned, never raw-text). A top-level type's name is unique in the workspace, so
  * the only way a same-named token can mean something else is a nested type,
  * member or local with that name; if ANY loaded file declares one, the rename is
- * declined rather than risk a wrong edit. Nested-type rename is not supported.
+ * declined rather than risk a wrong edit.
+ *
+ * Nested (inner) types (W-25227671) are renamed too, with text edits only (no
+ * file of their own): their declaration and constructors, unqualified uses in
+ * the declaring file, and `Outer.Inner` uses anywhere. Anything that could be a
+ * different same-named type — a duplicate outer, an unqualified use elsewhere in
+ * a file that inherits, an inner type of the same name another file declares
+ * that the declaring file could inherit — declines.
  */
 
 import { getLogger } from '@salesforce/apex-lsp-shared';
@@ -245,16 +252,28 @@ async function containingTypeOf(
   return svc.symbolManager.getContainingType(symbol);
 }
 
+type RenameableType = {
+  name: string;
+  fileUri: string;
+  symbol: ApexSymbol;
+  /**
+   * The top-level type declaring a nested (inner) target, or `null` for a
+   * top-level target. Apex allows one level of nesting only.
+   */
+  outerName: string | null;
+};
+
 /**
- * Resolve the cursor to a renamable TOP-LEVEL type in a user-owned source: a
- * type cursor maps to itself, a constructor cursor to its containing type
- * (constructor→type dispatch, matching jorje's `getRenameHandler`).
+ * Resolve the cursor to a renamable type in a user-owned source — a top-level
+ * type or a type nested directly in one: a type cursor maps to itself, a
+ * constructor cursor to its containing type (constructor→type dispatch,
+ * matching jorje's `getRenameHandler`).
  */
 async function resolveRenameableType(
   svc: SymbolManagerHost,
   uri: string,
   parserPosition: { line: number; character: number },
-): Promise<{ name: string; fileUri: string; symbol: ApexSymbol } | null> {
+): Promise<RenameableType | null> {
   const symbol = await resolveCursorSymbol(svc, uri, parserPosition);
   if (!symbol?.name) return null;
   let typeSym = symbol;
@@ -266,9 +285,24 @@ async function resolveRenameableType(
   if (!isTypeSymbolKind(typeSym.kind)) return null;
   const { fileUri } = typeSym;
   if (!fileUri || !canBeRenamed(typeSym)) return null;
-  // Top-level only: a nested type has a containing type.
-  if (await containingTypeOf(svc, typeSym)) return null;
-  return { name: typeSym.name, fileUri, symbol: typeSym };
+  const outer = await containingTypeOf(svc, typeSym);
+  if (!outer)
+    return { name: typeSym.name, fileUri, symbol: typeSym, outerName: null };
+  // A nested type: its outer must be a top-level type in the same file (deeper
+  // nesting is not valid Apex, so the parse cannot be trusted there).
+  if (
+    !outer.name ||
+    outer.fileUri !== fileUri ||
+    (await containingTypeOf(svc, outer))
+  ) {
+    return null;
+  }
+  return {
+    name: typeSym.name,
+    fileUri,
+    symbol: typeSym,
+    outerName: outer.name,
+  };
 }
 
 /**
@@ -342,7 +376,7 @@ type CandidateScan =
  */
 const scanCandidateFile = (
   candidate: Candidate,
-  type: { name: string; fileUri: string },
+  type: { name: string; fileUri: string; outerName: string | null },
 ): CandidateScan => {
   const typeName = type.name;
   const isDeclaringFile = candidate.uri === type.fileUri;
@@ -372,19 +406,41 @@ const scanCandidateFile = (
     };
   }
   const parsed: SymbolTable = compiled.result;
+  const { outerName } = type;
   const occurrences = scanTypeOccurrences(
     parsed,
     compiled.tokens ?? null,
     typeName,
+    outerName === null ? undefined : { outerName, isDeclaringFile },
   );
 
+  // A nested target is `Outer.Foo`, which is only unambiguous while `Outer` is
+  // unique; a same-named TOP-LEVEL type elsewhere is a different type.
+  if (
+    outerName !== null &&
+    !isDeclaringFile &&
+    occurrences.declaresTopLevelOuter
+  ) {
+    return {
+      error: declineUnsafe(
+        typeName,
+        `${candidate.uri} also declares a top-level type named ` +
+          `'${outerName}' (a duplicate of ${type.fileUri}), so it cannot be ` +
+          `determined which '${outerName}.${typeName}' the references target.`,
+      ),
+    };
+  }
   // A DIFFERENT file that also declares a top-level type with this name is a
   // duplicate (Apex cannot deploy two). The server learns about file renames and
   // deletes (workspace.fileOperations), so a moved file's old URI is evicted
   // rather than lingering; what remains is a real duplicate, and we cannot tell
   // which declaration the references target. Decline instead of guessing, with
   // the location so the user can resolve it.
-  if (!isDeclaringFile && occurrences.declaresTopLevelType) {
+  if (
+    outerName === null &&
+    !isDeclaringFile &&
+    occurrences.declaresTopLevelType
+  ) {
     return {
       error: declineUnsafe(
         typeName,
@@ -444,14 +500,15 @@ export async function resolveTypeRename(
     }
     const typeSym = await resolveRenameableType(svc, uri, parserPosition);
     if (!typeSym) {
-      // A type/constructor cursor we will not rename (nested, stdlib, …): claim
-      // it so it is not retried as another kind, but say why.
+      // A type/constructor cursor we will not rename (stdlib, unresolved
+      // nesting, …): claim it so it is not retried as another kind, but say why.
       return decline(
-        `Cannot rename '${target.name}': only top-level types declared in ` +
-          'user-owned Apex sources can be renamed.',
+        `Cannot rename '${target.name}': only top-level and nested types ` +
+          'declared in user-owned Apex sources can be renamed.',
       );
     }
     const typeName = typeSym.name;
+    const isNested = typeSym.outerName !== null;
 
     const validation = validateRenameName(req.newName, SymbolKind.Class);
     if (!validation.ok) return invalidParams(validation.message);
@@ -471,7 +528,7 @@ export async function resolveTypeRename(
     }
 
     const strategy = selectTypeRenameStrategy(req.workspaceEditCapabilities);
-    if (strategy === 'text-edits-only') {
+    if (strategy === 'text-edits-only' && !isNested) {
       getLogger().warn(
         () =>
           `[RENAME] client lacks RenameFile support; renaming '${typeName}' ` +
@@ -507,20 +564,34 @@ export async function resolveTypeRename(
     let declarationLocated = false;
     let workspaceHasNonTypeMember = false;
     const deferredHeads: Array<{ uri: string; ranges: OccurrenceRange[] }> = [];
+    // Nested target only (see the checks after the loop).
+    const qualifiedHeads: Array<{ uri: string; ranges: OccurrenceRange[] }> =
+      [];
+    let outerMayHaveMember = false;
+    let declaringFileHasSuperclass = false;
+    let otherNestedDeclaration: string | null = null;
     for (const candidate of candidates) {
       const outcome = scanCandidateFile(candidate, typeSym);
       if ('skip' in outcome) continue;
       if ('error' in outcome) return outcome.error;
       const { parsed, occurrences } = outcome;
       const isDeclaringFile = candidate.uri === typeSym.fileUri;
-      if (isDeclaringFile)
+      if (isDeclaringFile) {
         declarationLocated = occurrences.declarations !== null;
+        outerMayHaveMember = occurrences.outerMayHaveMember;
+        declaringFileHasSuperclass = occurrences.hasSuperclass;
+      } else if (occurrences.declaresNestedType) {
+        otherNestedDeclaration ??= candidate.uri;
+      }
       // The new name must not already be declared in any file that will be
       // edited (a nested type, member or local there would capture or collide
       // with the renamed references). The declaring file always has edits.
       if (
         !caseOnlyRename &&
-        occurrences.edits.length + occurrences.deferredHeads.length > 0 &&
+        occurrences.edits.length +
+          occurrences.deferredHeads.length +
+          occurrences.qualifiedHeads.length >
+          0 &&
         declaresSymbolNamed(parsed, req.newName)
       ) {
         return decline(
@@ -536,6 +607,12 @@ export async function resolveTypeRename(
           ranges: occurrences.deferredHeads,
         });
       }
+      if (occurrences.qualifiedHeads.length > 0) {
+        qualifiedHeads.push({
+          uri: candidate.uri,
+          ranges: occurrences.qualifiedHeads,
+        });
+      }
     }
 
     if (!declarationLocated) {
@@ -543,6 +620,33 @@ export async function resolveTypeRename(
         typeName,
         'its declaration could not be located in a loaded, parseable source.',
       );
+    }
+
+    if (isNested) {
+      // An inner class of the declaring file that extends a type from another
+      // file could see that type's same-named inner type instead.
+      if (otherNestedDeclaration && declaringFileHasSuperclass) {
+        return declineUnsafe(
+          typeName,
+          `${otherNestedDeclaration} also declares a nested type named ` +
+            `'${typeName}', which a type in ${typeSym.fileUri} could inherit, ` +
+            'so references cannot be told apart.',
+        );
+      }
+      // `Outer.Foo.bar()` is the inner type unless `Outer.foo` is a member.
+      if (qualifiedHeads.length > 0) {
+        if (outerMayHaveMember) {
+          return declineUnsafe(
+            typeName,
+            `${qualifiedHeads[0].uri} refers to '${typeSym.outerName}.` +
+              `${typeName}' in a position that could also be a member of ` +
+              `'${typeSym.outerName}' named '${typeName}'.`,
+          );
+        }
+        for (const q of qualifiedHeads) {
+          for (const r of q.ranges) addEdit(q.uri, r);
+        }
+      }
     }
 
     // An unqualified `Foo.bar` head the parser left unresolved is the type —
@@ -584,9 +688,11 @@ export async function resolveTypeRename(
     // that are the same file on case-insensitive filesystems, which clients
     // handle inconsistently. Apex names are case-insensitive, so the text edits
     // alone are a complete, valid rename; skip the file rename.
-    const fileRenames = caseOnlyRename
-      ? null
-      : fileRenamesForType(typeSym.fileUri, req.newName);
+    // A nested type has no file of its own.
+    const fileRenames =
+      caseOnlyRename || isNested
+        ? null
+        : fileRenamesForType(typeSym.fileUri, req.newName);
     getLogger().info(
       () =>
         `[RENAME] type '${typeName}' → '${req.newName}': ` +

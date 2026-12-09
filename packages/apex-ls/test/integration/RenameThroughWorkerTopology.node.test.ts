@@ -2165,17 +2165,54 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
         '  public List<ColdP> coldPs { get; set; }',
         '}',
       ].join('\n'),
-      // The #6555 repro: nested `Foo` used as property types by a sibling.
+      // The #6555 repro: nested `Foo` used as property types, a constructor
+      // call and a local by a sibling inner class (W-25227671).
       'file:///t/RenameBugDemo.cls': [
         'public class RenameBugDemo {',
-        '  public class Foo {}',
+        '  public class Foo {',
+        '    public Foo() {}',
+        '  }',
         '  public class Baz {',
         '    public Foo foo { get; set; }',
         '    public List<Foo> foos { get; set; }',
+        '    public Map<Foo, String> byKey { get; set; }',
         '    public Map<String, Foo> byName { get; set; }',
+        '    public Baz() {',
+        '      Foo local = new Foo();',
+        '      this.foo = local;',
+        '    }',
         '  }',
         '}',
       ].join('\n'),
+      'file:///t/RenameBugDemoUser.cls': [
+        'public class RenameBugDemoUser {',
+        '  RenameBugDemo.Foo f = new RenameBugDemo.Foo();',
+        '}',
+      ].join('\n'),
+      // Nested-rename declines (W-25227671): a same-named inner type that an
+      // inheriting file could mean, and two same-named types in one outer.
+      'file:///t/NestOuter.cls':
+        'public virtual class NestOuter {\n  public class Thing {}\n}',
+      'file:///t/NestChild.cls':
+        'public class NestChild extends NestOuter {\n  Thing t;\n}',
+      'file:///t/NestDup.cls': [
+        'public class NestDup {',
+        '  public class Gizmo {}',
+        '  public class Holder2 { public class Gizmo {} }',
+        '}',
+      ].join('\n'),
+      'file:///t/NestBase.cls':
+        'public virtual class NestBase {\n  public class Bolt {}\n}',
+      'file:///t/NestSub.cls': [
+        'public class NestSub {',
+        '  public class Bolt {}',
+        '  public class Kid extends NestBase { Bolt b; }',
+        '}',
+      ].join('\n'),
+      'file:///t/NestSyn.cls':
+        'public class NestSyn {\n  public class Widget {}\n}',
+      'file:///t/NestSynUser.cls':
+        'public class NestSynUser {\n  NestSyn.Widget w = ;\n}',
     };
     let dispatcher: ReturnType<typeof makeWorkerDispatcher>;
 
@@ -2374,16 +2411,142 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       });
     }, 120_000);
 
-    // The W-19688623 / salesforcedx-vscode#6555 repro is a NESTED class. Nested
-    // type rename is out of scope for renameType (top-level types only), so it is
-    // declined with no edits rather than half-renamed.
-    it('nested-class rename declined by design (no edits, even with sibling property types)', async () => {
-      const result = await rename('file:///t/RenameBugDemo.cls', 1, 15, 'Foo2');
-      expect(result?.error?.message).toContain(
-        'only top-level types declared in user-owned Apex sources can be renamed',
+    // The W-19688623 / salesforcedx-vscode#6555 repro is a NESTED class
+    // (W-25227671): the inner type, its constructor and every use in the sibling
+    // inner class `Baz` and in another file are renamed; the same-spelled
+    // property `foo` is not.
+    const NESTED_DEMO_EDITS = [
+      '1:15-18', // class Foo
+      '2:11-14', // constructor Foo()
+      '5:11-14', // Foo foo
+      '6:16-19', // List<Foo>
+      '7:15-18', // Map<Foo, String>
+      '8:23-26', // Map<String, Foo>
+      '10:6-9', // Foo local
+      '10:22-25', // new Foo()
+    ];
+    const NESTED_USER_EDITS = ['1:16-19', '1:42-45'];
+
+    it.each([
+      ['the nested class name', 1, 15],
+      ['its constructor', 2, 12],
+      ['a sibling-class property type', 5, 12],
+      ['a sibling-class `new Foo()`', 10, 23],
+    ])(
+      'renames a nested class and its sibling-class references from %s',
+      async (_label, line, character) => {
+        const result = await rename(
+          'file:///t/RenameBugDemo.cls',
+          line,
+          character,
+          'Foo2',
+        );
+        expect(result?.error).toBeUndefined();
+        expect(editsFor(result, 'file:///t/RenameBugDemo.cls')).toEqual(
+          NESTED_DEMO_EDITS,
+        );
+        expect(editsFor(result, 'file:///t/RenameBugDemoUser.cls')).toEqual(
+          NESTED_USER_EDITS,
+        );
+        expect(
+          Object.values(result?.changes ?? {})
+            .flat()
+            .every((e) => e.newText === 'Foo2'),
+        ).toBe(true);
+      },
+      120_000,
+    );
+
+    it('renames a nested class from an `Outer.Inner` use in another file', async () => {
+      const result = await rename(
+        'file:///t/RenameBugDemoUser.cls',
+        1,
+        43,
+        'Foo3',
       );
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/RenameBugDemo.cls')).toEqual(
+        NESTED_DEMO_EDITS,
+      );
+      expect(editsFor(result, 'file:///t/RenameBugDemoUser.cls')).toEqual(
+        NESTED_USER_EDITS,
+      );
+    }, 120_000);
+
+    it('emits no RenameFile ops for a nested class even when the client supports them', async () => {
+      const manager = LSPConfigurationManager.getInstance();
+      const previous = manager.getClientCapabilities();
+      manager.setClientCapabilities({
+        workspace: {
+          workspaceEdit: {
+            documentChanges: true,
+            resourceOperations: ['rename'],
+          },
+        },
+      });
+      try {
+        const result = await rename(
+          'file:///t/RenameBugDemo.cls',
+          1,
+          15,
+          'Foo2',
+        );
+        expect(result?.error).toBeUndefined();
+        expect(result).not.toHaveProperty('documentChanges');
+        expect(editsFor(result, 'file:///t/RenameBugDemo.cls')).toEqual(
+          NESTED_DEMO_EDITS,
+        );
+      } finally {
+        manager.setClientCapabilities(previous);
+      }
+    }, 120_000);
+
+    it.each([
+      ['its outer type', 'RenameBugDemo'],
+      ['a sibling inner type', 'Baz'],
+    ])(
+      'declines renaming a nested class onto the name of %s',
+      async (_label, newName) => {
+        const result = await rename(
+          'file:///t/RenameBugDemo.cls',
+          1,
+          15,
+          newName,
+        );
+        expect(result?.error?.code).toBe(-32600);
+        expect(result?.error?.message).toContain('already declares');
+        expect(result).not.toHaveProperty('changes');
+      },
+      120_000,
+    );
+
+    it('declines a nested rename when an inheriting file uses the bare name', async () => {
+      const result = await rename('file:///t/NestOuter.cls', 1, 16, 'Thing2');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('reached through inheritance');
       expect(result).not.toHaveProperty('changes');
-      expect(result).not.toHaveProperty('documentChanges');
+    }, 120_000);
+
+    it('declines a nested rename when the outer declares two same-named types', async () => {
+      const result = await rename('file:///t/NestDup.cls', 1, 16, 'Gizmo2');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('more than one type named');
+      expect(result).not.toHaveProperty('changes');
+    }, 120_000);
+
+    it('declines a nested rename when a sibling inherits a same-named inner type', async () => {
+      // Inside `Kid`, `Bolt` could be NestBase.Bolt (inherited) or NestSub.Bolt.
+      const result = await rename('file:///t/NestSub.cls', 1, 16, 'Bolt2');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('could inherit');
+      expect(result).not.toHaveProperty('changes');
+    }, 120_000);
+
+    it('declines a nested rename when a file mentioning it has syntax errors', async () => {
+      const result = await rename('file:///t/NestSyn.cls', 1, 16, 'Widget2');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('did not parse cleanly');
+      expect(result).not.toHaveProperty('changes');
     }, 120_000);
 
     // Standard SObject names (`Account`, …) are NOT covered: the codebase has no
@@ -2506,6 +2669,13 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       expect(info?.placeholder).toBe('Hue');
       expect(info?.range.start).toEqual({ line: 1, character: 23 });
       expect(info?.range.end).toEqual({ line: 1, character: 26 });
+    }, 120_000);
+
+    it('prepareRename works on a nested class used by a sibling inner class', async () => {
+      const info = await prepare('file:///t/RenameBugDemo.cls', 5, 12);
+      expect(info?.placeholder).toBe('Foo');
+      expect(info?.range.start).toEqual({ line: 5, character: 11 });
+      expect(info?.range.end).toEqual({ line: 5, character: 14 });
     }, 120_000);
 
     it('prepareRename works from an `extends` clause', async () => {
