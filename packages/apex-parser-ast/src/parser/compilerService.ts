@@ -102,6 +102,11 @@ export interface ParseTreeResult {
   errorListener: ApexErrorListener;
 }
 
+interface AnonymousUnitHooks {
+  enterAnonymousUnit?: (ctx: BlockContext) => void;
+  exitAnonymousUnit?: () => void;
+}
+
 interface InternalParseResult extends ParseTreeResult {
   tokenStream: CommonTokenStream;
 }
@@ -171,7 +176,36 @@ export class CompilerService {
       parseTree = parser.compilationUnit();
     }
 
+    if (isAnonymous) {
+      // Position mechanics only: the synthetic leading `{` pushes every
+      // line-1 token right by one column. Shift them back so locations match
+      // the raw document. Token 0 is the synthetic brace itself.
+      tokenStream.fill();
+      for (const token of tokenStream.tokens) {
+        if (token.tokenIndex > 0 && token.line === 1 && token.column > 0) {
+          token.column -= 1;
+        }
+      }
+    }
+
     return { fileName, parseTree, errorListener, tokenStream };
+  }
+
+  /**
+   * Walk a listener over a root parse tree. Anonymous Apex (.apex) is parsed as
+   * a bare `block` root, which the walker never reports as an anonymous unit, so
+   * fire the unit hooks here for listeners that implement them.
+   */
+  private walkRoot(
+    listener: Parameters<typeof ApexParseTreeWalker.DEFAULT.walk>[0] &
+      AnonymousUnitHooks,
+    parseTree: CompilationUnitContext | TriggerUnitContext | BlockContext,
+  ): void {
+    const anonymousRoot =
+      parseTree instanceof BlockContext ? parseTree : undefined;
+    if (anonymousRoot) listener.enterAnonymousUnit?.(anonymousRoot);
+    ApexParseTreeWalker.DEFAULT.walk(listener, parseTree);
+    if (anonymousRoot) listener.exitAnonymousUnit?.();
   }
 
   public compile<T>(
@@ -236,7 +270,7 @@ export class CompilerService {
         ApexParseTreeWalker.DEFAULT.walk(structureListener, parseTree);
       }
 
-      ApexParseTreeWalker.DEFAULT.walk(listener, parseTree);
+      this.walkRoot(listener, parseTree);
 
       // Optionally collect references using dedicated listener
       const collectReferences = options.collectReferences === true;
@@ -258,7 +292,7 @@ export class CompilerService {
         }
 
         // Walk parse tree again to collect references
-        ApexParseTreeWalker.DEFAULT.walk(referenceCollector, parseTree);
+        this.walkRoot(referenceCollector, parseTree);
 
         // Optionally resolve references
         if (resolveReferences) {
@@ -626,7 +660,7 @@ export class CompilerService {
         }
 
         // Walk the same parse tree with this listener
-        ApexParseTreeWalker.DEFAULT.walk(listener, parseTree);
+        this.walkRoot(listener, parseTree);
 
         this.logger.debug(
           () =>
@@ -715,7 +749,7 @@ export class CompilerService {
         }
 
         // Walk parse tree again to collect references
-        ApexParseTreeWalker.DEFAULT.walk(referenceCollector, parseTree);
+        this.walkRoot(referenceCollector, parseTree);
 
         // Optionally resolve references
         if (resolveReferences) {

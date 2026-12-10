@@ -188,6 +188,11 @@ export class FullSymbolCollectorListener extends BaseApexParserListener<SymbolTa
 
     // Apply enhanced ApexSymbolCollectorListener with 'full' detail level
     ApexParseTreeWalker.DEFAULT.walk(this.symbolCollector, this.parseTree);
+    if (this.parseTree instanceof BlockContext) {
+      // Anonymous root: the walker does not fire exitAnonymousUnit, so run the
+      // collector's second pass (reference context correction) explicitly.
+      this.symbolCollector.exitAnonymousUnit();
+    }
 
     // Block-level content (local variables, block scopes, expression references)
     ApexParseTreeWalker.DEFAULT.walk(this.blockContentListener, this.parseTree);
