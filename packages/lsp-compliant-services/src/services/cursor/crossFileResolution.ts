@@ -60,6 +60,10 @@ import {
  *   to before.
  * @param excludedFileUris Tables that must not be ingested, such as the live
  *   cursor table that initiated the dependency lookup.
+ * @param typeNames Names the parser classified as TYPES: for these only a
+ *   local type symbol proves the name loaded (see
+ *   {@link hasCompleteLocalSymbolTable}), so a same-named member does not
+ *   suppress the query.
  * @returns Count of owning files ingested (0 on failure or no matches).
  */
 export async function resolveMissingNamesViaDataOwner(
@@ -68,6 +72,7 @@ export async function resolveMissingNamesViaDataOwner(
   queryByName: AssistanceProxy,
   namespace?: string,
   excludedFileUris = new Set<string>(),
+  typeNames?: ReadonlySet<string>,
 ): Promise<number> {
   // Drop duplicates and names the LOCAL name index already resolves before any
   // IPC. The local-skip also dedups against ResolveDepUris: any name it already
@@ -78,7 +83,10 @@ export async function resolveMissingNamesViaDataOwner(
   for (const name of names) {
     if (seen.has(name)) continue;
     seen.add(name);
-    if (!(await hasCompleteLocalSymbolTable(svc, name))) residual.push(name);
+    const requiredKind = typeNames?.has(name) ? 'type' : undefined;
+    if (!(await hasCompleteLocalSymbolTable(svc, name, requiredKind))) {
+      residual.push(name);
+    }
   }
 
   if (residual.length === 0) return 0;
@@ -134,21 +142,54 @@ export async function resolveMissingNamesViaDataOwner(
   }
 }
 
+// Resolved on first use, not at module load (see getLoadableTypeContexts).
+let typeDeclaringKinds: ReadonlySet<unknown> | undefined;
+/** Symbol kinds that declare a type, i.e. that can own a type name's table. */
+const getTypeDeclaringKinds = (): ReadonlySet<unknown> =>
+  (typeDeclaringKinds ??= new Set<SymbolKind>([
+    SymbolKind.Class,
+    SymbolKind.Interface,
+    SymbolKind.Enum,
+    SymbolKind.Trigger,
+    SymbolKind.SObject,
+  ]));
+
 /**
- * A name-only hit is not sufficient for cursor-target preparation. sObject
- * enrichment deliberately installs an incomplete placeholder first, then
- * replaces it with the composed describe table. Request-pool workers can retain
- * that placeholder after the data-owner has advanced, so treating it as a
- * cache hit permanently hides the object's fields from completion.
+ * Restricts which local symbol may satisfy a {@link hasCompleteLocalSymbolTable}
+ * lookup: one exact kind, or `'type'` for any type-declaring kind.
+ */
+export type LocalSymbolRequirement = SymbolKind | 'type';
+
+const satisfiesRequirement = (
+  kind: unknown,
+  requiredKind: LocalSymbolRequirement | undefined,
+): boolean =>
+  requiredKind === undefined ||
+  (requiredKind === 'type'
+    ? getTypeDeclaringKinds().has(kind)
+    : kind === requiredKind);
+
+/**
+ * A name-only hit is not sufficient for cursor-target preparation:
+ *
+ * - The name index is case-insensitive and spans every symbol kind, so a
+ *   same-file member spelled like a type (`public PropT propT`) is a hit for
+ *   `PropT`. A caller loading a name the parser classified as a TYPE passes
+ *   `requiredKind: 'type'` (W-25227672); otherwise the declaring file is never
+ *   fetched and the type reference resolves, by name, to the member.
+ * - sObject enrichment deliberately installs an incomplete placeholder first,
+ *   then replaces it with the composed describe table. Request-pool workers can
+ *   retain that placeholder after the data-owner has advanced, so treating it
+ *   as a cache hit permanently hides the object's fields from completion.
  */
 export async function hasCompleteLocalSymbolTable(
   svc: SymbolManagerHost,
   name: string,
-  requiredKind?: SymbolKind,
+  requiredKind?: LocalSymbolRequirement,
 ): Promise<boolean> {
   const symbols = await svc.symbolManager.findSymbolByName(name);
   for (const symbol of symbols) {
-    if (requiredKind !== undefined && symbol.kind !== requiredKind) {
+    if (!satisfiesRequirement(symbol.kind, requiredKind)) {
       continue;
     }
     if (!symbol.fileUri) {
@@ -413,23 +454,32 @@ export async function loadReferencedTypesForFile(
     // namespace hint. `declaringFileForCursorSymbol` strips to the same leaf.
     // The undefined-qualifier bucket is the unqualified hot path; it stays a
     // single batched, namespace-free query (byte-identical to before).
+    //
+    // A name from a type context is known to name a TYPE, so only a local type
+    // symbol proves it loaded: the case-insensitive name index would otherwise
+    // let a same-named member (`public PropT propT`) suppress the fetch, and the
+    // cursor on `PropT` would then resolve to that member (W-25227672). A chain
+    // head may be a variable (`mySvc.run()`), so any local symbol still
+    // satisfies it.
     const namesByQualifier = new Map<string | undefined, Set<string>>();
-    const addTypeName = (name: string): void => {
+    const typeNames = new Set<string>();
+    const addName = (name: string, isType: boolean): void => {
       const dot = name.lastIndexOf('.');
       const leaf = dot >= 0 ? name.slice(dot + 1) : name;
       const qualifier = dot >= 0 ? name.slice(0, dot) : undefined;
       const bucket = namesByQualifier.get(qualifier) ?? new Set<string>();
       bucket.add(leaf);
       namesByQualifier.set(qualifier, bucket);
+      if (isType) typeNames.add(leaf);
     };
     for (const ref of refs) {
-      if (getLoadableTypeContexts().has(ref.context)) addTypeName(ref.name);
+      if (getLoadableTypeContexts().has(ref.context)) addName(ref.name, true);
       // The head of a chain (`Hue.RED`, `Konst.CONST`) names a type that no
       // top-level type-context reference carries; load it too so a cursor on
       // that qualifier resolves.
       const head = ref.chainNodes?.[0];
       if (head && getHeadTypeContexts().has(head.context)) {
-        addTypeName(head.name);
+        addName(head.name, false);
       }
     }
     if (namesByQualifier.size === 0) return 0;
@@ -444,6 +494,8 @@ export async function loadReferencedTypesForFile(
         [...leaves],
         queryByName,
         qualifier,
+        undefined,
+        typeNames,
       );
     }
     // Bind the cursor file's references to the freshly-loaded type tables so the

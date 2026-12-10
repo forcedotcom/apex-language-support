@@ -398,9 +398,11 @@ describe('worker.platform.shared', () => {
         resolvedTypeId: 'owner-two',
         location: location(2, 9),
       };
+      // `service.run()`: the member is a method call. A type context would
+      // (correctly) exclude method candidates from the name fallback.
       const member = {
         name: 'run',
-        context: 2,
+        context: ReferenceContext.METHOD_CALL,
         location: location(10, 13),
       };
       const chain = { ...member, chainNodes: [receiver, member] };
