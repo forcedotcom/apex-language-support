@@ -39,11 +39,6 @@ desktop tracing to `api.v2.services`. Apex `0.13.8` is a candidate. The gate
 remains open until a published Apex VSIX containing the migration passes the
 checks below. Record the actual Apex release tag and link to the test evidence.
 
-The build requires the npm package `@salesforce/vscode-services` with the `/v2`
-export. `68.4.1` only exports the root API. Once the v2 declarations are
-published, regenerate `pnpm-lock.yaml` with `pnpm install --lockfile-only` and
-verify `pnpm install --frozen-lockfile` before packaging.
-
 #### Desktop release smoke test
 
 1. Use fresh VS Code desktop directories (`--user-data-dir` and

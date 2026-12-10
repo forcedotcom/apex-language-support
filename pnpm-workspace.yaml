@@ -13,6 +13,9 @@ allowBuilds:
   msgpackr-extract: true
   unrs-resolver: true
 
+minimumReleaseAgeExclude:
+  - '@salesforce/vscode-services@68.19.8'
+
 overrides:
   '@playwright/browser-chromium': 1.65.1
   playwright: 1.65.1
