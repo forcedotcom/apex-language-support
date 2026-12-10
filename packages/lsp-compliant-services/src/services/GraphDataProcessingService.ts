@@ -210,7 +210,9 @@ export class GraphDataProcessingService implements IGraphDataProcessor {
         symbol.kind === SymbolKind.Class ||
         symbol.kind === SymbolKind.Interface ||
         symbol.kind === SymbolKind.Trigger ||
-        symbol.kind === SymbolKind.Enum,
+        symbol.kind === SymbolKind.Enum ||
+        symbol.kind === SymbolKind.Method ||
+        symbol.kind === SymbolKind.Constructor,
     );
     const analyses = await Promise.all(
       typeSymbols.map(async (symbol) => ({

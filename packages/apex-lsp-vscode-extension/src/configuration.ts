@@ -26,6 +26,21 @@ import type { ServerMode } from './utils/serverUtils';
 import type { ApexClientCore } from '@salesforce/apex-lsp-client';
 import type { BaseLanguageClient } from 'vscode-languageclient';
 
+const getWorkspaceSettingsForServerMode = (
+  serverMode: ServerMode,
+): ApexLanguageServerSettings => {
+  const workspaceSettings = getWorkspaceSettings();
+  return {
+    apex: {
+      ...workspaceSettings.apex,
+      environment: {
+        ...workspaceSettings.apex.environment,
+        serverMode,
+      },
+    },
+  };
+};
+
 /**
  * Creates a clean, serializable notification object for workspace/didChangeConfiguration
  * @param settings The settings object to send
@@ -113,9 +128,10 @@ export const getTraceServerConfig = (): string => {
 export const registerConfigurationChangeListener = (
   client: Pick<ApexClientCore, 'notify'>,
   rawClient: Pick<BaseLanguageClient, 'setTrace'>,
+  serverMode: ServerMode,
 ): vscode.Disposable => {
   // Track last known settings to produce before/after change diffs
-  let previousSettings = getWorkspaceSettings();
+  let previousSettings = getWorkspaceSettingsForServerMode(serverMode);
 
   // Listen for configuration changes
   const configListener = vscode.workspace.onDidChangeConfiguration(
@@ -136,7 +152,7 @@ export const registerConfigurationChangeListener = (
         }
 
         // Get updated settings
-        const settings = getWorkspaceSettings();
+        const settings = getWorkspaceSettingsForServerMode(serverMode);
         try {
           logToOutputChannel(
             `Configuration changed: ${JSON.stringify(settings, null, 2)}`,
@@ -232,16 +248,7 @@ export const sendInitialConfiguration = (
   },
   serverMode: ServerMode,
 ): void => {
-  const workspaceSettings = getWorkspaceSettings();
-  const settings: ApexLanguageServerSettings = {
-    apex: {
-      ...workspaceSettings.apex,
-      environment: {
-        ...workspaceSettings.apex.environment,
-        serverMode,
-      },
-    },
-  };
+  const settings = getWorkspaceSettingsForServerMode(serverMode);
   logToOutputChannel(
     'Sending initial configuration to language server',
     'debug',

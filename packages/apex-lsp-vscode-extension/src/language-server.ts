@@ -36,7 +36,6 @@ import {
   registerConfigurationChangeListener,
   sendInitialConfiguration,
 } from './configuration';
-import { EXTENSION_CONSTANTS } from './constants';
 import { handleFindMissingArtifact } from './missing-artifact-handler';
 import {
   createSafeOutputChannel,
@@ -459,9 +458,6 @@ export const createWebClientOptions = (
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
 ): LanguageClientOptions => ({
   documentSelector: createWebDocumentSelector(initializationOptions),
-  synchronize: {
-    configurationSection: EXTENSION_CONSTANTS.APEX_LS_CONFIG_SECTION,
-  },
   middleware: createLanguageClientMiddleware(
     codeLensCallbacks,
     workspaceFileSyncMiddleware,
@@ -552,6 +548,7 @@ export const createAndStartClient = async (
         registerConfigurationChangeListener(
           candidateState.core,
           candidateState.rawClient,
+          candidateState.serverMode,
         ),
       initializeApexLib: () => initializeApexLib(candidateState.core, context),
       sendConfiguration: () =>

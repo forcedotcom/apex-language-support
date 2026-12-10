@@ -413,6 +413,7 @@ describe('Configuration Module', () => {
       const listener = registerConfigurationChangeListener(
         mockClient,
         mockRawClient,
+        'development',
       );
 
       expect(vscode.workspace.onDidChangeConfiguration).toHaveBeenCalled();
@@ -423,8 +424,12 @@ describe('Configuration Module', () => {
       expect(mockContext.subscriptions).toHaveLength(0);
     });
 
-    it('should send configuration update notification when apex config changes', () => {
-      registerConfigurationChangeListener(mockClient, mockRawClient);
+    it('sends configuration updates with the resolved server mode', async () => {
+      registerConfigurationChangeListener(
+        mockClient,
+        mockRawClient,
+        'development',
+      );
 
       // Get the registered listener
       const listener = (vscode.workspace.onDidChangeConfiguration as Mock).mock
@@ -474,19 +479,27 @@ describe('Configuration Module', () => {
       };
 
       // Call the listener
-      listener(mockEvent);
+      await listener(mockEvent);
 
       expect(mockClient.notify).toHaveBeenCalledWith(
         'workspace/didChangeConfiguration',
         expect.any(Object),
       );
-      expect(mockClient.notify.mock.calls[0][1].settings.apex).toMatchObject(
-        testSettings.apex,
-      );
+      expect(mockClient.notify.mock.calls[0][1].settings.apex).toMatchObject({
+        ...testSettings.apex,
+        environment: {
+          ...testSettings.apex.environment,
+          serverMode: 'development',
+        },
+      });
     });
 
-    it('should not send notification when apex config is not affected', () => {
-      registerConfigurationChangeListener(mockClient, mockRawClient);
+    it('should not send notification when apex config is not affected', async () => {
+      registerConfigurationChangeListener(
+        mockClient,
+        mockRawClient,
+        'development',
+      );
 
       // Get the registered listener
       const listener = (vscode.workspace.onDidChangeConfiguration as Mock).mock
@@ -498,7 +511,7 @@ describe('Configuration Module', () => {
       };
 
       // Call the listener
-      listener(mockEvent);
+      await listener(mockEvent);
 
       expect(mockClient.notify).not.toHaveBeenCalled();
     });

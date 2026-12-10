@@ -6,12 +6,13 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Effect } from 'effect';
 import {
   ApexSymbolManager,
   CompilerService,
   FullSymbolCollectorListener,
+  SymbolKind,
   SymbolTable,
 } from '@salesforce/apex-lsp-parser-ast';
 import { getLogger } from '@salesforce/apex-lsp-shared';
@@ -49,5 +50,45 @@ describe('GraphDataProcessingService', () => {
         relatedEdgeIds: expect.arrayContaining([expect.any(String)]),
       }),
     ]);
+  });
+
+  it('analyzes recursive methods and constructors for graph-only advisories', async () => {
+    const uri = 'file:///MethodLoop.cls';
+    const symbolManager = new ApexSymbolManager();
+    const table = new SymbolTable();
+    const listener = new FullSymbolCollectorListener(table);
+    new CompilerService().compile(
+      'public class MethodLoop { public MethodLoop() { new MethodLoop(); } public void walk() { walk(); } }',
+      uri,
+      listener,
+    );
+    await Effect.runPromise(symbolManager.addSymbolTable(table, uri));
+    const analyzeDependencies = vi.spyOn(symbolManager, 'analyzeDependencies');
+    const service = new GraphDataProcessingService(getLogger(), symbolManager);
+
+    const response = await service.processGraphData({
+      type: 'file',
+      fileUri: uri,
+      includeDiagnostics: true,
+    });
+
+    expect(response.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: 'CIRCULAR_DEPENDENCY',
+        message: 'Circular dependency detected for walk',
+        source: 'apex-symbol-manager',
+      }),
+    );
+    expect(
+      analyzeDependencies.mock.calls.map(([symbol]) => symbol.kind),
+    ).toEqual(
+      expect.arrayContaining([SymbolKind.Method, SymbolKind.Constructor]),
+    );
+    expect(response.diagnosticCorrelations).toContainEqual(
+      expect.objectContaining({
+        relatedNodeIds: expect.arrayContaining([expect.any(String)]),
+        relatedEdgeIds: expect.arrayContaining([expect.any(String)]),
+      }),
+    );
   });
 });
