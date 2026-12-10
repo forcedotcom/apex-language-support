@@ -493,8 +493,10 @@ export class RenameAssistService {
         // But a subclass that REDECLARES a same-name static is method
         // HIDING — a DISTINCT method whose declaration and calls must NOT be
         // renamed — so exclude any descendant that declares its own matching
-        // method; that file then fail-closes in the pool (unsafe → decline)
-        // if it references the name, rather than being mis-renamed. Statics
+        // method, and report it in `unrelatedTypeFqns` so the pool skips calls
+        // on those types (they are neither renamed nor declined) rather than
+        // mis-renaming them (past the declarer cap the field is omitted and the
+        // pool keeps its conservative decline). Statics
         // have no override sites: only the declaring type declares this
         // method, so the overrideSites gate below (siteOf)
         // naturally yields just `definingType`. Ancestors are irrelevant —
