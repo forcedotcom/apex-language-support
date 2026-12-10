@@ -68,8 +68,8 @@ describe('anonymous Apex compile with FullSymbolCollectorListener', () => {
     expect(syntax.length).toBeGreaterThan(0);
     const first = syntax[0]!;
     expect(first.line).toBe(1);
-    expect(first.column).toBeGreaterThanOrEqual(0);
-    expect(first.column).toBeLessThanOrEqual('Integer = ;'.length);
+    // offending `;` is at raw column 10
+    expect(first.column).toBe(10);
   });
 
   it('keeps .cls columns unchanged', () => {

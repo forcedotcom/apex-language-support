@@ -364,10 +364,16 @@ export class ApexErrorListener extends ErrorListener<Token> {
  */
 export class ApexLexerErrorListener extends ErrorListener<number> {
   private errorListener: ApexErrorListener;
+  private readonly line1ColumnOffset: number;
 
-  constructor(errorListener: ApexErrorListener) {
+  /**
+   * @param line1ColumnOffset columns to subtract from line-1 errors; used for
+   *   anonymous Apex, where a synthetic leading `{` shifts line 1 right.
+   */
+  constructor(errorListener: ApexErrorListener, line1ColumnOffset = 0) {
     super();
     this.errorListener = errorListener;
+    this.line1ColumnOffset = line1ColumnOffset;
   }
 
   /**
@@ -385,7 +391,9 @@ export class ApexLexerErrorListener extends ErrorListener<number> {
     this.errorListener.addSyntaxError(
       msg,
       line,
-      charPositionInLine,
+      line === 1
+        ? Math.max(0, charPositionInLine - this.line1ColumnOffset)
+        : charPositionInLine,
       undefined,
       undefined,
       undefined,

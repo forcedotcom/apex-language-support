@@ -165,7 +165,22 @@ export class CompilerService {
     parser.removeErrorListeners();
     lexer.removeErrorListeners();
     parser.addErrorListener(errorListener);
-    lexer.addErrorListener(new ApexLexerErrorListener(errorListener));
+    lexer.addErrorListener(
+      new ApexLexerErrorListener(errorListener, isAnonymous ? 1 : 0),
+    );
+
+    if (isAnonymous) {
+      // Position mechanics only: the synthetic leading `{` pushes every
+      // line-1 token right by one column. Shift them back before parsing so
+      // parser errors, symbols and references all use raw-document columns.
+      // Token 0 is the synthetic brace itself.
+      tokenStream.fill();
+      for (const token of tokenStream.tokens) {
+        if (token.tokenIndex > 0 && token.line === 1 && token.column > 0) {
+          token.column -= 1;
+        }
+      }
+    }
 
     let parseTree: CompilationUnitContext | TriggerUnitContext | BlockContext;
     if (isTrigger) {
@@ -174,18 +189,6 @@ export class CompilerService {
       parseTree = parser.block();
     } else {
       parseTree = parser.compilationUnit();
-    }
-
-    if (isAnonymous) {
-      // Position mechanics only: the synthetic leading `{` pushes every
-      // line-1 token right by one column. Shift them back so locations match
-      // the raw document. Token 0 is the synthetic brace itself.
-      tokenStream.fill();
-      for (const token of tokenStream.tokens) {
-        if (token.tokenIndex > 0 && token.line === 1 && token.column > 0) {
-          token.column -= 1;
-        }
-      }
     }
 
     return { fileName, parseTree, errorListener, tokenStream };
