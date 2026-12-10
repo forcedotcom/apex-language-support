@@ -82,8 +82,8 @@ export async function resolveLocalRename(
     // (the declaration's own range is always the first entry).
     if (!local) return null;
 
-    // W-23631080: canBeRenamed guard. Always true for locals, present for
-    // extension by later stdlib-aware groups.
+    // W-23631080: a local declared in a read-only source (a stdlib or generated
+    // SObject buffer) is not renamable.
     if (!canBeRenamed(local.declaration)) {
       return {
         error: {
