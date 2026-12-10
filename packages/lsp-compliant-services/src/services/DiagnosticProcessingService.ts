@@ -287,6 +287,8 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
     options: {
       readonly waitForDocumentCache?: boolean;
       readonly queuePrerequisiteEnrichment?: boolean;
+      /** Authoritative data-owner graph revision, supplied by a request worker. */
+      readonly semanticGraphRevision?: number;
     } = {},
   ): Promise<Diagnostic[]> {
     this.logger.debug(
@@ -323,22 +325,15 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       const cacheCheckTime = Date.now();
 
       // If cache miss but document exists in storage, documentOpen may be in progress
-      // Wait briefly for documentOpen to populate cache (max 500ms)
-      // TODO: Replace polling loop with event-driven approach. DocumentStateCache should
-      // expose a waitForResult(uri, version): Promise<SymbolResult> backed by an event
-      // emitter so callers can await directly instead of polling, eliminating latency
-      // waste (up to pollInterval after condition becomes true) and unnecessary CPU work.
+      // Await the exact parser snapshot from documentOpen (max 500ms). The cache
+      // signals this directly when it merges the matching version; no polling or
+      // raw-text semantic fallback is involved.
       if (options.waitForDocumentCache !== false && !cached && document) {
-        const maxWaitTime = 500; // Maximum time to wait for documentOpen
-        const pollInterval = 50; // Check every 50ms
-        const maxAttempts = Math.floor(maxWaitTime / pollInterval);
-        let attempts = 0;
-
-        while (attempts < maxAttempts && !cached) {
-          await new Promise((resolve) => setTimeout(resolve, pollInterval));
-          cached = parseCache.getSymbolResult(document.uri, document.version);
-          attempts++;
-        }
+        cached = await parseCache.waitForDiagnostics(
+          document.uri,
+          document.version,
+          500,
+        );
 
         if (cached) {
           const waitEndTime = Date.now();
@@ -375,6 +370,18 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         // and the graph surface. It is advisory rather than a source-correctness
         // problem, so pull diagnostics contain only parser and validator results.
         const cachedDiagnostics = cached.diagnostics;
+        if (cached.diagnosticState?.sourceVersion !== document.version) {
+          parseCache.recordDiagnosticState(
+            document.uri,
+            {
+              sourceVersion: document.version,
+              completeness: 'parser',
+              invalidationReason: 'prerequisite-pending',
+              outstandingPrerequisites: ['symbol-enrichment'],
+            },
+            cachedDiagnostics,
+          );
+        }
 
         // Check for syntax errors in cached diagnostics
         const cachedSyntaxErrors = cachedDiagnostics.filter(
@@ -416,6 +423,20 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         const skipSemanticValidation = isWorkspaceLoading() || !cachedTable;
 
         if (skipSemanticValidation) {
+          parseCache.recordDiagnosticState(
+            document.uri,
+            {
+              sourceVersion: document.version,
+              completeness: isWorkspaceLoading() ? 'blocked' : 'partial',
+              invalidationReason: isWorkspaceLoading()
+                ? 'prerequisite-blocked'
+                : 'prerequisite-pending',
+              outstandingPrerequisites: [
+                isWorkspaceLoading() ? 'workspace-loading' : 'symbol-table',
+              ],
+            },
+            cachedDiagnostics,
+          );
           this.logger.debug(
             () =>
               `Skipping semantic validation for ${params.textDocument.uri}: ` +
@@ -426,6 +447,18 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         }
 
         if (cachedTable) {
+          const semanticGraphRevision =
+            options.semanticGraphRevision ??
+            this.symbolManager.getSymbolTableRevision?.();
+          const freshSemanticDiagnostics =
+            parseCache.getFreshSemanticDiagnostics(
+              document.uri,
+              document.version,
+              semanticGraphRevision,
+            );
+          if (freshSemanticDiagnostics) {
+            return freshSemanticDiagnostics;
+          }
           const settings = ApexSettingsManager.getInstance().getSettings();
           const allowArtifactLoading =
             settings.apex.findMissingArtifact.enabled ?? false;
@@ -506,6 +539,12 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
             ...immediateResults,
             ...thoroughResults,
           ];
+          parseCache.recordSemanticDiagnostics(
+            document.uri,
+            document.version,
+            semanticGraphRevision,
+            allDiagnostics,
+          );
           return allDiagnostics;
         }
 
@@ -581,6 +620,16 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         documentLength: document.getText().length,
         parseTree: result.parseTree,
       });
+      parseCache.recordDiagnosticState(
+        document.uri,
+        {
+          sourceVersion: document.version,
+          completeness: 'parser',
+          invalidationReason: 'prerequisite-pending',
+          outstandingPrerequisites: ['symbol-enrichment'],
+        },
+        diagnostics,
+      );
 
       // Preserve immediate parser diagnostics. Full semantic diagnostics are
       // produced after the background prerequisite triggers a refresh pull.
@@ -611,6 +660,20 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         isWorkspaceLoading() || !enrichedTable;
 
       if (skipSemanticValidationFullPath) {
+        parseCache.recordDiagnosticState(
+          document.uri,
+          {
+            sourceVersion: document.version,
+            completeness: isWorkspaceLoading() ? 'blocked' : 'partial',
+            invalidationReason: isWorkspaceLoading()
+              ? 'prerequisite-blocked'
+              : 'prerequisite-pending',
+            outstandingPrerequisites: [
+              isWorkspaceLoading() ? 'workspace-loading' : 'symbol-table',
+            ],
+          },
+          diagnostics,
+        );
         this.logger.debug(
           () =>
             `Skipping semantic validation for ${params.textDocument.uri} (full path): ` +
@@ -722,6 +785,14 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
 
       // Combine all diagnostics (syntax errors + validator diagnostics)
       const allDiagnostics = [...diagnostics, ...validatorDiagnostics];
+
+      parseCache.recordSemanticDiagnostics(
+        document.uri,
+        document.version,
+        options.semanticGraphRevision ??
+          this.symbolManager.getSymbolTableRevision?.(),
+        allDiagnostics,
+      );
 
       this.logger.debug(
         () =>

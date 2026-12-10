@@ -19,7 +19,7 @@ The server already has the foundations needed for this work:
 - debounced `workspace/diagnostic/refresh` support;
 - asynchronous enrichment, dependency resolution, and artifact loading.
 
-Symbol readiness and diagnostic freshness remain separate concepts, but semantic graph commits now cross a centralized invalidation boundary. The coordinator assigns a monotonic invalidation revision after accepted data-owner commits, retains mutations for observed documents, and requests one debounced refresh. Explicit diagnostic freshness metadata is still needed before the server can represent a cached semantic result as current.
+Symbol readiness and diagnostic freshness remain separate concepts, but semantic graph commits now cross a centralized invalidation boundary. The coordinator assigns a monotonic invalidation revision after accepted data-owner commits, retains mutations for observed documents, and requests one debounced refresh. W-25023968 adds per-document diagnostic freshness metadata so a cached semantic result is reusable only when its source and semantic graph revisions still match.
 
 The most immediate defect is that queued prerequisite enrichment creates, but does not execute, the Effect that emits `workspace/diagnostic/refresh`. Diagnostics can therefore remain preliminary after that asynchronous enrichment completes.
 
@@ -88,32 +88,35 @@ The accepted symbol-table write-back remains the general state-commit point:
 
 Remaining coverage to add: interactive compilation, non-SObject Apex artifact installation, and validation-affecting configuration changes. SObject artifact installation remains workspace-wide because shared artifacts can affect documents other than the origin, including documents that have since closed. Dependent-URI precision can narrow graph-wide invalidations only when it can identify all affected documents.
 
-### 4. Cached document state cannot express semantic diagnostic freshness
+### 4. Cached document state records semantic diagnostic freshness
 
-`DocumentStateCache` tracks source document version, parser diagnostics, parse tree, symbol detail level, and indexing state:
+`DocumentStateCache` tracks source document version, parser diagnostics, parse tree, symbol detail level, indexing state, and diagnostic freshness metadata:
 
 - `packages/lsp-compliant-services/src/services/DocumentStateCache.ts:39-64`.
 
-Its source-version checks are correct:
+The cache stores parser diagnostics separately from thorough semantic diagnostics. Its `diagnosticState` records:
 
-- `packages/lsp-compliant-services/src/services/DocumentStateCache.ts:91-116`.
+- source version and a monotonic parser-diagnostic revision;
+- semantic graph revision for a complete result;
+- completeness: `parser`, `partial`, `complete`, or `blocked`;
+- an invalidation reason and any outstanding parser-owned prerequisites.
 
-It does not track the semantic graph revision used to calculate diagnostics, result completeness, unresolved prerequisite state, or invalidation caused by dependent graph changes.
+Semantic diagnostics are returned from cache only when both the document version and symbol-manager graph revision exactly match the recorded complete state. A newer document version clears cached parser and semantic diagnostics and their state, including when a metadata-only lifecycle merge does not carry a new diagnostic snapshot. Older document-state merges are rejected, and an older graph completion cannot overwrite a newer graph result.
 
-Impact: unchanged source can retain a diagnostic result calculated from obsolete semantic state.
+This preserves immediately useful parser diagnostics while preventing them from being represented as complete semantic results. It also prevents an unchanged source from reusing a result calculated from obsolete semantic state.
 
-### 5. Readiness is deterministic in workers, but diagnostics still have a polling fallback
+### 5. Readiness is deterministic in workers and local diagnostics await parser state by event
 
 The data owner has per-URI, per-version readiness latches. They distinguish current, stale, timeout, and no-pending-compile outcomes:
 
 - `packages/apex-ls/src/worker/dataOwnerQueue.ts:165-273`;
 - `packages/apex-ls/src/worker.platform.shared.ts:3334-3439`.
 
-Diagnostic processing instead polls its cache for up to 500ms when it races document open. The implementation identifies this as a candidate for event-driven replacement:
+When local diagnostic processing races document open, `DocumentStateCache` now waits for the exact parser snapshot through an event-driven, URI-and-version waiter. It retains a bounded timeout, then follows the normal parser-owned compilation path if no matching snapshot arrives:
 
 - `packages/lsp-compliant-services/src/services/DiagnosticProcessingService.ts:280-318`.
 
-Impact: diagnostic freshness differs by execution path and worker availability. A request can produce a preliminary result when the authoritative version is about to become available.
+This removes cache polling while preserving parser-owned behavior on timeout. Worker requests continue to use data-owner readiness latches before dispatch.
 
 ### 6. Workspace readiness does not communicate active-file accuracy
 
@@ -200,18 +203,18 @@ Initial commit points:
 
 The LSP refresh request remains workspace-scoped. The service should nevertheless track affected URIs so it can suppress refreshes that cannot affect an open or previously diagnosed document.
 
-### 3. Track diagnostic freshness in `DocumentStateCache`
+### 3. Track diagnostic freshness in `DocumentStateCache` — completed in W-25023968
 
-Add a compact `diagnosticState` rather than treating cached parser diagnostics as a semantic result. It should record:
+`DocumentStateCache` now uses a compact `diagnosticState` rather than treating cached parser diagnostics as a semantic result. It records:
 
 - source document version;
 - parser diagnostic revision;
 - semantic graph revision used to calculate the result;
 - completeness: `parser`, `partial`, `complete`, or `blocked`;
 - invalidation reason;
-- outstanding prerequisite category, if any.
+- outstanding prerequisite categories, if any.
 
-Only cache semantic diagnostics when source version and graph revision match current state. Reject stale background completions after an edit or a newer graph commit.
+It caches semantic diagnostics only when source version and graph revision match current state, and rejects stale background completions after an edit or a newer graph commit. Diagnostic processing records parser-only, partial, and blocked results while prerequisites are pending or unavailable, then records a complete result after thorough validation.
 
 ### 4. Use readiness latches for diagnostic requests
 
@@ -223,7 +226,7 @@ When readiness times out or is superseded:
 - classify the result as partial or blocked;
 - rely on semantic mutation invalidation to cause a later re-pull.
 
-Once equivalent event-driven readiness exists in local fallback mode, remove the diagnostic-specific 500ms cache polling path.
+Completed in W-25023968: local fallback diagnostics await the exact cache version through `DocumentStateCache.waitForDiagnostics`; the timeout path follows the normal parser-owned compilation path.
 
 ### 5. Separate correctness diagnostics from analysis output
 
@@ -261,17 +264,18 @@ Add end-to-end tests for the semantic state transition contract, not only unit t
 2. A document-open enrichment triggers one debounced refresh and returns the accurate semantic result on re-pull.
 3. A re-pulled diagnostic request with already-satisfied prerequisites does not schedule another refresh.
 4. A version-N enrichment completing after a version-N+1 edit is rejected and cannot make stale diagnostics current.
-5. Deferred-reference draining after workspace batch ingestion invalidates diagnostics for dependent files.
-6. Missing Apex and SObject artifact installation invalidates relevant diagnostics.
-7. The active-editor status distinguishes workspace ingestion completion from semantic currentness for that document.
-8. Regression coverage proves graph-analysis findings do not appear in pull diagnostics or invoke dependency analysis.
+5. A metadata-only version-N+1 document-state merge invalidates version-N parser diagnostics rather than relabeling them as current.
+6. Deferred-reference draining after workspace batch ingestion invalidates diagnostics for dependent files.
+7. Missing Apex and SObject artifact installation invalidates relevant diagnostics.
+8. The active-editor status distinguishes workspace ingestion completion from semantic currentness for that document.
+9. Regression coverage proves graph-analysis findings do not appear in pull diagnostics or invoke dependency analysis.
 
 ## Delivery Order
 
 1. Execute the queued document-open enrichment refresh Effect and prove that diagnostic-originated queued work does not form a refresh loop.
 2. Add an integration test covering one asynchronous enrichment scenario and diagnostic re-pull.
 3. Centralize semantic-mutation invalidation and refresh signaling.
-4. Add explicit diagnostic freshness metadata to document state.
+4. Completed: add explicit diagnostic freshness metadata to document state (W-25023968).
 5. Route diagnostic requests through deterministic readiness.
 6. Add active-file semantic status in the extension.
 7. Completed: remove graph-analysis findings from pull diagnostics while retaining them on graph and dependency-analysis surfaces.
