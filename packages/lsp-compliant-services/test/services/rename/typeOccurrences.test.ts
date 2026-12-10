@@ -203,6 +203,115 @@ describe('scanTypeOccurrences (W-23631144)', () => {
   });
 });
 
+describe('scanTypeOccurrences property types (W-19688623)', () => {
+  // The plain property `foo` is deliberately spelled like the type
+  // case-insensitively: a type token must not bind to the same-named property.
+  // (`foos`, `m` and `r` are not.)
+  const consumer = [
+    'public class FooUser {',
+    '  public Foo foo { get; set; }',
+    '  public List<Foo> foos { get; set; }',
+    '  public Map<Foo, String> m { get; set; }',
+    '  public Map<String, Foo> r { get; set; }',
+    '  public FooUser() {',
+    '    this.foo = new Foo();',
+    '  }',
+    '}',
+  ].join('\n');
+
+  it('rewrites property, List<> and Map<> key/value types and `new` in a second file', () => {
+    const r = scan(consumer, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.edits)).toEqual(['2:9', '3:14', '4:13', '5:21', '7:19']);
+  });
+
+  it('rewrites property types in the declaring file itself', () => {
+    const src = [
+      'public class Foo {',
+      '  public Foo foo { get; set; }',
+      '  public List<Foo> foos { get; set; }',
+      '  public Map<Foo, String> m { get; set; }',
+      '  public Map<String, Foo> r { get; set; }',
+      '  public Foo() {',
+      '    this.foo = new Foo();',
+      '  }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(r.declaresTopLevelType).toBe(true);
+    expect(starts(r.edits)).toEqual([
+      '1:13',
+      '2:9',
+      '3:14',
+      '4:13',
+      '5:21',
+      '6:9',
+      '7:19',
+    ]);
+  });
+
+  it.each([
+    ['a plain property', 'public Foo foo { get; set; }', '2:9'],
+    ['a List<> property', 'public List<Foo> foos { get; set; }', '2:14'],
+    ['a Map<> key property', 'public Map<Foo, String> m { get; set; }', '2:13'],
+    [
+      'a Map<> value property',
+      'public Map<String, Foo> r { get; set; }',
+      '2:21',
+    ],
+  ])('rewrites the type of %s alone', (_label, member, expected) => {
+    const r = scan(`public class FooUser {\n  ${member}\n}`, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toEqual([expected]);
+  });
+});
+
+describe('scanTypeOccurrences case-insensitivity (W-19688623)', () => {
+  it('rewrites a type token spelled in a different case than the type', () => {
+    const src = [
+      'public class FooUser {',
+      '  public foo x { get; set; }',
+      '  public List<FOO> xs { get; set; }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toEqual(['2:9', '3:14']);
+  });
+
+  it('does not flag a differently-cased head bound to a variable as ambiguous', () => {
+    // `FOO` is not spelled like the type `Foo`, so the `token.text === typeName`
+    // guard keeps it out of the "type or same-named variable" unsafe path even
+    // though it binds to the differently spelled local `foo`.
+    const src = [
+      'public class User {',
+      '  void m() {',
+      '    Foo foo = null;',
+      '    FOO.run();',
+      '  }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toEqual(['3:4']);
+  });
+
+  it('excludes a chain head bound to the same-named property `foo`', () => {
+    const src = [
+      'public class FooUser {',
+      '  public Foo foo { get; set; }',
+      '  public void m() { foo.bar(); }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Foo');
+    expect(starts(r.edits)).toEqual(['2:9']);
+    expect(starts(r.deferredHeads)).toEqual([]);
+    expect(r.unsafe).toEqual([]);
+  });
+});
+
 describe('declaresSymbolNamed', () => {
   it('finds nested types, members and locals case-insensitively', () => {
     const t = parse(
