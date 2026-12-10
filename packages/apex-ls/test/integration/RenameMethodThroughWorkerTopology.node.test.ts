@@ -204,7 +204,52 @@ const RM_SIGKID_SRC = `public class RmSigKid extends RmSigParent {
     public void target(System.String s) { }
 }`;
 
+// W-24093717 fixtures: cross-file caller cursors and arity-distinguished overloads.
+const SHAPE_URI = 'file:///test/Shape.cls';
+const SHAPE_SRC = `public virtual class Shape {
+    public virtual Double area() { return 0; }
+    public virtual Double area(Integer scale) { return 0; }
+}`;
+const CIRCLE_URI = 'file:///test/Circle.cls';
+const CIRCLE_SRC = `public class Circle extends Shape {
+    public override Double area() { return 3.14; }
+    public override Double area(Integer scale) { return 3.14 * scale; }
+}`;
+const SHAPECLIENT_URI = 'file:///test/ShapeClient.cls';
+const SHAPECLIENT_SRC = `public class ShapeClient {
+    public Double total(Shape s, Circle c) {
+        return s.area() + c.area() + s.area(2);
+    }
+}`;
+const OVERLOADED_URI = 'file:///test/Overloaded.cls';
+const OVERLOADED_SRC = `public class Overloaded {
+    public Integer calc(Integer a) { return a; }
+    public Integer calc(Integer a, Integer b) { return a + b; }
+    public void caller() { calc(1, 2); calc(5); }
+}`;
+
+/** LSP position `offset` characters into the `nth` occurrence of `needle`. */
+const posOf = (
+  src: string,
+  needle: string,
+  nth = 0,
+  offset = 0,
+): { line: number; character: number } => {
+  let from = -1;
+  for (let i = 0; i <= nth; i++) from = src.indexOf(needle, from + 1);
+  if (from < 0) throw new Error(`'${needle}' #${nth} not found`);
+  const before = src.slice(0, from);
+  return {
+    line: before.split('\n').length - 1,
+    character: from - (before.lastIndexOf('\n') + 1) + offset,
+  };
+};
+
 const SOURCES: Record<string, string> = {
+  [SHAPE_URI]: SHAPE_SRC,
+  [CIRCLE_URI]: CIRCLE_SRC,
+  [SHAPECLIENT_URI]: SHAPECLIENT_SRC,
+  [OVERLOADED_URI]: OVERLOADED_SRC,
   [RM_BASE_URI]: RM_BASE_SRC,
   [RM_CHILD_URI]: RM_CHILD_SRC,
   [RM_IGREETER_URI]: RM_IGREETER_SRC,
@@ -406,6 +451,70 @@ describe('renameMethod through the worker topology (W-23631132, slice 4)', () =>
     expect(result!.range.start.character).toBeLessThanOrEqual(47);
     expect(result!.range.end.character).toBeGreaterThan(47);
     expect(result!.placeholder).toBe('compute');
+  }, 120_000);
+
+  it('renames a method from a CROSS-FILE caller (W-24093717)', async () => {
+    // Cursor on `area` of `s.area()` in ShapeClient; the declaring files are
+    // not the cursor file.
+    const result = await rename(
+      SHAPECLIENT_URI,
+      posOf(SHAPECLIENT_SRC, 's.area()', 0, 3),
+      'size',
+    );
+    logger.debug(`[rename-method:xfile-caller] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [SHAPE_URI, CIRCLE_URI, SHAPECLIENT_URI].sort(),
+    );
+    // area() declarations only (line 1); the area(Integer) decls on line 2 stay.
+    expect(changes[SHAPE_URI].map((e) => e.range.start.line)).toEqual([1]);
+    expect(changes[CIRCLE_URI].map((e) => e.range.start.line)).toEqual([1]);
+    // s.area() and c.area() only; s.area(2) is the 1-arg overload.
+    const client = changes[SHAPECLIENT_URI];
+    expect(
+      client.map((e) => e.range.start.character).sort((a, b) => a - b),
+    ).toEqual([
+      posOf(SHAPECLIENT_SRC, 's.area()', 0, 2).character,
+      posOf(SHAPECLIENT_SRC, 'c.area()', 0, 2).character,
+    ]);
+    Object.values(changes)
+      .flat()
+      .forEach((e) => expect(e.newText).toBe('size'));
+  }, 120_000);
+
+  it('prepareRename on a cross-file caller (W-24093717)', async () => {
+    const at = posOf(SHAPECLIENT_SRC, 's.area()', 0, 3);
+    const result = await prepareRename(SHAPECLIENT_URI, at);
+    expect(result).not.toBeNull();
+    expect(result!.placeholder).toBe('area');
+    expect(result!.range.start.line).toBe(2);
+    expect(result!.range.start.character).toBeLessThanOrEqual(at.character);
+    expect(result!.range.end.character).toBeGreaterThan(at.character);
+  }, 120_000);
+
+  it('renames the overload under a CALLER cursor, not the first same-named one (W-24093717)', async () => {
+    const result = await rename(
+      OVERLOADED_URI,
+      posOf(OVERLOADED_SRC, 'calc(1, 2)', 0, 1),
+      'sum',
+    );
+    logger.debug(`[rename-method:caller-overload] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    const edits = result!.changes![OVERLOADED_URI];
+    // 2-arg decl (line 2) + the calc(1, 2) call (line 3); nothing on line 1
+    // (the 1-arg decl) and not calc(5).
+    expect(
+      [...edits]
+        .sort((a, b) => a.range.start.line - b.range.start.line)
+        .map((e) => e.range.start),
+    ).toEqual([
+      posOf(OVERLOADED_SRC, 'calc(Integer a, Integer b)', 0, 0),
+      posOf(OVERLOADED_SRC, 'calc(1, 2)', 0, 0),
+    ]);
+    expect(Object.keys(result!.changes!)).toEqual([OVERLOADED_URI]);
   }, 120_000);
 
   it('renames a base method AND its cross-file override declaration', async () => {

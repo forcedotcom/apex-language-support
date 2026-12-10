@@ -11,7 +11,11 @@ import {
   resolveMethodRename,
   resolvePrepareRenameForMethod,
 } from '../../../src/services/rename/methodRename';
-import type { SymbolManagerHost } from '../../../src/services/cursor/cursorResolution';
+import {
+  resolveCursorSymbolAndReference,
+  type SymbolManagerHost,
+} from '../../../src/services/cursor/cursorResolution';
+import { recompileCursorFileAtFullDetail } from '../../../src/services/cursor/crossFileResolution';
 import { makePort, makeRealHost, positionOf } from './renameTestHarness';
 
 const uri = 'file:///Foo.cls';
@@ -260,6 +264,153 @@ describe('resolveMethodRename (W-24133328)', () => {
         end: { line: 3, character: 13 },
       });
       expect(calls).toBe(1);
+    });
+  });
+  describe('cursor on a call resolves the overload by call arity (W-24093717)', () => {
+    const overloaded = [
+      'public class Overloaded {',
+      '    public Integer calc(Integer a) { return a; }',
+      '    public Integer calc(Integer a, Integer b) { return a + b; }',
+      '    public void caller() { calc(1, 2); calc(5); this.calc(3, 4); }',
+      '}',
+    ].join('\n');
+
+    const renameAt = async (needle: string, nth: number, newName: string) => {
+      const svc = makeRealHost();
+      const port = makePort();
+      port.resolveMethodRenameFamily.mockImplementation(async (params) => ({
+        familyFqns: [params.definingTypeFqn],
+        overrideSites: [{ typeFqn: params.definingTypeFqn, fileUri: uri }],
+      }));
+      port.findOccurrenceCandidates.mockResolvedValue({
+        candidates: [{ uri, content: overloaded }],
+      });
+      return rename(
+        svc,
+        port,
+        overloaded,
+        positionOf(overloaded, needle, nth, 1),
+        newName,
+      );
+    };
+    const startsOf = (result: unknown) =>
+      (
+        (
+          result as {
+            changes: Record<
+              string,
+              Array<{ range: { start: { line: number; character: number } } }>
+            >;
+          }
+        ).changes[uri] ?? []
+      )
+        .map((e) => e.range.start)
+        .sort((x, y) => x.line - y.line || x.character - y.character);
+
+    // Line 3: `    public void caller() { calc(1, 2); calc(5); this.calc(3, 4); }`
+    // calc(1, 2) at col 27, calc(5) at col 39, this.calc(3, 4) call at col 53.
+    it('renames the 2-arg overload when invoked from its call site', async () => {
+      const result = await renameAt('calc(1, 2)', 0, 'sum');
+      // 2-arg decl + both 2-arg calls; never the 1-arg decl or calc(5).
+      expect(startsOf(result)).toEqual([
+        { line: 2, character: 19 },
+        { line: 3, character: 27 },
+        { line: 3, character: 53 },
+      ]);
+    });
+
+    it('renames the 2-arg overload via a this-qualified call', async () => {
+      const result = await renameAt('calc(3, 4)', 0, 'sum');
+      expect(startsOf(result)).toEqual([
+        { line: 2, character: 19 },
+        { line: 3, character: 27 },
+        { line: 3, character: 53 },
+      ]);
+    });
+
+    it('renames the 1-arg overload from its own call site, not the 2-arg one', async () => {
+      const result = await renameAt('calc(5)', 0, 'one');
+      // 1-arg decl + the calc(5) call only.
+      expect(startsOf(result)).toEqual([
+        { line: 1, character: 19 },
+        { line: 3, character: 39 },
+      ]);
+    });
+  });
+
+  describe('cross-file callers resolve the declaring method (W-24093717)', () => {
+    const files: Array<[string, string]> = [
+      [
+        'file:///Shape.cls',
+        [
+          'public virtual class Shape {',
+          '    public virtual Double area() { return 0; }',
+          '    public virtual Double area(Integer scale) { return 0; }',
+          '}',
+        ].join('\n'),
+      ],
+      [
+        'file:///Circle.cls',
+        [
+          'public class Circle extends Shape {',
+          '    public override Double area() { return 3.14; }',
+          '    public override Double area(Integer scale) { return 3.14 * scale; }',
+          '}',
+        ].join('\n'),
+      ],
+    ];
+    const clientUri = 'file:///ShapeClient.cls';
+    const client = [
+      'public class ShapeClient {',
+      '    public Double total(Shape s, Circle c) {',
+      '        return s.area() + c.area() + s.area(2);',
+      '    }',
+      '}',
+    ].join('\n');
+
+    const hostWithShapes = async () => {
+      const svc = makeRealHost();
+      for (const [u, c] of [...files, [clientUri, client]]) {
+        await recompileCursorFileAtFullDetail(svc, u, c, {
+          resolveCrossFileReferences: false,
+        });
+      }
+      return svc;
+    };
+
+    it('prepareRename on a cross-file caller returns the call-token range', async () => {
+      const svc = await hostWithShapes();
+      const at = positionOf(client, 's.area()', 0, 2);
+      const result = await resolvePrepareRenameForMethod(svc, makePort(), {
+        textDocument: { uri: clientUri },
+        position: at,
+        content: client,
+      });
+      expect(result?.placeholder).toBe('area');
+      expect(result?.range).toEqual({
+        start: { line: 2, character: 17 },
+        end: { line: 2, character: 21 },
+      });
+    });
+
+    it('resolves the zero-arg caller to area() and the one-arg caller to area(Integer)', async () => {
+      const svc = await hostWithShapes();
+      const zero = await resolveCursorSymbolAndReference(svc, clientUri, {
+        line: 3,
+        character: 18,
+      });
+      expect(zero.symbol?.kind).toBe('method');
+      expect(
+        (zero.symbol as { parameters?: unknown[] }).parameters ?? [],
+      ).toHaveLength(0);
+      const oneAt = positionOf(client, 's.area(2)', 0, 2);
+      const one = await resolveCursorSymbolAndReference(svc, clientUri, {
+        line: oneAt.line + 1,
+        character: oneAt.character,
+      });
+      expect(
+        (one.symbol as { parameters?: unknown[] }).parameters ?? [],
+      ).toHaveLength(1);
     });
   });
 });

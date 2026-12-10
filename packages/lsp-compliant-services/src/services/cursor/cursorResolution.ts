@@ -20,6 +20,7 @@
 import {
   CompilerService,
   FullSymbolCollectorListener,
+  ReferenceContext,
   SymbolTable,
   findOccurrencesInFile,
   type ApexSymbol,
@@ -134,6 +135,9 @@ const namespaceText = (symbol: ApexSymbol): string => {
   return symbol.namespace?.toString?.() ?? '';
 };
 
+const leafName = (name: string): string =>
+  name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : name;
+
 const referenceOwnerIds = (reference: CursorReference): Set<string> => {
   const ownerIds = new Set<string>();
   const chain = reference._originalChainedRef?.chainNodes;
@@ -177,9 +181,7 @@ async function resolveReferenceSymbol(
     if (exactFqn) return exactFqn;
   }
 
-  const leaf = reference.name.includes('.')
-    ? reference.name.slice(reference.name.lastIndexOf('.') + 1)
-    : reference.name;
+  const leaf = leafName(reference.name);
   let candidates = await svc.symbolManager.findSymbolByName(leaf);
 
   if (qualifiedName) {
@@ -201,6 +203,74 @@ async function resolveReferenceSymbol(
   return candidates.length === 1 ? candidates[0] : null;
 }
 
+const sameRange = (
+  a: OccurrenceRange | undefined,
+  b: OccurrenceRange | undefined,
+): boolean =>
+  !!a &&
+  !!b &&
+  a.startLine === b.startLine &&
+  a.startColumn === b.startColumn &&
+  a.endLine === b.endLine &&
+  a.endColumn === b.endColumn;
+
+/**
+ * Call-site arity of the selected METHOD_CALL reference (W-24093717). The
+ * parser records `argumentCount` on at least one of the duplicate references at
+ * the call token, or on the synthetic chain node / original chained reference
+ * behind it. Exactly one distinct value is the arity; none is unknown
+ * (`undefined`); conflicting values are ambiguous (`null`).
+ */
+function callArityAt(
+  references: readonly SymbolReference[],
+  selected: CursorReference,
+): number | null | undefined {
+  const range = selected.location.identifierRange;
+  const values = new Set<number>();
+  for (const ref of references as readonly CursorReference[]) {
+    if (!sameRange(ref.location?.identifierRange, range)) continue;
+    for (const candidate of [ref, ref._chainNode, ref._originalChainedRef]) {
+      if (typeof candidate?.argumentCount === 'number') {
+        values.add(candidate.argumentCount);
+      }
+    }
+  }
+  if (values.size > 1) return null;
+  return values.size === 1 ? [...values][0] : undefined;
+}
+
+/**
+ * The resolver may bind a call to the first same-named method in the owning
+ * type regardless of call arity. Re-pick the overload whose parameter count
+ * equals the call's argument count, from the SAME declaring type. Several
+ * same-arity overloads return the first in declaration order (the data owner
+ * reports `targetArityAmbiguous`, so a rename of such an untyped call still
+ * declines). No same-arity method in that type means the call binds elsewhere
+ * (for example an inherited overload), so return null rather than a wrong one.
+ */
+async function refineMethodByArity(
+  svc: SymbolManagerHost,
+  method: ApexSymbol,
+  arity: number | undefined,
+): Promise<ApexSymbol | null> {
+  if (arity === undefined || method.kind !== 'method') return method;
+  const parameterCount = (m: ApexSymbol): number =>
+    (m as { parameters?: unknown[] }).parameters?.length ?? 0;
+  if (parameterCount(method) === arity) return method;
+  const type = await svc.symbolManager.getContainingType(method);
+  if (!type) return null;
+  const sameName = await svc.symbolManager.findSymbolByName(method.name);
+  const matches: ApexSymbol[] = [];
+  for (const candidate of sameName) {
+    if (candidate.kind !== 'method' || parameterCount(candidate) !== arity) {
+      continue;
+    }
+    const owner = await svc.symbolManager.getContainingType(candidate);
+    if (owner?.id === type.id) matches.push(candidate);
+  }
+  return matches[0] ?? null;
+}
+
 /**
  * Resolve a declaration or the exact parser reference under the cursor, and
  * also return the exact reference that was selected (null for a declaration
@@ -220,8 +290,23 @@ export async function resolveCursorSymbolAndReference(
   if (selected.ambiguous) return { symbol: null, reference: null };
   if (selected.reference) {
     const reference = selected.reference;
+    const isCall = reference.context === ReferenceContext.METHOD_CALL;
+    let arity: number | undefined;
+    if (isCall) {
+      const found = callArityAt(references ?? [], reference);
+      // Conflicting arities at the call token: stay ambiguous.
+      if (found === null) return { symbol: null, reference };
+      arity = found;
+    }
+    const finish = async (
+      symbol: ApexSymbol,
+    ): Promise<{ symbol: ApexSymbol | null; reference: SymbolReference }> => ({
+      symbol: isCall ? await refineMethodByArity(svc, symbol, arity) : symbol,
+      reference,
+    });
+
     const resolved = await resolveReferenceSymbol(svc, reference);
-    if (resolved) return { symbol: resolved, reference };
+    if (resolved) return finish(resolved);
 
     // Some declaration tokens also carry a parser reference. Accept the
     // precise result only when its declaration range is the cursor token in
@@ -237,6 +322,17 @@ export async function resolveCursorSymbolAndReference(
       positionInRange(position, declaration.location?.identifierRange)
     ) {
       return { symbol: declaration, reference };
+    }
+    // A cross-file method call has no resolved id, and the by-name lookup is
+    // ambiguous across overloads. The precise resolver (the one hover uses)
+    // still finds the owning type's method from the symbol graph; accept it
+    // only as a method of the same name, then refine by call arity.
+    if (
+      isCall &&
+      declaration?.kind === 'method' &&
+      declaration.name.toLowerCase() === leafName(reference.name).toLowerCase()
+    ) {
+      return finish(declaration);
     }
     return { symbol: null, reference };
   }
