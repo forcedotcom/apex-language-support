@@ -349,3 +349,233 @@ describe('scanTypeOccurrences.declaresTopLevelType', () => {
     );
   });
 });
+
+describe('scanTypeOccurrences constructor calls with SObjectType args (W-8029848)', () => {
+  const declaring = [
+    'public class Foo {',
+    '  public Foo(SObjectType sobType) {}',
+    '  public void Blah() {}',
+    '}',
+  ].join('\n');
+
+  it('rewrites the class name and constructor name in the declaring file', () => {
+    const r = scan(declaring, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.edits)).toEqual(['1:13', '2:9']);
+  });
+
+  it.each([
+    'Account.sObjectType',
+    'Account.SObjectType',
+    'Schema.SObjectType.Account',
+    'Schema.Account.SObjectType',
+    '',
+    'null',
+    'Account.sObjectType.getDescribe()',
+  ])('rewrites both `Foo` tokens for `Foo f = new Foo(%s)`', (arg) => {
+    const src = [
+      'public class Consumer {',
+      '  public void run() {',
+      `    Foo f = new Foo(${arg});`,
+      '    f.Blah();',
+      '  }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.edits)).toEqual(['3:4', '3:16']);
+  });
+
+  it("rewrites only `new Foo` in the reporter's `Bar f = new Foo(Account.sObjectType)`", () => {
+    const src = [
+      'public class Consumer {',
+      '  public void run() {',
+      '    Bar f = new Foo(Account.sObjectType);',
+      '    f.Blah();',
+      '  }',
+      '}',
+    ].join('\n');
+    const r = scan(src, 'Foo');
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.edits)).toEqual(['3:16']);
+  });
+});
+
+describe('scanTypeOccurrences nested types (W-25227671)', () => {
+  // The salesforcedx-vscode#6555 repro: inner `Foo` used by sibling inner `Baz`.
+  const demo = [
+    'public class RenameBugDemo {',
+    '  public class Foo {',
+    '    public Foo() {}',
+    '  }',
+    '  public class Baz {',
+    '    public Foo foo { get; set; }',
+    '    public List<Foo> foos { get; set; }',
+    '    public Map<Foo, String> k { get; set; }',
+    '    public Map<String, Foo> byName { get; set; }',
+    '    void m() {',
+    '      Foo x = new Foo();',
+    '      RenameBugDemo.Foo y = new RenameBugDemo.Foo();',
+    '      Object o = (Foo) x;',
+    '      this.foo = x;',
+    '    }',
+    '  }',
+    '}',
+  ].join('\n');
+  const inDeclaring = { outerName: 'RenameBugDemo', isDeclaringFile: true };
+  const elsewhere = { outerName: 'RenameBugDemo', isDeclaringFile: false };
+  const nestedScan = (
+    src: string,
+    target: { outerName: string; isDeclaringFile: boolean },
+  ) => scanTypeOccurrences(parse(src), tokensOf(src), 'Foo', target);
+
+  it('rewrites the declaration, constructor and every sibling-class use in the declaring file', () => {
+    const r = nestedScan(demo, inDeclaring);
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.declarations ?? [])).toEqual(['2:15', '3:11']);
+    expect(starts(r.edits)).toEqual([
+      '2:15',
+      '3:11',
+      '6:11',
+      '7:16',
+      '8:15',
+      '9:23',
+      '11:6',
+      '11:18',
+      '12:46',
+      '13:18',
+    ]);
+    // `RenameBugDemo.Foo y`: a qualified head, rewritten by the caller.
+    expect(starts(r.qualifiedHeads)).toEqual(['12:20']);
+    expect(r.outerMayHaveMember).toBe(false);
+    expect(r.declaresNestedType).toBe(true);
+    expect(r.declaresTopLevelType).toBe(false);
+  });
+
+  it('never rewrites the same-spelled property `foo`', () => {
+    const r = nestedScan(demo, inDeclaring);
+    const all = starts([...r.edits, ...r.qualifiedHeads]);
+    expect(all).not.toContain('6:15');
+    expect(all).not.toContain('14:11');
+  });
+
+  it('reports an outer member spelled like the type (`Outer.foo` could be it)', () => {
+    const src = [
+      'public class RenameBugDemo {',
+      '  public static Integer foo;',
+      '  public class Foo {}',
+      '}',
+    ].join('\n');
+    expect(nestedScan(src, inDeclaring).outerMayHaveMember).toBe(true);
+    expect(
+      nestedScan(
+        'public class RenameBugDemo extends Base {\n  public class Foo {}\n}',
+        inDeclaring,
+      ).outerMayHaveMember,
+    ).toBe(true);
+  });
+
+  it.each([
+    [
+      'an inner type of an inner type',
+      'RenameBugDemo',
+      'public class RenameBugDemo {\n  public class Foo {}\n  public class Qux { public class Foo {} }\n}',
+    ],
+    [
+      'an inner type named like its outer type',
+      'Foo',
+      'public class Foo {\n  public class Foo {}\n}',
+    ],
+  ])('marks %s ambiguous', (_label, outerName, src) => {
+    const r = nestedScan(src, { outerName, isDeclaringFile: true });
+    expect(r.unsafe).toContainEqual(
+      expect.stringContaining('more than one type named'),
+    );
+  });
+
+  it('has no declarations when the type is not nested in the named outer', () => {
+    expect(
+      nestedScan('public class Other {\n  public class Foo {}\n}', inDeclaring)
+        .declarations,
+    ).toBeNull();
+  });
+
+  it('rewrites `Outer.Foo` in another file and leaves an unqualified `Foo` alone', () => {
+    const src = [
+      'public class Other {',
+      '  RenameBugDemo.Foo a = new RenameBugDemo.Foo();',
+      '  Foo b;',
+      '}',
+    ].join('\n');
+    const r = nestedScan(src, elsewhere);
+    expect(r.unsafe).toEqual([]);
+    expect(r.declarations).toBeNull();
+    expect(starts(r.edits)).toEqual(['2:42']);
+    expect(starts(r.qualifiedHeads)).toEqual(['2:16']);
+  });
+
+  it('marks a qualified generic argument (`List<Outer.Foo>`) unsafe', () => {
+    // The parser records `RenameBugDemo.Foo` here as one reference with no
+    // per-segment chain nodes, so the `Foo` token cannot be proven the target.
+    const r = nestedScan(
+      'public class Other {\n  List<RenameBugDemo.Foo> l;\n}',
+      elsewhere,
+    );
+    expect(r.unsafe).toContainEqual(expect.stringContaining('unclassified'));
+  });
+
+  it('marks an unqualified use in an inheriting file unsafe', () => {
+    const r = nestedScan(
+      'public class Child extends RenameBugDemo {\n  Foo b;\n}',
+      elsewhere,
+    );
+    expect(r.unsafe).toContainEqual(
+      expect.stringContaining('reached through inheritance'),
+    );
+  });
+
+  it("leaves another file's own nested `Foo` and its uses alone", () => {
+    const r = nestedScan(
+      'public class Other extends Base {\n  public class Foo {}\n  Foo b;\n}',
+      elsewhere,
+    );
+    expect(r.unsafe).toEqual([]);
+    expect(r.edits).toEqual([]);
+    expect(r.declaresNestedType).toBe(true);
+  });
+
+  it('marks a use qualified by a different type unsafe', () => {
+    const r = nestedScan(
+      'public class Other {\n  Another.Foo x;\n}',
+      elsewhere,
+    );
+    expect(r.unsafe).toContainEqual(expect.stringContaining('qualified'));
+  });
+
+  it('does not treat a qualifier bound to a same-named variable as the outer type', () => {
+    const src = [
+      'public class Other {',
+      '  void m(Object renameBugDemo) {',
+      '    Object o = renameBugDemo.Foo;',
+      '  }',
+      '}',
+    ].join('\n');
+    const r = nestedScan(src, elsewhere);
+    expect(r.edits).toEqual([]);
+    expect(r.qualifiedHeads).toEqual([]);
+  });
+
+  it('reports a duplicate top-level outer type in another file', () => {
+    expect(
+      nestedScan('public class RenameBugDemo {}', elsewhere)
+        .declaresTopLevelOuter,
+    ).toBe(true);
+    expect(
+      nestedScan('public class Other {}', elsewhere).declaresTopLevelOuter,
+    ).toBe(false);
+  });
+});

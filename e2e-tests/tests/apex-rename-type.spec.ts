@@ -15,16 +15,19 @@ import { test, expect } from '../fixtures/apexFixtures';
  * The e2e client is real VS Code, which advertises `documentChanges` +
  * `resourceOperations: ['rename']`, so the server returns `RenameFile` ops
  * alongside the text edits (W-23631139). Cases:
- *  1. class-name cursor: declaration, BOTH constructor declarations and the
- *     cross-file `new` usage are rewritten, and the `.cls` + `.cls-meta.xml`
+ *  1. class-name cursor: declaration, ALL constructor declarations and the
+ *     cross-file `new` usages (including `new Foo(Account.sObjectType)`,
+ *     W-8029848) are rewritten, and the `.cls` + `.cls-meta.xml`
  *     files are renamed;
  *  2. constructor-declaration cursor renames the type (and the cross-file use);
  *  3. `new Foo()` cursor in a consumer file renames the type;
  *  4. a type-name conflict is declined with an error and edits nothing;
  *  5. a type used as a property, List<> and Map<> key/value type in another
  *     file is rewritten while the same-spelled property name is untouched
- *     (W-19688623). Nested-class rename (the salesforcedx-vscode#6555 repro) is
- *     declined by design and covered at the integration level, not here.
+ *     (W-19688623);
+ *  6. a nested (inner) class — the salesforcedx-vscode#6555 repro shape — is
+ *     renamed with its constructor, its uses in a sibling inner class and its
+ *     `Outer.Inner` uses in another file, with no file rename (W-25227671).
  *
  * Every case uses its own fixture files, because file renames mutate the
  * workspace and the cases share one serial session. Fixture bodies never repeat
@@ -81,7 +84,7 @@ test.describe('Apex Rename Symbol - Type', () => {
       await apexEditor.waitForActiveTab('RenameTypeFileRenamed.cls');
     });
 
-    await test.step('Assert the declaration and both constructors are renamed', async () => {
+    await test.step('Assert the declaration and all constructors are renamed', async () => {
       await apexEditor.waitForContentToInclude('RenameTypeFileRenamed');
       const normalized = normalize(await apexEditor.getContent());
       expect(normalized).toMatch(/class\s+RenameTypeFileRenamed\s*\{/);
@@ -90,6 +93,9 @@ test.describe('Apex Rename Symbol - Type', () => {
       );
       expect(normalized).toMatch(
         /public\s+RenameTypeFileRenamed\s*\(\s*Integer\s+initial\s*\)\s*\{/,
+      );
+      expect(normalized).toMatch(
+        /public\s+RenameTypeFileRenamed\s*\(\s*SObjectType\s+sobType\s*\)\s*\{/,
       );
       const body = normalized.slice(normalized.indexOf('public with sharing'));
       expect(body).not.toContain('RenameTypeFileSubject');
@@ -107,6 +113,10 @@ test.describe('Apex Rename Symbol - Type', () => {
       const normalized = normalize(await apexEditor.getContent());
       expect(normalized).toMatch(
         /RenameTypeFileRenamed\s+made\s*=\s*new\s+RenameTypeFileRenamed\s*\(\s*3\s*\)\s*;/,
+      );
+      // W-8029848: a constructor call whose argument is an SObjectType token.
+      expect(normalized).toMatch(
+        /RenameTypeFileRenamed\s+typed\s*=\s*new\s+RenameTypeFileRenamed\s*\(\s*Account\.sObjectType\s*\)\s*;/,
       );
       const body = normalized.slice(normalized.indexOf('public with sharing'));
       expect(body).not.toContain('RenameTypeFileSubject');
@@ -431,6 +441,92 @@ test.describe('Apex Rename Symbol - Type', () => {
       expect(body.replace(/renameTypePropTarget/g, '')).not.toContain(
         'RenameTypePropTarget',
       );
+    });
+  });
+
+  test('renames a nested class and its uses in a sibling inner class and another file', async ({
+    apexEditor,
+    outlineView,
+  }) => {
+    // W-25227671 — the salesforcedx-vscode#6555 repro shape (inner class).
+    await test.step('Open the consumer then the declaring file', async () => {
+      await apexEditor.openFile('RenameTypeNestedUser.cls');
+      await apexEditor.waitForLanguageServerReady();
+      await apexEditor.openFile('RenameTypeNestedDemo.cls');
+      await apexEditor.waitForLanguageServerReady();
+    });
+
+    await test.step('Wait for full workspace ingestion', async () => {
+      await apexEditor.waitForWorkspaceReady();
+    });
+
+    await test.step('Warm the request pool for prepareRename', async () => {
+      await apexEditor.openFile('RenameTypeNestedDemo.cls');
+      await outlineView.open();
+      const mainClass = await outlineView.findSymbol(
+        'RenameTypeNestedDemo',
+        20000,
+      );
+      expect(
+        mainClass,
+        'Outline (documentSymbol) must resolve RenameTypeNestedDemo before F2',
+      ).not.toBeNull();
+    });
+
+    await test.step('Position on the inner class name and rename', async () => {
+      // Line 3: `    public class RenameTypeNestedInner {` — the name starts at
+      // column 18; column 24 is INSIDE the token.
+      await apexEditor.goToPosition(3, 24);
+      await apexEditor.rename('RenameTypeNestedRenamed');
+    });
+
+    await test.step('Assert the declaring file is rewritten in place', async () => {
+      // A nested class has no file of its own: no file rename, same tab.
+      await apexEditor.waitForActiveTab('RenameTypeNestedDemo.cls');
+      await apexEditor.waitForContentToInclude('RenameTypeNestedRenamed');
+      const normalized = normalize(await apexEditor.getContent());
+      expect(normalized).toMatch(/class\s+RenameTypeNestedDemo\s*\{/);
+      expect(normalized).toMatch(/class\s+RenameTypeNestedRenamed\s*\{/);
+      expect(normalized).toMatch(
+        /public\s+RenameTypeNestedRenamed\s*\(\s*\)\s*\{/,
+      );
+      // The sibling's property keeps its name; only its type tokens move.
+      expect(normalized).toMatch(
+        /public\s+RenameTypeNestedRenamed\s+renameTypeNestedInner\s*\{/,
+      );
+      expect(normalized).toMatch(
+        /List\s*<\s*RenameTypeNestedRenamed\s*>\s+items\s*\{/,
+      );
+      expect(normalized).toMatch(
+        /Map\s*<\s*RenameTypeNestedRenamed\s*,\s*String\s*>\s+byKey\s*\{/,
+      );
+      expect(normalized).toMatch(
+        /Map\s*<\s*String\s*,\s*RenameTypeNestedRenamed\s*>\s+byName\s*\{/,
+      );
+      expect(normalized).toMatch(
+        /RenameTypeNestedRenamed\s+local\s*=\s*new\s+RenameTypeNestedRenamed\s*\(\s*\)\s*;/,
+      );
+      expect(normalized).toMatch(/this\.renameTypeNestedInner\s*=\s*local\s*;/);
+      // Case-sensitive: the only remaining occurrences of the old name are the
+      // property `renameTypeNestedInner`, which is stripped first.
+      const body = normalized.slice(normalized.indexOf('public with sharing'));
+      expect(body.replace(/renameTypeNestedInner/g, '')).not.toContain(
+        'RenameTypeNestedInner',
+      );
+    });
+
+    await test.step('Assert the Outer.Inner uses in another file are rewritten', async () => {
+      await apexEditor.openFile('RenameTypeNestedUser.cls');
+      await apexEditor.waitForContentToInclude('RenameTypeNestedRenamed');
+      const normalized = normalize(await apexEditor.getContent());
+      const qualified = 'RenameTypeNestedDemo\\.RenameTypeNestedRenamed';
+      expect(normalized).toMatch(
+        new RegExp(
+          `${qualified}\\s+made\\s*=\\s*new\\s+${qualified}\\s*\\(\\s*\\)\\s*;`,
+        ),
+      );
+      const body = normalized.slice(normalized.indexOf('public with sharing'));
+      expect(body).not.toContain('RenameTypeNestedInner');
     });
   });
 
