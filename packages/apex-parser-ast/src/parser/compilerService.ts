@@ -8,8 +8,6 @@
 
 import { CommonTokenStream, Token } from 'antlr4';
 import {
-  ApexParser,
-  ApexParserFactory,
   ApexParseTreeWalker,
   BlockContext,
   CompilationUnitContext,
@@ -19,6 +17,10 @@ import { getLogger } from '@salesforce/apex-lsp-shared';
 import { Effect } from 'effect';
 
 import { BaseApexParserListener } from './listeners/BaseApexParserListener';
+import {
+  ANONYMOUS_APEX_PREFIX_LENGTH,
+  prepareApexParse,
+} from './apexSourceParse';
 import { yieldToEventLoop } from '../utils/effectUtils';
 import {
   ApexError,
@@ -154,42 +156,25 @@ export class CompilerService {
   ): InternalParseResult {
     this.logger.debug(() => `Creating parse tree for ${fileName}`);
     const errorListener = new ApexErrorListener(fileName);
-    const isTrigger = fileName.endsWith('.trigger');
-    const isAnonymous = fileName.endsWith('.apex');
-    const contentToParse = isAnonymous ? `{${fileContent}}` : fileContent;
-
-    const lexer = ApexParserFactory.createLexer(contentToParse);
-    const tokenStream = new CommonTokenStream(lexer);
-    const parser = new ApexParser(tokenStream);
+    const { lexer, tokenStream, parser, isAnonymous, parse } = prepareApexParse(
+      fileContent,
+      fileName,
+    );
 
     parser.removeErrorListeners();
     lexer.removeErrorListeners();
     parser.addErrorListener(errorListener);
     lexer.addErrorListener(
-      new ApexLexerErrorListener(errorListener, isAnonymous ? 1 : 0),
+      new ApexLexerErrorListener(
+        errorListener,
+        isAnonymous ? ANONYMOUS_APEX_PREFIX_LENGTH : 0,
+      ),
     );
 
-    if (isAnonymous) {
-      // Position mechanics only: the synthetic leading `{` pushes every
-      // line-1 token right by one column. Shift them back before parsing so
-      // parser errors, symbols and references all use raw-document columns.
-      // Token 0 is the synthetic brace itself.
-      tokenStream.fill();
-      for (const token of tokenStream.tokens) {
-        if (token.tokenIndex > 0 && token.line === 1 && token.column > 0) {
-          token.column -= 1;
-        }
-      }
-    }
-
-    let parseTree: CompilationUnitContext | TriggerUnitContext | BlockContext;
-    if (isTrigger) {
-      parseTree = parser.triggerUnit();
-    } else if (isAnonymous) {
-      parseTree = parser.block();
-    } else {
-      parseTree = parser.compilationUnit();
-    }
+    // parse() also shifts line-1 token columns for anonymous Apex (see
+    // prepareApexParse) so parser errors, symbols and references use
+    // raw-document columns.
+    const parseTree = parse();
 
     return { fileName, parseTree, errorListener, tokenStream };
   }

@@ -7,10 +7,8 @@
  */
 
 import { Effect } from 'effect';
-import { CommonTokenStream, ParserRuleContext } from 'antlr4';
+import { ParserRuleContext } from 'antlr4';
 import {
-  ApexParser,
-  ApexParserFactory,
   ApexParseTreeWalker,
   CompilationUnitContext,
   TriggerUnitContext,
@@ -72,6 +70,7 @@ import type { ISymbolManager as ISymbolManagerInterface } from '../../../types/I
 import { ReferenceContext } from '../../../types/symbolReference';
 import type { TypeInfo } from '../../../types/typeInfo';
 import { createTypeInfoFromTypeRef } from '../../../parser/utils/createTypeInfoFromTypeRef';
+import { parseApexSource } from '../../../parser/apexSourceParse';
 
 /**
  * Expression type information stored in WeakMap during validation
@@ -997,28 +996,9 @@ export const ExpressionValidator: Validator = {
           parseTree = options.parseTree;
         } else {
           // Fallback to parsing source content
-          const isTrigger = fileUri.endsWith('.trigger');
-          const isAnonymous = fileUri.endsWith('.apex');
-          const contentToParse = isAnonymous
-            ? `{${sourceContent}}`
-            : sourceContent;
-
-          const lexer = ApexParserFactory.createLexer(contentToParse);
-          const tokenStream = new CommonTokenStream(lexer);
-          const parser = new ApexParser(tokenStream);
-
-          // Suppress error listeners to avoid console noise
-          // Parse errors don't prevent tree building, but they clutter logs
-          parser.removeErrorListeners();
-          lexer.removeErrorListeners();
-
-          if (isTrigger) {
-            parseTree = parser.triggerUnit();
-          } else if (isAnonymous) {
-            parseTree = parser.block();
-          } else {
-            parseTree = parser.compilationUnit();
-          }
+          parseTree = parseApexSource(sourceContent, fileUri, {
+            suppressErrorListeners: true,
+          });
         }
 
         // Walk the parse tree to collect expression information

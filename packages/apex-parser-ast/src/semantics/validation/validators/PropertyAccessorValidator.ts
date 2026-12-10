@@ -7,13 +7,10 @@
  */
 
 import { Effect } from 'effect';
-import { CommonTokenStream } from 'antlr4';
 import {
   PropertyDeclarationContext,
   GetterContext,
   SetterContext,
-  ApexParser,
-  ApexParserFactory,
   ApexParseTreeWalker,
   CompilationUnitContext,
   TriggerUnitContext,
@@ -33,6 +30,7 @@ import { ErrorCodes } from '../../../generated/ErrorCodes';
 import { BaseApexParserListener } from '../../../parser/listeners/BaseApexParserListener';
 import type { ParserRuleContext } from 'antlr4';
 import { isPropertySymbol } from '../../../utils/symbolNarrowing';
+import { parseApexSource } from '../../../parser/apexSourceParse';
 
 /**
  * Helper function to create SymbolLocation from parse tree context
@@ -184,23 +182,7 @@ export const PropertyAccessorValidator: Validator = {
           parseTree = options.parseTree;
         } else {
           // Parse source content
-          const isTrigger = fileUri.endsWith('.trigger');
-          const isAnonymous = fileUri.endsWith('.apex');
-          const contentToParse = isAnonymous
-            ? `{${sourceContent}}`
-            : sourceContent;
-
-          const lexer = ApexParserFactory.createLexer(contentToParse);
-          const tokenStream = new CommonTokenStream(lexer);
-          const parser = new ApexParser(tokenStream);
-
-          if (isTrigger) {
-            parseTree = parser.triggerUnit();
-          } else if (isAnonymous) {
-            parseTree = parser.block();
-          } else {
-            parseTree = parser.compilationUnit();
-          }
+          parseTree = parseApexSource(sourceContent, fileUri);
         }
 
         // Walk the parse tree to collect property accessor information

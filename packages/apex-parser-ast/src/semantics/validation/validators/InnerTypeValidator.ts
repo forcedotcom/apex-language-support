@@ -7,13 +7,8 @@
  */
 
 import { Effect } from 'effect';
-import { CommonTokenStream } from 'antlr4';
 import {
-  ApexParser,
-  ApexParserFactory,
   ApexParseTreeWalker,
-  CompilationUnitContext,
-  TriggerUnitContext,
   BlockContext,
   ClassDeclarationContext,
   ClassBodyDeclarationContext,
@@ -39,6 +34,7 @@ import { ValidationError, type Validator } from '../ValidatorRegistry';
 import { localizeTyped } from '../../../i18n/messageInstance';
 import { ErrorCodes } from '../../../generated/ErrorCodes';
 import { BaseApexParserListener } from '../../../parser/listeners/BaseApexParserListener';
+import { parseApexSource } from '../../../parser/apexSourceParse';
 
 interface ClassWithStaticBlock {
   line: number;
@@ -166,26 +162,9 @@ export const InnerTypeValidator: Validator = {
 
       if (options.sourceContent) {
         const fileUri = symbolTable.getFileUri() || 'unknown.cls';
-        const isTrigger = fileUri.endsWith('.trigger');
-        const isAnonymous = fileUri.endsWith('.apex');
-        const contentToParse = isAnonymous
-          ? `{${options.sourceContent}}`
-          : options.sourceContent;
 
         try {
-          const lexer = ApexParserFactory.createLexer(contentToParse);
-          const tokenStream = new CommonTokenStream(lexer);
-          const parser = new ApexParser(tokenStream);
-
-          let parseTree:
-            CompilationUnitContext | TriggerUnitContext | BlockContext;
-          if (isTrigger) {
-            parseTree = parser.triggerUnit();
-          } else if (isAnonymous) {
-            parseTree = parser.block();
-          } else {
-            parseTree = parser.compilationUnit();
-          }
+          const parseTree = parseApexSource(options.sourceContent, fileUri);
 
           const listener = new StaticBlockListener();
 

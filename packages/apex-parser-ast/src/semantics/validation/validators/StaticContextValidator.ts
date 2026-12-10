@@ -7,14 +7,8 @@
  */
 
 import { Effect } from 'effect';
-import { CommonTokenStream } from 'antlr4';
 import {
-  ApexParser,
-  ApexParserFactory,
   ApexParseTreeWalker,
-  CompilationUnitContext,
-  TriggerUnitContext,
-  BlockContext,
   PrimaryExpressionContext,
   SuperPrimaryContext,
   ThisPrimaryContext,
@@ -51,6 +45,7 @@ import { localizeTyped } from '../../../i18n/messageInstance';
 import { ErrorCodes } from '../../../generated/ErrorCodes';
 import { ISymbolManager } from '../ArtifactLoadingHelper';
 import { BaseApexParserListener } from '../../../parser/listeners/BaseApexParserListener';
+import { parseApexSource } from '../../../parser/apexSourceParse';
 
 interface SuperThisLocation {
   isSuper: boolean;
@@ -237,26 +232,9 @@ export const StaticContextValidator: Validator = {
         const staticRanges = findStaticContextRanges(allSymbols);
         if (staticRanges.length > 0) {
           const fileUri = symbolTable.getFileUri() || 'unknown.cls';
-          const isTrigger = fileUri.endsWith('.trigger');
-          const isAnonymous = fileUri.endsWith('.apex');
-          const contentToParse = isAnonymous
-            ? `{${options.sourceContent}}`
-            : options.sourceContent;
 
           try {
-            const lexer = ApexParserFactory.createLexer(contentToParse);
-            const tokenStream = new CommonTokenStream(lexer);
-            const parser = new ApexParser(tokenStream);
-
-            let parseTree:
-              CompilationUnitContext | TriggerUnitContext | BlockContext;
-            if (isTrigger) {
-              parseTree = parser.triggerUnit();
-            } else if (isAnonymous) {
-              parseTree = parser.block();
-            } else {
-              parseTree = parser.compilationUnit();
-            }
+            const parseTree = parseApexSource(options.sourceContent, fileUri);
 
             const listener = new SuperThisListener();
             listener.setStaticContextRanges(staticRanges);
