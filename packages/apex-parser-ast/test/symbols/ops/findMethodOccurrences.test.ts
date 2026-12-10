@@ -560,4 +560,125 @@ describe('findMethodOccurrences', () => {
       );
     });
   });
+
+  // --- Chained calls: per-call argument count (W-24093717) -------------------
+
+  describe('chained calls use each call own arity', () => {
+    const lines = (r: ReturnType<typeof findMethodOccurrences>): number[] =>
+      r.occurrences.map((o) => o.identifierRange.startLine).sort();
+
+    it('finds getInstance() in Foo.getInstance().doIt(1)', () => {
+      const src = `public class Caller {
+    public void run() {
+        Foo x = Foo.getInstance();
+        Foo.getInstance().doIt(1);
+    }
+}`;
+      const table = parseSource(src, 'file:///t/Caller.cls');
+      const result = findMethodOccurrences(
+        table,
+        'file:///t/Caller.cls',
+        { name: 'getInstance', kind: 'method', signature: [] },
+        'Foo',
+      );
+      expect(lines(result)).toEqual([3, 4]);
+      expect(
+        result.skipped.some((s) => s.reason.startsWith('arity-mismatch')),
+      ).toBe(false);
+    });
+
+    const overloadSrc = `public class Caller {
+    public void run() {
+        Sf.inst().go(1);
+    }
+}`;
+
+    it('renaming inst(Integer) does not include the 0-arg inst() in a chain', () => {
+      const table = parseSource(overloadSrc, 'file:///t/Caller.cls');
+      const result = findMethodOccurrences(
+        table,
+        'file:///t/Caller.cls',
+        { name: 'inst', kind: 'method', signature: ['Integer'] },
+        'Sf',
+      );
+      expect(result.occurrences).toHaveLength(0);
+      expect(
+        result.skipped.some((s) => s.reason === 'arity-mismatch:0!=1'),
+      ).toBe(true);
+    });
+
+    it('renaming inst() includes the 0-arg inst() in a chain', () => {
+      const table = parseSource(overloadSrc, 'file:///t/Caller.cls');
+      const result = findMethodOccurrences(
+        table,
+        'file:///t/Caller.cls',
+        { name: 'inst', kind: 'method', signature: [] },
+        'Sf',
+      );
+      expect(lines(result)).toEqual([3]);
+    });
+
+    it('handles a three-hop chain A.f().g(1).h(1,2) per call', () => {
+      const src = `public class Caller {
+    public void run() {
+        A.f().g(1).h(1, 2);
+    }
+}`;
+      const table = parseSource(src, 'file:///t/Caller.cls');
+      const find = (name: string, signature: string[]) =>
+        findMethodOccurrences(
+          table,
+          'file:///t/Caller.cls',
+          { name, kind: 'method', signature },
+          'A',
+        );
+      // f() has 0 args: matches f(), not f(Integer).
+      expect(
+        find('f', []).skipped.some((s) =>
+          s.reason.startsWith('arity-mismatch'),
+        ),
+      ).toBe(false);
+      expect(
+        find('f', ['Integer']).skipped.some(
+          (s) => s.reason === 'arity-mismatch:0!=1',
+        ),
+      ).toBe(true);
+      // g(1) has 1 arg even though the last call has 2.
+      expect(
+        find('g', ['Integer']).skipped.some((s) =>
+          s.reason.startsWith('arity-mismatch'),
+        ),
+      ).toBe(false);
+      expect(
+        find('g', []).skipped.some((s) => s.reason === 'arity-mismatch:1!=0'),
+      ).toBe(true);
+      // h(1, 2) last call keeps its own arity.
+      expect(
+        find('h', ['Integer', 'Integer']).skipped.some((s) =>
+          s.reason.startsWith('arity-mismatch'),
+        ),
+      ).toBe(false);
+    });
+
+    it('does not match a middle call whose arity only coincides with the last call', () => {
+      // inst(Integer) vs chain `Sf.inst().go(1)`: last call has 1 arg (coincides
+      // with the target arity) but the member call inst() has 0.
+      const src = `public class Caller {
+    public void run() {
+        Sf.inst().inst(1);
+    }
+}`;
+      const table = parseSource(src, 'file:///t/Caller.cls');
+      const result = findMethodOccurrences(
+        table,
+        'file:///t/Caller.cls',
+        { name: 'inst', kind: 'method', signature: ['Integer'] },
+        'Sf',
+      );
+      // Only the trailing inst(1) may be a candidate; the head inst() is skipped.
+      expect(
+        result.skipped.some((s) => s.reason === 'arity-mismatch:0!=1'),
+      ).toBe(true);
+    });
+  });
 });

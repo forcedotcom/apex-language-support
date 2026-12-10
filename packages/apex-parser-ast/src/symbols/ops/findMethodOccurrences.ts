@@ -182,9 +182,9 @@ export function findMethodOccurrences(
   }
 
   // --- Per-file indexes, built once ----------------------------------------
-  // (a) call-arity/arg-types by METHOD_CALL leaf position. A chained call's arity
-  //     lives on the whole-expression ref (at the ROOT position), so record it at
-  //     the LEAF position too. First DEFINED value wins (later listener passes
+  // (a) call-arity/arg-types by METHOD_CALL leaf position. A chained call's
+  //     arity lives on its own chain node (the whole-expression ref carries only
+  //     the LAST call's). First DEFINED value wins (later listener passes
   //     re-emit the same call with argumentCount undefined).
   const argInfoByPos = new Map<string, { argc?: number; argt?: string[] }>();
   // (b) per METHOD_CALL node named the target, its position within any chain and
@@ -250,8 +250,15 @@ export function findMethodOccurrences(
           const bucket = chainMembersByPos.get(key);
           if (bucket) bucket.push(entry);
           else chainMembersByPos.set(key, [entry]);
-          // The whole call's arity lives on the top-level ref (`ref`).
-          recordArgInfo(key, ref.argumentCount, ref.argumentTypes);
+          // Each chain node carries its OWN call's arity. The top-level ref's
+          // argumentCount/argumentTypes are the LAST call's, so they only
+          // apply to the final member and never to earlier hops.
+          const isLast = i === chain.length - 1;
+          recordArgInfo(
+            key,
+            node.argumentCount ?? (isLast ? ref.argumentCount : undefined),
+            node.argumentTypes ?? (isLast ? ref.argumentTypes : undefined),
+          );
         }
       }
     }

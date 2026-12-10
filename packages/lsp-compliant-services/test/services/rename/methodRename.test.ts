@@ -413,4 +413,68 @@ describe('resolveMethodRename (W-24133328)', () => {
       ).toHaveLength(1);
     });
   });
+
+  describe('chained calls use each call own arity (W-24093717)', () => {
+    const chainSrc = [
+      'public class Sf {',
+      '    public static Sf getInstance() { return new Sf(); }',
+      '    public static Sf inst() { return new Sf(); }',
+      '    public static Sf inst(Integer n) { return new Sf(); }',
+      '    public Sf doIt(Integer n) { return this; }',
+      '    public Sf go(Integer n) { return this; }',
+      '    public void caller() {',
+      '        Sf x = Sf.getInstance();',
+      '        Sf.getInstance().doIt(1);',
+      '        Sf.inst().go(1);',
+      '        Sf.inst(2).go(1);',
+      '    }',
+      '}',
+    ].join('\n');
+
+    const renameDecl = async (decl: string, newName: string) => {
+      const svc = makeRealHost();
+      const port = makePort();
+      port.resolveMethodRenameFamily.mockImplementation(async (params) => ({
+        familyFqns: [params.definingTypeFqn],
+        overrideSites: [{ typeFqn: params.definingTypeFqn, fileUri: uri }],
+      }));
+      port.findOccurrenceCandidates.mockResolvedValue({
+        candidates: [{ uri, content: chainSrc }],
+      });
+      const result = await rename(
+        svc,
+        port,
+        chainSrc,
+        positionOf(chainSrc, decl, 0, 1),
+        newName,
+      );
+      return (
+        (
+          result as {
+            changes?: Record<
+              string,
+              Array<{ range: { start: { line: number; character: number } } }>
+            >;
+          }
+        ).changes?.[uri] ?? []
+      )
+        .map((e) => e.range.start.line)
+        .sort((a, b) => a - b);
+    };
+
+    it('renaming getInstance() edits the chain-middle call', async () => {
+      // decl (1), `Sf x = Sf.getInstance()` (7), `Sf.getInstance().doIt(1)` (8)
+      expect(await renameDecl('getInstance()', 'obtain')).toEqual([1, 7, 8]);
+    });
+
+    it('renaming inst(Integer) skips the 0-arg inst() chain call', async () => {
+      // decl (3) and `Sf.inst(2).go(1)` (10); never `Sf.inst().go(1)` (9).
+      expect(await renameDecl('inst(Integer n)', 'withArg')).toEqual([3, 10]);
+    });
+
+    it('renaming inst() edits the 0-arg chain call, not inst(2)', async () => {
+      // decl (2) and `Sf.inst().go(1)` (9); never `Sf.inst(2).go(1)` (10).
+      expect(await renameDecl('inst()', 'noArg')).toEqual([2, 9]);
+    });
+  });
 });
