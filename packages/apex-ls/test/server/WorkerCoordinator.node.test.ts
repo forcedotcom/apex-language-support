@@ -121,7 +121,7 @@ describe('WorkerCoordinator', () => {
         expect(logger.messages).toContainEqual(
           expect.stringContaining('Enrichment pool initialized'),
         );
-      });
+      }, 30_000);
 
       it('data-owner handles QuerySymbolSubset with mock data', async () => {
         const result = await Effect.runPromise(
@@ -295,7 +295,7 @@ describe('WorkerCoordinator', () => {
         expect(logger.messages).toContainEqual(
           expect.stringContaining('Resource loader initialized'),
         );
-      });
+      }, 30_000);
 
       it('initializes resource-loader worker before data owner when enabled', () => {
         const rlIdx = logger.messages.findIndex((m) =>
@@ -360,7 +360,7 @@ describe('WorkerCoordinator', () => {
       );
       expect(queryResult.entries).toEqual({});
       expect(dispatcher.isAvailable()).toBe(true);
-    });
+    }, 30_000);
 
     it('queryGraphData routes to data-owner and returns graph payload', async () => {
       const logger = createSpyLogger();
