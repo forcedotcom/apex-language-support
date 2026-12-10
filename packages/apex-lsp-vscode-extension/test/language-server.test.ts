@@ -618,24 +618,13 @@ describe('detectEnvironment', () => {
 });
 
 describe('createWebDocumentSelector', () => {
-  it('adds only the temporary Apex class and trigger documents', () => {
+  it('does not add superseded temporary artifact documents', () => {
     const selectors = createWebDocumentSelector(DEFAULT_APEX_SETTINGS);
     const orgSelectors = selectors.filter(
       (selector) => selector.scheme === 'apex-org-artifact',
     );
 
-    expect(orgSelectors).toEqual([
-      {
-        scheme: 'apex-org-artifact',
-        language: 'apex',
-        pattern: '**/*.cls',
-      },
-      {
-        scheme: 'apex-org-artifact',
-        language: 'apex',
-        pattern: '**/*.trigger',
-      },
-    ]);
+    expect(orgSelectors).toEqual([]);
   });
 
   it('uses shared hover middleware in web clients', async () => {

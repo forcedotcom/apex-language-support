@@ -47,7 +47,6 @@ import {
   emitTelemetrySpan,
   getSpanCollectorUrl,
 } from './observability/extensionTracing';
-import { getOrgArtifactSourceDocumentSelectors } from './services/org-artifact-fs';
 import {
   clearIngestionTimeout,
   updateApexServerStatusError,
@@ -154,7 +153,7 @@ export function createWebDocumentSelector(
   const selectors = getDocumentSynchronizationSelectorsFromSettings(
     initializationOptions,
   ) as TextDocumentFilter[];
-  return [...selectors, ...getOrgArtifactSourceDocumentSelectors()];
+  return selectors;
 }
 
 const createEnhancedInitializationOptions = async (

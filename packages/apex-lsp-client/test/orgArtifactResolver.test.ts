@@ -49,8 +49,6 @@ function provider(
       artifactKind: request.kind,
       name: request.name,
     }),
-    adaptSObject: () => ({ status: 'invalid' }),
-    materializeSource: () => undefined,
     openDocument: async () => true,
     generation: () => 0,
     ...overrides,
@@ -194,12 +192,9 @@ describe('org artifact resolver', () => {
           if (request.name === 'Rejected') throw new Error('request failed');
           return {
             kind: 'apex-source',
-            id: '01p',
-            name: 'Resolved',
-            source: 'public class Resolved {}',
+            uri: 'sf-org-metadata:///Resolved.cls',
           };
         },
-        materializeSource: () => 'sf-org-metadata:///Resolved.cls',
       }),
     );
 
@@ -210,24 +205,24 @@ describe('org artifact resolver', () => {
     );
   });
 
-  it('does not open stale source materialization', async () => {
+  it('opens source from its catalog document URI', async () => {
     const openDocument = vi.fn(async () => true);
     const result = await resolveMissingArtifacts(
       params([identifier('Remote', 'apex-class')]),
       provider({
         searchOrg: async () => ({
           kind: 'apex-source',
-          id: '01p',
-          name: 'Remote',
-          source: 'public class Remote {}',
+          uri: 'sf-org-metadata:///Remote.cls',
         }),
-        materializeSource: () => undefined,
         openDocument,
       }),
     );
 
-    expect(result).toEqual({ notFound: true });
-    expect(openDocument).not.toHaveBeenCalled();
+    expect(result).toEqual({ opened: ['sf-org-metadata:///Remote.cls'] });
+    expect(openDocument).toHaveBeenCalledWith(
+      'sf-org-metadata:///Remote.cls',
+      'background',
+    );
   });
 
   it('suppresses unavailable services after reporting the typed identifiers', async () => {
