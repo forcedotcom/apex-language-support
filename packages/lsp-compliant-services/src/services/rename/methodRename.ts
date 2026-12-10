@@ -475,7 +475,11 @@ export async function resolveMethodRename(
     // so we must decline rather than emit a declaration-only partial edit.
     let family: {
       familyFqns?: string[];
-      overrideSites?: Array<{ typeFqn: string; fileUri: string }>;
+      overrideSites?: Array<{
+        typeFqn: string;
+        fileUri: string;
+        signature?: string[];
+      }>;
       targetArityAmbiguous?: boolean;
     };
     try {
@@ -618,7 +622,7 @@ export async function resolveMethodRename(
           parsed as never,
           target.name,
           site.typeFqn,
-          signature,
+          site.signature ?? signature,
         );
         if (range) {
           allOccurrences.push({ uri: site.fileUri, range });

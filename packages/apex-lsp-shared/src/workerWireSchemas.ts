@@ -1177,7 +1177,15 @@ export class ResolveMethodRenameFamily extends Schema.TaggedClass<ResolveMethodR
   static readonly success = Schema.Struct({
     familyFqns: Schema.Array(Schema.String),
     overrideSites: Schema.Array(
-      Schema.Struct({ typeFqn: Schema.String, fileUri: Schema.String }),
+      Schema.Struct({
+        typeFqn: Schema.String,
+        fileUri: Schema.String,
+        // The site's OWN raw parameter-type strings: an override may spell its
+        // parameter types differently from the renamed method (`System.Integer`
+        // vs `Integer`), and the pool locates the declaration token by them.
+        // Optional for wire compat (absent -> the renamed method's signature).
+        signature: Schema.optional(Schema.Array(Schema.String)),
+      }),
     ),
     // True when the family declares ≥2 distinct overloads named the target at
     // the target arity. `argumentTypes` are never populated in this build, so a

@@ -228,6 +228,28 @@ const OVERLOADED_SRC = `public class Overloaded {
     public void caller() { calc(1, 2); calc(5); }
 }`;
 
+// W-24093717: overrides declared with a differently spelled parameter type.
+const BV_BASE1_URI = 'file:///test/BvBase1.cls';
+const BV_BASE1_SRC = `public virtual class BvBase1 {
+    public virtual Double bvArea(Integer s) { return 0; }
+}`;
+const BV_KID1_URI = 'file:///test/BvKid1.cls';
+const BV_KID1_SRC = `public class BvKid1 extends BvBase1 {
+    public override Double bvArea(System.Integer s) { return 1; }
+}`;
+const BV_USE1_URI = 'file:///test/BvUse1.cls';
+const BV_USE1_SRC = `public class BvUse1 {
+    public Double run(BvBase1 b) { return b.bvArea(1); }
+}`;
+const BV_BASE6_URI = 'file:///test/BvBase6.cls';
+const BV_BASE6_SRC = `public virtual class BvBase6 {
+    public virtual Double dep(String[] xs) { return 0; }
+}`;
+const BV_KID6_URI = 'file:///test/BvKid6.cls';
+const BV_KID6_SRC = `public class BvKid6 extends BvBase6 {
+    public override Double dep(List<String> xs) { return 1; }
+}`;
+
 /** LSP position `offset` characters into the `nth` occurrence of `needle`. */
 const posOf = (
   src: string,
@@ -246,6 +268,11 @@ const posOf = (
 };
 
 const SOURCES: Record<string, string> = {
+  [BV_BASE1_URI]: BV_BASE1_SRC,
+  [BV_KID1_URI]: BV_KID1_SRC,
+  [BV_USE1_URI]: BV_USE1_SRC,
+  [BV_BASE6_URI]: BV_BASE6_SRC,
+  [BV_KID6_URI]: BV_KID6_SRC,
   [SHAPE_URI]: SHAPE_SRC,
   [CIRCLE_URI]: CIRCLE_SRC,
   [SHAPECLIENT_URI]: SHAPECLIENT_SRC,
@@ -515,6 +542,42 @@ describe('renameMethod through the worker topology (W-23631132, slice 4)', () =>
       posOf(OVERLOADED_SRC, 'calc(1, 2)', 0, 0),
     ]);
     expect(Object.keys(result!.changes!)).toEqual([OVERLOADED_URI]);
+  }, 120_000);
+
+  it('renames an override declared with a differently spelled parameter type (W-24093717)', async () => {
+    // BvBase1.area(Integer) is overridden by BvKid1.area(System.Integer); the
+    // caller b.bvArea(1) is an untyped same-arity call that must stay provable.
+    const result = await rename(
+      BV_BASE1_URI,
+      posOf(BV_BASE1_SRC, 'bvArea', 0, 1),
+      'extent',
+    );
+    logger.debug(
+      `[rename-method:spelling-qualified] ${JSON.stringify(result)}`,
+    );
+
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [BV_BASE1_URI, BV_KID1_URI, BV_USE1_URI].sort(),
+    );
+    expect(changes[BV_BASE1_URI].map((e) => e.range.start.line)).toEqual([1]);
+    expect(changes[BV_KID1_URI].map((e) => e.range.start.line)).toEqual([1]);
+    expect(changes[BV_USE1_URI].map((e) => e.range.start.line)).toEqual([1]);
+  }, 120_000);
+
+  it('renames an array/List-spelled override declaration (W-24093717)', async () => {
+    const result = await rename(
+      BV_BASE6_URI,
+      posOf(BV_BASE6_SRC, 'dep', 0, 1),
+      'depth',
+    );
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [BV_BASE6_URI, BV_KID6_URI].sort(),
+    );
+    expect(changes[BV_KID6_URI].map((e) => e.range.start.line)).toEqual([1]);
   }, 120_000);
 
   it('renames a base method AND its cross-file override declaration', async () => {

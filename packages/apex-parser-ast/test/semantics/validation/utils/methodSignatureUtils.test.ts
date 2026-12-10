@@ -10,7 +10,10 @@ import { CompilerService } from '../../../../src/parser/compilerService';
 import { FullSymbolCollectorListener } from '../../../../src/parser/listeners/FullSymbolCollectorListener';
 import { SymbolTable } from '../../../../src/types/symbol';
 import type { ApexSymbol } from '../../../../src/types/symbol';
-import { haveEquivalentParameterTypes } from '../../../../src/semantics/validation/utils/methodSignatureUtils';
+import {
+  compareOverrideParameterTypes,
+  haveEquivalentParameterTypes,
+} from '../../../../src/semantics/validation/utils/methodSignatureUtils';
 
 const methodsOf = (source: string): Map<string, ApexSymbol> => {
   const table = new SymbolTable();
@@ -86,5 +89,52 @@ describe('haveEquivalentParameterTypes', () => {
       .getAllSymbols()
       .find((s) => s.kind === 'field')!;
     expect(haveEquivalentParameterTypes(field, field)).toBe(false);
+  });
+});
+
+describe('compareOverrideParameterTypes', () => {
+  const cmp = (paramsA: string, paramsB: string) => {
+    const methods = methodsOf(
+      `public class Sig { public void a(${paramsA}) {} public void b(${paramsB}) {} }`,
+    );
+    return compareOverrideParameterTypes(methods.get('a')!, methods.get('b')!);
+  };
+
+  it('treats Integer and System.Integer as the same', () => {
+    expect(cmp('Integer n', 'System.Integer n')).toBe('same');
+  });
+
+  it('treats String[] and List<String> as the same', () => {
+    expect(cmp('String[] s', 'List<String> s')).toBe('same');
+  });
+
+  it('treats Map<String,Integer> and Map<String, Integer> as the same', () => {
+    expect(cmp('Map<String,Integer> m', 'Map<String, Integer> m')).toBe('same');
+  });
+
+  it('distinguishes generic arguments', () => {
+    expect(cmp('List<Integer> l', 'List<String> l')).toBe('different');
+  });
+
+  it('is uncertain when only an explicit qualifier differs', () => {
+    expect(cmp('Outer.Inner x', 'Inner x')).toBe('uncertain');
+  });
+
+  it('is uncertain for same-leaf types under different qualifiers', () => {
+    expect(cmp('A.Inner x', 'B.Inner x')).toBe('uncertain');
+  });
+
+  it('is uncertain for a qualified generic argument', () => {
+    expect(cmp('List<Outer.Inner> x', 'List<Inner> x')).toBe('uncertain');
+  });
+
+  it('prefers different over uncertain', () => {
+    expect(cmp('Outer.Inner x, Integer n', 'Inner x, String n')).toBe(
+      'different',
+    );
+  });
+
+  it('reports different arity as different', () => {
+    expect(cmp('String s', 'String s, Integer n')).toBe('different');
   });
 });

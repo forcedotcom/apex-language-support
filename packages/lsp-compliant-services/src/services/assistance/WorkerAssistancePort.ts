@@ -56,7 +56,12 @@ export interface ResolveMethodRenameFamilyParams {
 
 export interface ResolveMethodRenameFamilyResult {
   readonly familyFqns?: string[];
-  readonly overrideSites?: Array<{ typeFqn: string; fileUri: string }>;
+  readonly overrideSites?: Array<{
+    typeFqn: string;
+    fileUri: string;
+    /** The site's own raw parameter-type strings (its spelling may differ). */
+    signature?: string[];
+  }>;
   readonly targetArityAmbiguous?: boolean;
 }
 

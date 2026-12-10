@@ -158,3 +158,94 @@ describe('RenameAssistService.checkMemberConflicts method signatures', () => {
     ).resolves.toMatchObject({ conflict: false });
   });
 });
+
+describe('RenameAssistService.resolveMethodRenameFamily override spelling (W-24093717)', () => {
+  const family = (
+    svc: RenameAssistService,
+    signature: string[],
+    methodName = 'area',
+  ) =>
+    Effect.runPromise(
+      svc.resolveMethodRenameFamily({
+        _tag: 'ResolveMethodRenameFamily',
+        definingTypeFqn: 'Base',
+        methodName,
+        signature,
+        isStatic: false,
+      }),
+    );
+
+  const base = (member: string) =>
+    typeFixture('Base', `public virtual class Base { ${member} }`);
+  const kid = (member: string) =>
+    typeFixture('Kid', `public class Kid extends Base { ${member} }`);
+
+  it('includes an override site whose parameter is spelled System.Integer', async () => {
+    const b = base('public virtual Double area(Integer n) { return 0; }');
+    const k = kid(
+      'public override Double area(System.Integer n) { return 1; }',
+    );
+    const svc = buildService([b, k], { descendants: [k] });
+    const result = await family(svc, ['Integer']);
+    expect(result.overrideSites.map((s) => s.typeFqn).sort()).toEqual([
+      'Base',
+      'Kid',
+    ]);
+    expect(
+      result.overrideSites.find((s) => s.typeFqn === 'Kid')?.signature,
+    ).toEqual(['System.Integer']);
+  });
+
+  it('includes an array/List-spelled override', async () => {
+    const b = base('public virtual void dep(String[] s) { }');
+    const k = kid('public override void dep(List<String> s) { }');
+    const svc = buildService([b, k], { descendants: [k] });
+    const result = await family(svc, ['String[]'], 'dep');
+    expect(result.overrideSites.map((s) => s.typeFqn).sort()).toEqual([
+      'Base',
+      'Kid',
+    ]);
+    expect(
+      result.overrideSites.find((s) => s.typeFqn === 'Kid')?.signature,
+    ).toEqual(['List<String>']);
+  });
+
+  it("fails when an override's parameter type is uncertain (Outer.Inner vs Inner)", async () => {
+    const b = base('public virtual void act(Inner i) { }');
+    const k = kid('public override void act(Base.Inner i) { }');
+    const svc = buildService([b, k], { descendants: [k] });
+    const failure = await Effect.runPromise(
+      Effect.flip(
+        svc.resolveMethodRenameFamily({
+          _tag: 'ResolveMethodRenameFamily',
+          definingTypeFqn: 'Base',
+          methodName: 'act',
+          signature: ['Inner'],
+          isStatic: false,
+        }),
+      ),
+    );
+    expect(failure).toMatchObject({ _tag: 'ResolveMethodRenameFamilyError' });
+    expect(failure.message).toContain('cannot be verified');
+    expect(failure.message).toContain('Kid');
+  });
+
+  it('does not mark arity ambiguous for differently spelled equal overrides', async () => {
+    const b = base('public virtual Double area(Integer n) { return 0; }');
+    const k = kid(
+      'public override Double area(System.Integer n) { return 1; }',
+    );
+    const svc = buildService([b, k], { descendants: [k] });
+    const result = await family(svc, ['Integer']);
+    expect(result.targetArityAmbiguous).toBe(false);
+  });
+
+  it('still marks arity ambiguous for genuinely different same-arity overloads', async () => {
+    const b = base(
+      'public virtual Double area(Integer n) { return 0; } public virtual Double area(String s) { return 0; }',
+    );
+    const svc = buildService([b], {});
+    const result = await family(svc, ['Integer']);
+    expect(result.targetArityAmbiguous).toBe(true);
+  });
+});
