@@ -14,7 +14,7 @@ allowBuilds:
   unrs-resolver: true
 
 minimumReleaseAgeExclude:
-  - '@salesforce/vscode-services@68.19.8'
+  - '@salesforce/*'
 
 overrides:
   '@playwright/browser-chromium': 1.65.1
