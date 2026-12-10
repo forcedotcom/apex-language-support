@@ -288,10 +288,15 @@ describe('worker.platform.shared', () => {
       location: location(4, 10, 1),
     });
 
+    // Cursor resolution also reads the symbol's own table (duplicate-id check);
+    // these fakes have no table, so it reports none.
     const services = (overrides: Record<string, unknown>) =>
-      ({ symbolManager: overrides }) as unknown as Parameters<
-        typeof targetSymbolForCursor
-      >[0];
+      ({
+        symbolManager: {
+          getSymbolTableForFile: vi.fn(async () => undefined),
+          ...overrides,
+        },
+      }) as unknown as Parameters<typeof targetSymbolForCursor>[0];
 
     it.each(['broad-first', 'exact-first'] as const)(
       'uses the exact resolved cursor reference independent of overlap order (%s)',

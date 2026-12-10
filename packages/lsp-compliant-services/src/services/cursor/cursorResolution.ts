@@ -282,6 +282,74 @@ export async function resolveCursorSymbolAndReference(
   uri: string,
   position: ParserPosition,
 ): Promise<{ symbol: ApexSymbol | null; reference: SymbolReference | null }> {
+  const resolved = await resolveCursorSymbolAndReferenceByIdentity(
+    svc,
+    uri,
+    position,
+  );
+  if (!resolved.symbol) return resolved;
+  const symbol = await disambiguateDuplicateId(
+    svc,
+    uri,
+    position,
+    resolved.symbol,
+  );
+  return symbol === resolved.symbol ? resolved : { ...resolved, symbol };
+}
+
+const TYPE_KINDS = new Set(['class', 'interface', 'enum']);
+
+/**
+ * Member symbol ids for a nested type are built from the class-body block
+ * scope, not the full owner path, so two same-leaf nested types in one file
+ * (not compilable Apex, but accepted by the parser) give their same-named
+ * members IDENTICAL ids and an id lookup returns whichever came first. When a
+ * symbol's id is shared inside its own file, pick the duplicate the CURSOR
+ * actually denotes from parse ranges only: the one whose identifier token
+ * contains the cursor, else the one whose nearest enclosing type body does.
+ * Anything else, including a usage from another file, FAILS CLOSED (null) so
+ * no rename or reference is ever attributed to the wrong type.
+ */
+async function disambiguateDuplicateId(
+  svc: SymbolManagerHost,
+  uri: string,
+  position: ParserPosition,
+  symbol: ApexSymbol,
+): Promise<ApexSymbol | null> {
+  const table = await svc.symbolManager.getSymbolTableForFile(symbol.fileUri);
+  if (!table) return symbol;
+  const duplicates = table.getAllSymbols().filter((s) => s.id === symbol.id);
+  if (duplicates.length <= 1) return symbol;
+  if (symbol.fileUri !== uri) return null;
+
+  const byDeclaration = duplicates.filter((s) =>
+    positionInRange(position, s.location?.identifierRange),
+  );
+  if (byDeclaration.length === 1) return byDeclaration[0];
+
+  const enclosingTypeBody = (s: ApexSymbol) => {
+    let parentId = s.parentId;
+    for (let hops = 0; parentId && hops < 50; hops++) {
+      const parent = table.getSymbolById(parentId);
+      if (!parent) return undefined;
+      if (TYPE_KINDS.has(String(parent.kind).toLowerCase())) {
+        return parent.location?.symbolRange;
+      }
+      parentId = parent.parentId;
+    }
+    return undefined;
+  };
+  const byOwner = duplicates.filter((s) =>
+    positionInRange(position, enclosingTypeBody(s)),
+  );
+  return byOwner.length === 1 ? byOwner[0] : null;
+}
+
+async function resolveCursorSymbolAndReferenceByIdentity(
+  svc: SymbolManagerHost,
+  uri: string,
+  position: ParserPosition,
+): Promise<{ symbol: ApexSymbol | null; reference: SymbolReference | null }> {
   const references = await svc.symbolManager.getReferencesAtPosition(
     uri,
     position,

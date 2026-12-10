@@ -99,4 +99,102 @@ describe('field rename (W-24133328)', () => {
       expect(edits).toHaveLength(2);
     });
   });
+  describe('same-leaf nested types in one file (W-24093717)', () => {
+    // Apex rejects two nested types with one leaf name, but the parser accepts
+    // it, and the members of both then share one symbol id. The cursor position
+    // must pick the type, not declaration order.
+    const block = (outer: string, body: string) =>
+      [
+        `    public class ${outer} {`,
+        '        public class Leaf {',
+        '            public Integer total;',
+        `            public void ${body}() { total = 1; }`,
+        '        }',
+        '    }',
+      ].join('\n');
+    const nested = (first: 'Wrapper' | 'Other') => {
+      const second = first === 'Wrapper' ? 'Other' : 'Wrapper';
+      const src = [
+        'public class Root {',
+        block(first, 'f'),
+        block(second, 'g'),
+        '}',
+      ].join('\n');
+      // 0-based lines: first block decl 3 / usage 4, second block decl 9 / usage 10.
+      return { src, firstLines: [3, 4], secondLines: [9, 10] };
+    };
+    const rootUri = 'file:///Root.cls';
+
+    const linesAfterRename = async (
+      src: string,
+      nth: number,
+    ): Promise<number[]> => {
+      const result = await resolveFieldRename(makeRealHost(), makePort(), {
+        textDocument: { uri: rootUri },
+        position: positionOf(src, 'total', nth, 1),
+        content: src,
+        newName: 'amount',
+      });
+      const edits =
+        (result as { changes?: Record<string, any[]> } | null)?.changes?.[
+          rootUri
+        ] ?? [];
+      return edits.map((e) => e.range.start.line).sort((a, b) => a - b);
+    };
+
+    for (const first of ['Wrapper', 'Other'] as const) {
+      describe(`${first} declared first`, () => {
+        const { src, firstLines, secondLines } = nested(first);
+
+        it('renames only the first type when the cursor is on its field declaration', async () => {
+          expect(await linesAfterRename(src, 0)).toEqual(firstLines);
+        });
+
+        it('renames only the first type when the cursor is on its usage', async () => {
+          expect(await linesAfterRename(src, 1)).toEqual(firstLines);
+        });
+
+        it('renames only the second type when the cursor is on its field declaration', async () => {
+          expect(await linesAfterRename(src, 2)).toEqual(secondLines);
+        });
+
+        it('renames only the second type when the cursor is on its usage', async () => {
+          expect(await linesAfterRename(src, 3)).toEqual(secondLines);
+        });
+
+        it('prepareRename returns the second type declaration range', async () => {
+          const at = positionOf(src, 'total', 2, 1);
+          const result = await resolvePrepareRenameForField(
+            makeRealHost(),
+            makePort(),
+            {
+              textDocument: { uri: rootUri },
+              position: at,
+              content: src,
+            },
+          );
+          expect(result?.placeholder).toBe('total');
+          expect(result?.range.start.line).toBe(secondLines[0]);
+        });
+      });
+    }
+
+    it('never edits when two sibling nested types share the same leaf name', async () => {
+      const src = [
+        'public class Root {',
+        '    public class Leaf {',
+        '        public Integer total;',
+        '        public void f() { total = 1; }',
+        '    }',
+        '    public class Leaf {',
+        '        public Integer total;',
+        '        public void g() { total = 2; }',
+        '    }',
+        '}',
+      ].join('\n');
+      for (const nth of [0, 1, 2, 3]) {
+        expect(await linesAfterRename(src, nth)).toEqual([]);
+      }
+    });
+  });
 });
