@@ -481,6 +481,7 @@ export async function resolveMethodRename(
         signature?: string[];
       }>;
       targetArityAmbiguous?: boolean;
+      unrelatedTypeFqns?: string[];
     };
     try {
       family = await port.resolveMethodRenameFamily({
@@ -500,6 +501,7 @@ export async function resolveMethodRename(
     const familyFqns = new Set<string>(family?.familyFqns ?? [declaringType]);
     const overrideSites = family?.overrideSites ?? [];
     const familyArityAmbiguous = family?.targetArityAmbiguous === true;
+    const unrelatedFqns = new Set<string>(family?.unrelatedTypeFqns ?? []);
 
     // Stage 5b: candidate discovery — ALL stored docs (no raw-text prefilter),
     // same correctness rationale as resolveFieldRename.
@@ -575,7 +577,7 @@ export async function resolveMethodRename(
           candidate.uri,
           methodTarget,
           declaringType,
-          { familyFqns, familyArityAmbiguous },
+          { familyFqns, familyArityAmbiguous, unrelatedFqns },
         );
         for (const occ of occurrences) {
           allOccurrences.push({ uri: occ.uri, range: occ.identifierRange });

@@ -38,8 +38,10 @@ export interface MethodOccurrenceCandidateNote {
  *   arity does not match the target overload (binds to a different overload), a
  *   bare/`this` call in a type outside the family that cannot inherit a family
  *   method (no superclass, no interfaces), or a qualified call whose receiver is
- *   a distinct locally-declared type outside the family with no supertypes. Safe
- *   to omit while still renaming the declaration.
+ *   a distinct locally-declared type outside the family with no supertypes, or
+ *   (with `unrelatedFqns`) a receiver / enclosing type the data owner proved
+ *   binds the name outside the family. Safe to omit while still renaming the
+ *   declaration.
  * - `unsafe` — candidates that MIGHT be the target method but cannot be proven so
  *   from this single-file standalone parse: a `super.foo()` ancestor call from a
  *   type OUTSIDE the family (a `super.foo()` from a family type is a provable
@@ -82,6 +84,16 @@ export interface FindMethodOccurrencesOptions {
    * that binds a DIFFERENT overload would be silently rewritten (a broken edit).
    */
   familyArityAmbiguous?: boolean;
+  /**
+   * FQNs of types the data owner proved, on the COMPLETE graph, bind a method
+   * of the target name OUTSIDE the family (their own distinct method, or a
+   * static that hides the target). A call whose receiver (or implicit-this
+   * enclosing type) is one of these is `skipped` instead of `unsafe` — unless
+   * the candidate file declares a local type of that name, which shadows the
+   * graph name and keeps the conservative classification. Absent → today's
+   * behavior (a cross-file receiver outside the family is unprovable).
+   */
+  unrelatedFqns?: ReadonlySet<string>;
 }
 
 const isVariableLike = (symbol: ApexSymbol): boolean =>
@@ -157,6 +169,11 @@ export function findMethodOccurrences(
     : target.name;
   const targetLeafLower = targetLeaf.toLowerCase();
   const targetArity = target.signature?.length;
+
+  const unrelatedSet = new Set<string>();
+  for (const fqn of options?.unrelatedFqns ?? []) {
+    unrelatedSet.add(normalizeFqn(fqn));
+  }
 
   // Family FQN set (declaring type + cone), all normalized.
   const familySet = new Set<string>([normalizeFqn(declaringTypeFqn)]);
@@ -396,6 +413,7 @@ export function findMethodOccurrences(
         occurrences,
         skipped,
         unsafe,
+        unrelatedSet,
       );
       continue;
     }
@@ -413,6 +431,14 @@ export function findMethodOccurrences(
     const enclosingFqn = computeTypeFqn(table, enclosing);
     if (familySet.has(enclosingFqn)) {
       occurrences.push(candidate);
+    } else if (unrelatedSet.has(enclosingFqn)) {
+      // The data owner proved this type binds the name outside the family (its
+      // own method or a hiding static), so a bare call here is not the target.
+      skipped.push({
+        uri: fileUri,
+        identifierRange: candidate.identifierRange,
+        reason: `implicit-this-proven-unrelated:${enclosing.name}`,
+      });
     } else if (enclosingCouldInherit(enclosing)) {
       // Enclosing type is outside the family but has supertypes/interfaces, so a
       // bare `foo()` could be an inherited family method — unprovable standalone.
@@ -563,12 +589,21 @@ function classifyByType(
   occurrences: OccurrenceMatch[],
   skipped: MethodOccurrenceCandidateNote[],
   unsafe: MethodOccurrenceCandidateNote[],
+  unrelatedSet: ReadonlySet<string>,
 ): void {
   if (familySet.has(receiverTypeFqn)) {
     occurrences.push(candidate);
     return;
   }
   const local = findLocalType(table, typeSymbols, receiverTypeFqn);
+  if (!local && unrelatedSet.has(receiverTypeFqn)) {
+    skipped.push({
+      uri: fileUri,
+      identifierRange: candidate.identifierRange,
+      reason: `receiver-type-proven-unrelated:${receiverTypeFqn}`,
+    });
+    return;
+  }
   if (local && !local.superClass && (local.interfaces ?? []).length === 0) {
     skipped.push({
       uri: fileUri,

@@ -228,6 +228,26 @@ const OVERLOADED_SRC = `public class Overloaded {
     public void caller() { calc(1, 2); calc(5); }
 }`;
 
+// W-24093717: an unrelated same-named method, and statics that hide a base static.
+const UNRELATED_URI = 'file:///test/UnrelatedArea.cls';
+const UNRELATED_SRC = `public class UnrelatedArea {
+    public Double area() { return 1; }
+    public Double useIt() { return area(); }
+}`;
+const BASESTATICS_URI = 'file:///test/BaseStatics.cls';
+const BASESTATICS_SRC = `public virtual class BaseStatics {
+    public static String label() { return 'base'; }
+}`;
+const HIDINGSTATICS_URI = 'file:///test/HidingStatics.cls';
+const HIDINGSTATICS_SRC = `public class HidingStatics extends BaseStatics {
+    public static String label() { return 'hiding'; }
+    public String show() { return label(); }
+}`;
+const STATICCLIENT_URI = 'file:///test/StaticClient.cls';
+const STATICCLIENT_SRC = `public class StaticClient {
+    public String run() { return BaseStatics.label() + HidingStatics.label(); }
+}`;
+
 // W-24093717: overrides declared with a differently spelled parameter type.
 const BV_BASE1_URI = 'file:///test/BvBase1.cls';
 const BV_BASE1_SRC = `public virtual class BvBase1 {
@@ -268,6 +288,10 @@ const posOf = (
 };
 
 const SOURCES: Record<string, string> = {
+  [UNRELATED_URI]: UNRELATED_SRC,
+  [BASESTATICS_URI]: BASESTATICS_SRC,
+  [HIDINGSTATICS_URI]: HIDINGSTATICS_SRC,
+  [STATICCLIENT_URI]: STATICCLIENT_SRC,
   [BV_BASE1_URI]: BV_BASE1_SRC,
   [BV_KID1_URI]: BV_KID1_SRC,
   [BV_USE1_URI]: BV_USE1_SRC,
@@ -580,6 +604,93 @@ describe('renameMethod through the worker topology (W-23631132, slice 4)', () =>
     expect(changes[BV_KID6_URI].map((e) => e.range.start.line)).toEqual([1]);
   }, 120_000);
 
+  it('renames an unrelated method sharing an overloaded name (W-24093717)', async () => {
+    // `area` is also declared by Shape/Circle and called as `s.area()` from
+    // ShapeClient; the data owner proves those receivers bind elsewhere.
+    const result = await rename(
+      UNRELATED_URI,
+      posOf(UNRELATED_SRC, 'area', 0, 1),
+      'extent',
+    );
+    logger.debug(`[rename-method:unrelated] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    expect(Object.keys(result!.changes!)).toEqual([UNRELATED_URI]);
+    expect(
+      result!.changes![UNRELATED_URI].map((e) => e.range.start.line).sort(),
+    ).toEqual([1, 2]);
+  }, 120_000);
+
+  it('renames a base static hidden by a subclass, leaving the hider alone (W-24093717)', async () => {
+    const result = await rename(
+      BASESTATICS_URI,
+      posOf(BASESTATICS_SRC, 'label', 0, 1),
+      'tag',
+    );
+    logger.debug(`[rename-method:static-base] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [BASESTATICS_URI, STATICCLIENT_URI].sort(),
+    );
+    expect(changes[BASESTATICS_URI].map((e) => e.range.start.line)).toEqual([
+      1,
+    ]);
+    // Only `BaseStatics.label()`; `HidingStatics.label()` binds the hider's own.
+    expect(changes[STATICCLIENT_URI].map((e) => e.range.start)).toEqual([
+      posOf(STATICCLIENT_SRC, 'BaseStatics.label()', 0, 'BaseStatics.'.length),
+    ]);
+  }, 120_000);
+
+  it('renames the hiding static and its callers only (W-24093717)', async () => {
+    const result = await rename(
+      HIDINGSTATICS_URI,
+      posOf(HIDINGSTATICS_SRC, 'label', 0, 1),
+      'tag',
+    );
+    logger.debug(`[rename-method:static-hiding-own] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [HIDINGSTATICS_URI, STATICCLIENT_URI].sort(),
+    );
+    // Declaration (line 1) + the bare `label()` call in show() (line 2).
+    expect(
+      changes[HIDINGSTATICS_URI].map((e) => e.range.start.line).sort(),
+    ).toEqual([1, 2]);
+    expect(changes[STATICCLIENT_URI].map((e) => e.range.start)).toEqual([
+      posOf(
+        STATICCLIENT_SRC,
+        'HidingStatics.label()',
+        0,
+        'HidingStatics.'.length,
+      ),
+    ]);
+  }, 120_000);
+
+  it('renames a static from a CALLER cursor in another file (W-24093717)', async () => {
+    const result = await rename(
+      STATICCLIENT_URI,
+      posOf(
+        STATICCLIENT_SRC,
+        'BaseStatics.label()',
+        0,
+        'BaseStatics.'.length + 1,
+      ),
+      'tag',
+    );
+    logger.debug(`[rename-method:static-caller] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [BASESTATICS_URI, STATICCLIENT_URI].sort(),
+    );
+    expect(changes[STATICCLIENT_URI]).toHaveLength(1);
+  }, 120_000);
+
   it('renames a base method AND its cross-file override declaration', async () => {
     // Cursor on RmBase.run declaration (LSP line 1, char 25 — inside `run`).
     const result = await rename(
@@ -678,11 +789,13 @@ describe('renameMethod through the worker topology (W-23631132, slice 4)', () =>
       .forEach((e) => expect(e.newText).toBe('count'));
   }, 120_000);
 
-  it('declines a static rename when a subclass HIDES it with its own static (re-review 5.2)', async () => {
+  it('renames a static whose subclass HIDES it, leaving the hider untouched (W-24093717)', async () => {
     // Cursor on RmStatHideBase.score (LSP line 1, char 28). RmStatHideChild
-    // redeclares a same-name static (method hiding — a DISTINCT method), so its
-    // `score()` call cannot be proven unrelated standalone → fail closed (decline)
-    // rather than rename a call that binds to the child's own static.
+    // redeclares a same-name static (method hiding: a DISTINCT method), so its
+    // `score()` declaration and call are NOT occurrences. Before W-24093717 the
+    // pool could not prove that from a standalone parse and declined; the data
+    // owner now reports the hider as unrelated, so the rename succeeds and edits
+    // only the base declaration.
     const result = await rename(
       RM_STATHIDEBASE_URI,
       { line: 1, character: 28 },
@@ -690,10 +803,10 @@ describe('renameMethod through the worker topology (W-23631132, slice 4)', () =>
     );
     logger.debug(`[rename-method:static-hiding] ${JSON.stringify(result)}`);
 
-    expect(result).not.toBeNull();
-    expect(result).toHaveProperty('error');
-    expect(result).not.toHaveProperty('changes');
-    expect(result!.error!.code).toBe(-32600);
+    expect(result?.error).toBeUndefined();
+    expect(Object.keys(result!.changes!)).toEqual([RM_STATHIDEBASE_URI]);
+    expect(result!.changes![RM_STATHIDEBASE_URI]).toHaveLength(1);
+    expect(result!.changes![RM_STATHIDEBASE_URI][0].newText).toBe('points');
   }, 120_000);
 
   it('renames only the 0-arg overload, leaving m(Integer x) untouched', async () => {

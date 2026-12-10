@@ -1158,8 +1158,9 @@ export class CheckMemberConflicts extends Schema.TaggedClass<CheckMemberConflict
 // cone (self + ancestors + descendants, folding in interfaces + implementors)
 // whose calls the pool must accept as occurrences, and (b) `overrideSites` — the
 // {typeFqn, fileUri} of each family type that DECLARES a signature-matching
-// method (the declarations the rename must rewrite). Static methods have no cone
-// (family = the declaring type only). The pool cannot compute this: its
+// method (the declarations the rename must rewrite), plus `unrelatedTypeFqns`
+// (types proven to bind the name outside the family). Static methods have no
+// cone beyond non-hiding descendants. The pool cannot compute this: its
 // request-subset graph never fetches unloaded subtypes/implementors.
 // ---------------------------------------------------------------------------
 
@@ -1193,6 +1194,11 @@ export class ResolveMethodRenameFamily extends Schema.TaggedClass<ResolveMethodR
     // must decline every UNTYPED same-arity call when this is set (else it could
     // rewrite a call that binds a DIFFERENT overload). Optional for wire compat.
     targetArityAmbiguous: Schema.optional(Schema.Boolean),
+    // Types on the complete graph that PROVABLY bind a same-named method outside
+    // the family (a distinct method of their own, or a static that hides the
+    // target), so the pool may skip rather than decline a call whose receiver is
+    // one of them. Omitted when not proven (e.g. too many same-named declarers).
+    unrelatedTypeFqns: Schema.optional(Schema.Array(Schema.String)),
   });
   static readonly failure = Schema.Struct({
     _tag: Schema.Literal('ResolveMethodRenameFamilyError'),

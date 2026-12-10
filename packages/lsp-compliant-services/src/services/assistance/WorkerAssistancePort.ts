@@ -63,6 +63,11 @@ export interface ResolveMethodRenameFamilyResult {
     signature?: string[];
   }>;
   readonly targetArityAmbiguous?: boolean;
+  /**
+   * Types proven (on the complete graph) to bind a same-named method outside
+   * the family. Omitted when not proven (the pool then stays conservative).
+   */
+  readonly unrelatedTypeFqns?: string[];
 }
 
 export interface WorkerAssistancePort {

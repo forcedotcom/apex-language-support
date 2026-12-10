@@ -24,6 +24,9 @@ import {
 import type { ApexStorageManager } from '../../storage/ApexStorageManager';
 import { getTypeMembersFullDetail, walkTypeFamily } from './typeFamily';
 
+/** Past this many types declaring a method name, skip the unrelated-type proof. */
+const UNRELATED_DECLARER_CAP = 200;
+
 /**
  * Data-owner side of rename validation and edit-target discovery, computed on
  * the COMPLETE workspace graph (the request pool cannot see unloaded files):
@@ -497,8 +500,24 @@ export class RenameAssistService {
         // naturally yields just `definingType`. Ancestors are irrelevant —
         // they cannot see a subtype's static.
         const { descendants } = yield* walkTypeFamily(svc, definingType);
+        const hiders: ApexSymbol[] = [];
         for (const d of descendants) {
-          if (!(yield* siteOf(d))) family.push(d);
+          if (yield* siteOf(d)) hiders.push(d);
+        }
+        // A subtype of a hider inherits the HIDER's static, not the target's,
+        // so it leaves the family along with the hider itself.
+        const excluded = new Set<ApexSymbol>(hiders);
+        for (const hider of hiders) {
+          const subs = yield* Effect.promise(() =>
+            svc.symbolManager.findSubtypes(hider),
+          );
+          for (const sub of subs) {
+            const known = descendants.find((d) => d.id === sub.id);
+            if (known) excluded.add(known);
+          }
+        }
+        for (const d of descendants) {
+          if (!excluded.has(d)) family.push(d);
         }
       }
 
@@ -559,6 +578,71 @@ export class RenameAssistService {
 
       const targetArityAmbiguous = overloadClasses.length >= 2;
 
+      // Types that PROVABLY bind a same-named method outside the family, so the
+      // pool can skip (not decline) a call whose receiver is one of them. A
+      // candidate is a type that declares the name, or descends from one that
+      // does; those outside the family are unrelated. For INSTANCE methods the
+      // supertypes of every family member are also removed: the family is
+      // closed under the introducer-subtype walk (any type inheriting the
+      // target is already in it; any type a family member overrides is a
+      // supertype of the family), so an unrelated type is never a supertype
+      // such as an interface co-implemented by a family descendant, whose
+      // dispatch still reaches the family. Capped: a very common method name
+      // would fan out over the whole workspace, so past the cap the field is
+      // omitted and the pool keeps its conservative decline.
+      const fqnOf = (type: ApexSymbol) =>
+        Effect.gen(function* () {
+          return (
+            type.fqn ||
+            (yield* Effect.promise(() => svc.symbolManager.constructFQN(type)))
+          );
+        });
+      let unrelatedTypeFqns: string[] | undefined;
+      const sameNamed = (yield* Effect.promise(() =>
+        svc.symbolManager.findSymbolByName(req.methodName),
+      )).filter((m) => m.kind === SymbolKind.Method);
+      const declarers = new Map<string, ApexSymbol>();
+      for (const m of sameNamed) {
+        const owner = yield* Effect.promise(() =>
+          svc.symbolManager.getContainingType(m),
+        );
+        if (owner && inTypeSymbolGroup(owner)) declarers.set(owner.id, owner);
+      }
+      if (declarers.size > UNRELATED_DECLARER_CAP) {
+        getLogger().info(
+          () =>
+            `[RENAME] ResolveMethodRenameFamily: ${declarers.size} types ` +
+            `declare '${req.methodName}' (> ${UNRELATED_DECLARER_CAP}); ` +
+            'omitting unrelatedTypeFqns',
+        );
+      } else {
+        const candidates = new Map<string, ApexSymbol>(declarers);
+        for (const declarer of declarers.values()) {
+          const subs = yield* Effect.promise(() =>
+            svc.symbolManager.findSubtypes(declarer),
+          );
+          for (const sub of subs) {
+            if (inTypeSymbolGroup(sub)) candidates.set(sub.id, sub);
+          }
+        }
+        for (const member of family) candidates.delete(member.id);
+        if (!req.isStatic) {
+          for (const member of family) {
+            const supers = yield* Effect.promise(() =>
+              svc.symbolManager.findSupertypes(member),
+            );
+            for (const sup of supers) candidates.delete(sup.id);
+          }
+        }
+        const familyKeys = new Set(familyFqns.map((f) => f.toLowerCase()));
+        const out = new Set<string>();
+        for (const type of candidates.values()) {
+          const fqn = yield* fqnOf(type);
+          if (fqn && !familyKeys.has(fqn.toLowerCase())) out.add(fqn);
+        }
+        unrelatedTypeFqns = [...out];
+      }
+
       getLogger().info(
         () =>
           `[RENAME] ResolveMethodRenameFamily: ${req.definingTypeFqn}.` +
@@ -566,7 +650,12 @@ export class RenameAssistService {
           `${overrideSites.length} override site(s)` +
           (targetArityAmbiguous ? ', arity-ambiguous' : ''),
       );
-      return { familyFqns, overrideSites, targetArityAmbiguous };
+      return {
+        familyFqns,
+        overrideSites,
+        targetArityAmbiguous,
+        ...(unrelatedTypeFqns ? { unrelatedTypeFqns } : {}),
+      };
     });
   }
 }

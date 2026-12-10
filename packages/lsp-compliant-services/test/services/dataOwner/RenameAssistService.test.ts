@@ -40,13 +40,21 @@ const typeFixture = (name: string, content: string): TypeFixture => {
   expect(table.getDetailLevel()).toBe('full');
   const type = table
     .getAllSymbols()
-    .find((s) => s.kind === 'class' && s.name === name)!;
+    .find(
+      (s) => (s.kind === 'class' || s.kind === 'interface') && s.name === name,
+    )!;
   return { table, type };
 };
 
 const buildService = (
   fixtures: TypeFixture[],
-  family: { ancestors?: TypeFixture[]; descendants?: TypeFixture[] },
+  family: {
+    ancestors?: TypeFixture[];
+    descendants?: TypeFixture[];
+    /** Per-type overrides of the (otherwise global) hierarchy answers. */
+    subtypesOf?: (type: ApexSymbol) => TypeFixture[];
+    supertypesOf?: (type: ApexSymbol) => TypeFixture[];
+  },
 ) => {
   const symbolManager = {
     isWorkspaceLoadSessionActive: () => false,
@@ -54,8 +62,24 @@ const buildService = (
       fixtures.find((f) => f.type.name === fqn)?.type ?? null,
     getSymbolTableForFile: async (uri: string) =>
       fixtures.find((f) => f.table.getAllSymbols()[0]?.fileUri === uri)?.table,
-    findSupertypes: async () => (family.ancestors ?? []).map((f) => f.type),
-    findSubtypes: async () => (family.descendants ?? []).map((f) => f.type),
+    findSupertypes: async (t: ApexSymbol) =>
+      (family.supertypesOf
+        ? family.supertypesOf(t)
+        : (family.ancestors ?? [])
+      ).map((f) => f.type),
+    findSubtypes: async (t: ApexSymbol) =>
+      (family.subtypesOf
+        ? family.subtypesOf(t)
+        : (family.descendants ?? [])
+      ).map((f) => f.type),
+    findSymbolByName: async (name: string) =>
+      fixtures.flatMap((f) =>
+        f.table
+          .getAllSymbols()
+          .filter((s) => s.kind === 'method' && s.name === name),
+      ),
+    getContainingType: async (symbol: ApexSymbol) =>
+      fixtures.find((f) => f.type.fileUri === symbol.fileUri)?.type ?? null,
     constructFQN: async (s: ApexSymbol) => s.name,
   } as unknown as ISymbolManager;
   return new RenameAssistService({
@@ -247,5 +271,126 @@ describe('RenameAssistService.resolveMethodRenameFamily override spelling (W-240
     const svc = buildService([b], {});
     const result = await family(svc, ['Integer']);
     expect(result.targetArityAmbiguous).toBe(true);
+  });
+});
+
+describe('RenameAssistService.resolveMethodRenameFamily unrelated types and static hiding (W-24093717)', () => {
+  const familyOf = (
+    svc: RenameAssistService,
+    definingTypeFqn: string,
+    methodName: string,
+    isStatic = false,
+  ) =>
+    Effect.runPromise(
+      svc.resolveMethodRenameFamily({
+        _tag: 'ResolveMethodRenameFamily',
+        definingTypeFqn,
+        methodName,
+        signature: [],
+        isStatic,
+      }),
+    );
+
+  it('reports unrelated same-named declarers and their subtypes, not the family', async () => {
+    const target = typeFixture(
+      'UnrelatedArea',
+      'public class UnrelatedArea { public Double area() { return 1; } }',
+    );
+    const shape = typeFixture(
+      'Shape',
+      'public virtual class Shape { public virtual Double area() { return 0; } }',
+    );
+    const circle = typeFixture(
+      'Circle',
+      'public class Circle extends Shape { public override Double area() { return 3; } }',
+    );
+    const svc = buildService([target, shape, circle], {
+      subtypesOf: (t) => (t.name === 'Shape' ? [circle] : []),
+      supertypesOf: (t) => (t.name === 'Circle' ? [shape] : []),
+    });
+    const result = await familyOf(svc, 'UnrelatedArea', 'area');
+    expect(result.familyFqns).toEqual(['UnrelatedArea']);
+    expect([...(result.unrelatedTypeFqns ?? [])].sort()).toEqual([
+      'Circle',
+      'Shape',
+    ]);
+  });
+
+  it('does not report an interface co-implemented by a family descendant as unrelated', async () => {
+    const iface = typeFixture(
+      'Iface',
+      'public interface Iface { Double foo(); }',
+    );
+    const base = typeFixture(
+      'Base',
+      'public virtual class Base { public virtual Double foo() { return 0; } }',
+    );
+    const kid = typeFixture(
+      'Kid',
+      'public class Kid extends Base implements Iface { public override Double foo() { return 1; } }',
+    );
+    const svc = buildService([iface, base, kid], {
+      subtypesOf: (t) =>
+        t.name === 'Base' ? [kid] : t.name === 'Iface' ? [kid] : [],
+      supertypesOf: (t) => (t.name === 'Kid' ? [base, iface] : []),
+    });
+    const result = await familyOf(svc, 'Base', 'foo');
+    expect(result.familyFqns).toEqual(expect.arrayContaining(['Base', 'Kid']));
+    expect(result.unrelatedTypeFqns ?? []).not.toContain('Iface');
+  });
+
+  it('excludes a static hider and its subtypes from the static family', async () => {
+    const base = typeFixture(
+      'BaseStatics',
+      "public virtual class BaseStatics { public static String label() { return 'b'; } }",
+    );
+    const hiding = typeFixture(
+      'HidingStatics',
+      "public virtual class HidingStatics extends BaseStatics { public static String label() { return 'h'; } }",
+    );
+    const hidingKid = typeFixture(
+      'HidingKid',
+      'public class HidingKid extends HidingStatics { }',
+    );
+    const plain = typeFixture(
+      'PlainKid',
+      'public class PlainKid extends BaseStatics { }',
+    );
+    const svc = buildService([base, hiding, hidingKid, plain], {
+      descendants: [hiding, hidingKid, plain],
+      subtypesOf: (t) =>
+        t.name === 'BaseStatics'
+          ? [hiding, hidingKid, plain]
+          : t.name === 'HidingStatics'
+            ? [hidingKid]
+            : [],
+      supertypesOf: () => [],
+    });
+    const result = await familyOf(svc, 'BaseStatics', 'label', true);
+    expect([...result.familyFqns].sort()).toEqual(['BaseStatics', 'PlainKid']);
+    expect([...(result.unrelatedTypeFqns ?? [])].sort()).toEqual([
+      'HidingKid',
+      'HidingStatics',
+    ]);
+  });
+
+  it('omits unrelatedTypeFqns when too many types declare the name', async () => {
+    const target = typeFixture(
+      'Target',
+      'public class Target { public Double common() { return 1; } }',
+    );
+    const others = Array.from({ length: 201 }, (_, i) =>
+      typeFixture(
+        `Other${i}`,
+        `public class Other${i} { public Double common() { return ${i}; } }`,
+      ),
+    );
+    const svc = buildService([target, ...others], {
+      subtypesOf: () => [],
+      supertypesOf: () => [],
+    });
+    const result = await familyOf(svc, 'Target', 'common');
+    expect(result.unrelatedTypeFqns).toBeUndefined();
+    expect(result.familyFqns).toEqual(['Target']);
   });
 });

@@ -481,4 +481,83 @@ describe('findMethodOccurrences', () => {
       result.occurrences.some((o) => o.identifierRange.startLine === 4),
     ).toBe(true);
   });
+  describe('unrelatedFqns (data-owner proof, W-24093717)', () => {
+    const callerSrc = `public class Caller {
+    public void run(Shape s) {
+        s.area();
+    }
+}`;
+    const run = (
+      src: string,
+      unrelated?: string[],
+      familyFqns: string[] = ['UnrelatedArea'],
+      declaring = 'UnrelatedArea',
+    ) =>
+      findMethodOccurrences(
+        parseSource(src, 'file:///t/Caller.cls'),
+        'file:///t/Caller.cls',
+        { name: 'area', kind: 'method', signature: [] },
+        declaring,
+        {
+          familyFqns: new Set(familyFqns),
+          unrelatedFqns: unrelated ? new Set(unrelated) : undefined,
+        },
+      );
+
+    it('skips a cross-file receiver the data owner proved unrelated', () => {
+      const result = run(callerSrc, ['Shape']);
+      expect(result.unsafe).toEqual([]);
+      expect(result.occurrences).toEqual([]);
+      expect(result.skipped.map((n) => n.reason)).toEqual([
+        'receiver-type-proven-unrelated:shape',
+      ]);
+    });
+
+    it('stays unsafe without the option (behavior unchanged)', () => {
+      const result = run(callerSrc);
+      expect(result.skipped).toEqual([]);
+      expect(result.unsafe.map((n) => n.reason)).toEqual([
+        'receiver-subtype-unprovable:shape',
+      ]);
+    });
+
+    it('stays unsafe for a receiver not in the proven set', () => {
+      const result = run(callerSrc, ['Other']);
+      expect(result.unsafe).toHaveLength(1);
+    });
+
+    it('keeps a local same-name type unsafe: it shadows the graph name', () => {
+      const src = `public class Caller {
+    public class Shape extends Base { }
+    public void run(Shape s) {
+        s.area();
+    }
+}`;
+      const result = run(src, ['Shape']);
+      expect(result.skipped).toEqual([]);
+      expect(result.unsafe).toHaveLength(1);
+    });
+
+    it('skips an implicit-this call inside a type proven unrelated', () => {
+      const src = `public class HidingStatics extends BaseStatics {
+    public static String area() { return 'h'; }
+    public String show() { return area(); }
+}`;
+      const table = parseSource(src, 'file:///t/HidingStatics.cls');
+      const result = findMethodOccurrences(
+        table,
+        'file:///t/HidingStatics.cls',
+        { name: 'area', kind: 'method', signature: [] },
+        'BaseStatics',
+        {
+          familyFqns: new Set(['BaseStatics']),
+          unrelatedFqns: new Set(['HidingStatics']),
+        },
+      );
+      expect(result.unsafe).toEqual([]);
+      expect(result.skipped.map((n) => n.reason)).toContain(
+        'implicit-this-proven-unrelated:HidingStatics',
+      );
+    });
+  });
 });
