@@ -82,6 +82,8 @@ import {
   dispatchProcessOnSaveDocument,
   dispatchProcessOnCloseDocument,
   dispatchProcessOnDeleteDocument,
+  dispatchProcessOnRenameFiles,
+  dispatchProcessOnCreateFiles,
   ApexStorageManager,
   ApexStorage,
   dispatchProcessOnResolve,
@@ -99,12 +101,14 @@ import {
   getDiagnosticRefreshService,
   decodeFindMissingArtifactResult,
   SEMANTIC_TOKEN_LEGEND,
+  DocumentLifecycleState,
 } from '@salesforce/apex-lsp-compliant-services';
 
 import {
   handleWorkspaceBatchRequest,
   handleProcessWorkspaceBatchesRequest,
   setBatchIngestionDispatcher,
+  setBatchSessionEpochResolver,
   setCrossFileEnrichmentDispatcher,
   setWorkspaceLoadSessionDispatcher,
   setDataOwnerCompileDispatcher,
@@ -178,7 +182,7 @@ export class LCSAdapter {
   >();
   private dynamicNavigationRegistrationReady = false;
   private dynamicNavigationReconciliation = Promise.resolve();
-  private queueStateNotificationFiber?: Fiber.RuntimeFiber<void, never>;
+  private queueStateNotificationFiber?: Fiber.Fiber<void, never>;
   private readonly aggregator = new CommandPerformanceAggregator();
   private readonly getHeapUsedBytes?: () => Promise<number | null>;
   private sessionId = '';
@@ -485,6 +489,7 @@ export class LCSAdapter {
    */
   private setupDocumentHandlers(): void {
     this.documents.onDidOpen((open) => {
+      getDiagnosticRefreshService().markDocumentOpen(open.document.uri);
       // Fire-and-forget: LSP notification, no response expected
       // Diagnostics will be published asynchronously via the batcher
       this.logger.debug(
@@ -521,6 +526,7 @@ export class LCSAdapter {
     });
 
     this.documents.onDidClose((close) => {
+      getDiagnosticRefreshService().markDocumentClosed(close.document.uri);
       // Fire-and-forget: LSP notification, no response expected
       runWithSpan(LSP_SPAN_NAMES.DOCUMENT_CLOSE, () =>
         dispatchProcessOnCloseDocument(close),
@@ -993,6 +999,7 @@ export class LCSAdapter {
           params: DocumentDiagnosticParams,
         ): Promise<DocumentDiagnosticReport> => {
           const uri = params.textDocument.uri;
+          getDiagnosticRefreshService().markDiagnosticRequested(uri);
           const existing = this.inFlightDiagnosticsByUri.get(uri);
           if (existing) {
             return await existing;
@@ -2145,7 +2152,12 @@ export class LCSAdapter {
       });
     }
 
-    // Register file delete handler
+    // Workspace file operations (W-23631139). Each routes to the data owner
+    // through the worker dispatcher (which relays the eviction to every
+    // request-pool worker) and always cleans this process's own copies — the
+    // only implementation when workers are disabled. Clients send these because
+    // the initialize result advertises workspace.fileOperations (Apex file and
+    // folder filters; see APEX_FILE_OPERATIONS in apex-lsp-shared).
     this.connection.workspace.onDidDeleteFiles(async (event) => {
       try {
         this.logger.debug(
@@ -2156,6 +2168,40 @@ export class LCSAdapter {
       } catch (error) {
         this.logger.error(
           () => `Error processing file delete: ${formattedError(error)}`,
+        );
+      }
+    });
+
+    // Rename/move: old URIs are evicted strictly before new URIs are admitted.
+    // New-URI content arrives separately (one-file workspace ingest from the
+    // client, or a didOpen) — see DispatchFilesRenamed.
+    this.connection.workspace.onDidRenameFiles(async (event) => {
+      try {
+        this.logger.debug(
+          () =>
+            'Processing workspace/didRenameFiles for: ' +
+            event.files.map((f) => `${f.oldUri} -> ${f.newUri}`).join(', '),
+        );
+        await dispatchProcessOnRenameFiles(event);
+      } catch (error) {
+        this.logger.error(
+          () => `Error processing file rename: ${formattedError(error)}`,
+        );
+      }
+    });
+
+    // Create: re-admits the URIs so a following ingest of their content is
+    // accepted; nothing is stored until that content arrives.
+    this.connection.workspace.onDidCreateFiles(async (event) => {
+      try {
+        this.logger.debug(
+          () =>
+            `Processing workspace/didCreateFiles for: ${event.files.map((f) => f.uri).join(', ')}`,
+        );
+        await dispatchProcessOnCreateFiles(event);
+      } catch (error) {
+        this.logger.error(
+          () => `Error processing file create: ${formattedError(error)}`,
         );
       }
     });
@@ -2761,8 +2807,9 @@ export class LCSAdapter {
     this.logger.info(
       () => '[WorkerCoordinator] Initializing worker topology...',
     );
+    const adapter = this;
 
-    const pipeline = Effect.gen(this, function* () {
+    const pipeline = Effect.gen(function* () {
       const [
         coordinatorModule,
         mediatorModule,
@@ -2783,7 +2830,7 @@ export class LCSAdapter {
         makeBrowserWorkerLayerFactory,
         makeWorkerDispatcher,
         getRawWorkers,
-        getBrowserAssistancePorts,
+        onBrowserAssistancePort,
         getAssistancePorts,
         getWorkerNames,
         runRemoteStdlibWarmupPhase,
@@ -2810,7 +2857,7 @@ export class LCSAdapter {
         ? (apexSettings.symbolGraph.preloadNamespaces ?? [])
         : [];
 
-      this.logger.alwaysLog(
+      adapter.logger.alwaysLog(
         `[LCSAdapter] compilationConcurrency: final=${compilationConcurrency}, ` +
           `fromSettings=${workerCfg?.compilation?.concurrency}, ` +
           `workerCfg.compilation=${JSON.stringify(workerCfg?.compilation)}`,
@@ -2835,14 +2882,14 @@ export class LCSAdapter {
           process.env.APEX_LS_ENABLE_TRACING?.toLowerCase() === 'true';
         if (otlpEndpoint && tracingEnabled) {
           spanCollectorUrl = otlpEndpoint;
-          this.logger.info(
+          adapter.logger.info(
             `[LCSAdapter] Span collector URL from environment: ${spanCollectorUrl}`,
           );
         }
       }
 
       if (spanCollectorUrl) {
-        this.logger.info(
+        adapter.logger.info(
           `[LCSAdapter] Span collector URL configured: ${spanCollectorUrl}`,
         );
         // Initialize coordinator-side OTEL tracing (Node.js only - dynamic import to avoid bundling in browser)
@@ -2852,7 +2899,7 @@ export class LCSAdapter {
           });
         }
       } else {
-        this.logger.debug(
+        adapter.logger.debug(
           '[LCSAdapter] No span collector URL configured (tracing disabled)',
         );
       }
@@ -2860,7 +2907,7 @@ export class LCSAdapter {
       const config = {
         poolSize,
         enableResourceLoader,
-        logger: this.logger,
+        logger: adapter.logger,
         logLevel: mainLogLevel,
         serverMode,
         spanCollectorUrl,
@@ -2896,7 +2943,7 @@ export class LCSAdapter {
             ),
           );
         }
-        this.logger.alwaysLog(
+        adapter.logger.alwaysLog(
           () => `[WorkerCoordinator] Worker script (node): ${workerScript}`,
         );
         const workerLayerFactory = (role: string) => {
@@ -2940,15 +2987,16 @@ export class LCSAdapter {
         // blob-URL regression).
         const workerUrl = resolveWebWorkerUrl({
           locationHref: (globalThis as any).location?.href,
-          injectedWorkerUrl: this.workerPlatformWebUrl,
+          injectedWorkerUrl: adapter.workerPlatformWebUrl,
         });
-        this.logger.alwaysLog(
+        adapter.logger.alwaysLog(
           () => `[WorkerCoordinator] Worker script (browser): ${workerUrl}`,
         );
         const workerLayerFactory = yield* Effect.promise(() =>
           makeBrowserWorkerLayerFactory(workerUrl, {
             compilationPoolSize,
             compilationConcurrency,
+            logger: adapter.logger,
           }),
         );
 
@@ -2961,14 +3009,20 @@ export class LCSAdapter {
 
       const dispatcher = makeWorkerDispatcher(
         topology,
-        this.logger,
-        (uri: string) => this.getDocumentTextForWorker(uri),
-        (uri: string) => this.documents.get(uri)?.version,
+        adapter.logger,
+        (uri: string) => adapter.getDocumentTextForWorker(uri),
+        (uri: string) => adapter.documents.get(uri)?.version,
       );
       LSPQueueManager.getInstance().setWorkerDispatcher(dispatcher);
-      this.workerDispatcher = dispatcher;
+      adapter.workerDispatcher = dispatcher;
 
       setBatchIngestionDispatcher(dispatcher.createBatchIngestionDispatcher());
+      // Stamp ingested entries with this coordinator's session epoch so the
+      // data owner can let a post-close re-push through while still protecting
+      // open editor buffers from disk text (W-23631139).
+      setBatchSessionEpochResolver((uri) =>
+        DocumentLifecycleState.getInstance().currentSessionEpoch(uri),
+      );
       setCrossFileEnrichmentDispatcher(
         dispatcher.createCrossFileEnrichmentDispatcher(),
       );
@@ -2980,11 +3034,11 @@ export class LCSAdapter {
       );
 
       if (topology.resourceLoader) {
-        this.resourceLoaderProxy = new ResourceLoaderProxy(
+        adapter.resourceLoaderProxy = new ResourceLoaderProxy(
           topology.resourceLoader,
-          this.logger,
+          adapter.logger,
         );
-        this.logger.info(
+        adapter.logger.info(
           () =>
             '[WorkerCoordinator] ResourceLoaderProxy active — ' +
             'stdlib queries routed to resource-loader worker',
@@ -2993,9 +3047,9 @@ export class LCSAdapter {
 
       const mediator = new CoordinatorAssistanceMediator(
         createPrimaryAssistanceHandler({
-          connection: this.connection,
-          logger: this.logger,
-          getResourceLoaderProxy: () => this.resourceLoaderProxy,
+          connection: adapter.connection,
+          logger: adapter.logger,
+          getResourceLoaderProxy: () => adapter.resourceLoaderProxy,
           installSObjectArtifacts: async (artifacts, originUri) => {
             await dispatcher.queryDataOwner('InstallSObjectArtifacts', {
               artifacts,
@@ -3003,7 +3057,7 @@ export class LCSAdapter {
             });
           },
         }),
-        this.logger,
+        adapter.logger,
         async (method, params) => dispatcher.queryDataOwner(method, params),
       );
       if (isNodeJs) {
@@ -3013,7 +3067,11 @@ export class LCSAdapter {
           getWorkerNames(),
         );
       } else {
-        mediator.attachToBrowserAssistancePorts(getBrowserAssistancePorts());
+        // Workers spawn lazily, so attach each port as it is registered rather
+        // than only to the ports that exist right now.
+        onBrowserAssistancePort((port, index) =>
+          mediator.attachToBrowserAssistancePorts([port], index),
+        );
       }
 
       const preloadResult = yield* runRemoteStdlibWarmupPhase(
@@ -3022,26 +3080,33 @@ export class LCSAdapter {
         preloadNamespaces,
       );
       if (preloadResult) {
-        this.logger.alwaysLog(
+        const preload = preloadResult as {
+          loadedClasses: number;
+          totalClasses: number;
+          namespaces: string[];
+          missingNamespaces: string[];
+          failedClasses: string[];
+        };
+        adapter.logger.alwaysLog(
           '[WorkerCoordinator] DataOwner stdlib preloaded ' +
-            `${preloadResult.loadedClasses}/${preloadResult.totalClasses} classes ` +
-            `from [${preloadResult.namespaces.join(', ')}]`,
+            `${preload.loadedClasses}/${preload.totalClasses} classes ` +
+            `from [${preload.namespaces.join(', ')}]`,
         );
-        if (preloadResult.missingNamespaces.length > 0) {
-          this.logger.warn(
+        if (preload.missingNamespaces.length > 0) {
+          adapter.logger.warn(
             'Configured stdlib namespaces not found: ' +
-              preloadResult.missingNamespaces.join(', '),
+              preload.missingNamespaces.join(', '),
           );
         }
-        if (preloadResult.failedClasses.length > 0) {
-          this.logger.warn(
-            `Failed to preload ${preloadResult.failedClasses.length} stdlib classes: ` +
-              preloadResult.failedClasses.slice(0, 10).join(', '),
+        if (preload.failedClasses.length > 0) {
+          adapter.logger.warn(
+            `Failed to preload ${preload.failedClasses.length} stdlib classes: ` +
+              preload.failedClasses.slice(0, 10).join(', '),
           );
         }
       }
 
-      this.logger.alwaysLog(
+      adapter.logger.alwaysLog(
         '[WorkerCoordinator] Topology active — ' +
           'queue dispatch, batch ingestion, assistance mediation, stdlib warm; ' +
           `config: poolSize=${poolSize}, enableResourceLoader=${enableResourceLoader}, ` +
@@ -3052,7 +3117,7 @@ export class LCSAdapter {
 
       // No pre-topology document replay is needed: the topology is brought up
       // during `initialize`, before the client is allowed to send any didOpen,
-      // so `this.documents` is necessarily empty at this point. (Per-file cold
+      // so `adapter.documents` is necessarily empty at this point. (Per-file cold
       // start — a file opened later whose compile hasn't written back yet — is
       // handled by the cold-read gate, not here.)
     });

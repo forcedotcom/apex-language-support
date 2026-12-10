@@ -110,12 +110,10 @@ const builds: BuildOptions[] = [
       'vscode-languageserver-protocol/browser':
         'vscode-languageserver-protocol/node',
     },
-    // NOTE: Do NOT add ESM conditions (['import', 'module', 'default']) to server.node builds.
-    // While they enable tree-shaking for Effect packages, they break server startup in the quality
-    // test environment (packages/apex-lsp-testbed/test/accuracy/*.quality.ts). The extension bundle
-    // can safely use ESM conditions since it runs in the VS Code extension host, but the LSP server
-    // process started by the test suite fails to initialize with ESM-resolved dependencies.
-    // Extension bundle achieved -8.2% with ESM conditions; server bundles remain at baseline size.
+    // Resolve Effect's ESM exports while retaining a CommonJS server artifact.
+    // esbuild bundles and transpiles those imports into server.node.js, which is
+    // spawned through CommonJS by the extension and test harness.
+    conditions: ['import', 'module', 'default'],
     mainFields: ['main', 'module'],
     // Bundle the Standard Apex Library ZIP and gzipped protobuf cache as base64 data URLs
     // This embeds the ZIP and gzipped protobuf cache directly into the server bundle
@@ -138,8 +136,14 @@ const builds: BuildOptions[] = [
     sourcemap: true,
     external: NODE_SERVER_EXTERNAL,
     keepNames: true,
-    // NOTE: Do NOT add ESM conditions here (same reason as server.node - breaks quality tests).
+    // Resolve Effect's ESM exports while retaining a CommonJS worker artifact.
+    // esbuild bundles and transpiles those imports into worker.platform.js.
+    conditions: ['import', 'module', 'default'],
     mainFields: ['main', 'module'],
+    // The worker imports the parser transitively. Force ANTLR's CJS entry so
+    // its ESM-only createRequire(import.meta.url) path cannot leak into this
+    // CommonJS artifact.
+    plugins: [forceAntlr4CjsPlugin, stubApexParserCheckPlugin],
     loader: {
       '.zip': 'dataurl',
       '.gz': 'dataurl',

@@ -28,7 +28,7 @@ One test per file. Many steps allowed.
 
 **Use UI interactions:**
 
-- Quick Open: `openFileByName` from `e2e-tests/shared/utils/fileHelpers.ts` — palette "Go to File…" (web + desktop). VS Code 1.116+ rows often render as `basename` + path segments + trailing `file results`; match logic lives in `fileHelpers.ts`. (`Control+p` opens Quick Open directly if you need raw access.)
+- Open files with `openFileByName` from `e2e-tests/shared/utils/fileHelpers.ts`. Desktop uses palette "Go to File…"; web uses the Explorer because vscode-test-web Quick Open only indexes recent files. VS Code 1.116+ desktop rows often render as `basename` + path segments + trailing `file results`; match logic lives in `fileHelpers.ts`.
 - `Control+Home`, `Control+s` - navigate and save
 - `page.keyboard.type()` - edit content
 - Monaco editor selectors - interact with editor
@@ -56,4 +56,5 @@ No way to read/interact with context menus (right click) on mac+Desktop+electron
 ## Commands and Shortcuts
 
 - Use `f1` for commands, not meta-shift-P
+- After `f1`, keep workbench keyboard focus; use `page.keyboard.type()` rather than clicking or typing through the command-palette input locator. Desktop Electron can lose command-palette focus when the input is clicked.
 - Use `Control` for all. No ControlOrMeta

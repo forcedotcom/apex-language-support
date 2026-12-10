@@ -11,14 +11,15 @@
  * the test exercises the nested Web Worker topology used by the data owner.
  */
 
-import * as Worker from '@effect/platform/Worker';
 import * as BrowserWorker from '@effect/platform-browser/BrowserWorker';
+import * as RpcClient from 'effect/rpc/RpcClient';
+import * as RpcWorker from 'effect/rpc/RpcWorker';
 import { Effect } from 'effect';
 import {
   CompileApexFile,
   InitializeCompilationWorker,
-  type CompilationWorkerRequest,
 } from '@salesforce/apex-lsp-shared';
+import { CompilationWorkerRpcGroup } from '../../src/compiler/CompilationWorkerRpc';
 
 self.addEventListener(
   'message',
@@ -48,11 +49,25 @@ self.addEventListener(
     };
 
     const program = Effect.gen(function* () {
-      const pool = yield* Worker.makePoolSerialized<CompilationWorkerRequest>({
+      const protocol = yield* RpcClient.makeProtocolWorker({
         size: 2,
         concurrency: 1,
-        initialMessage: () => new InitializeCompilationWorker({}),
-      });
+      }).pipe(
+        Effect.provide(
+          RpcWorker.layerInitialMessage(
+            InitializeCompilationWorker,
+            Effect.succeed(new InitializeCompilationWorker({})),
+          ),
+        ),
+      );
+      const client = yield* RpcClient.make(CompilationWorkerRpcGroup).pipe(
+        Effect.provideService(RpcClient.Protocol, protocol),
+      );
+      yield* Effect.forEach(
+        Array.from({ length: 2 }),
+        () => client.InitializeCompilationWorker({}),
+        { concurrency: 'unbounded' },
+      );
       return yield* Effect.all(
         [
           new CompileApexFile({
@@ -71,7 +86,7 @@ self.addEventListener(
             detailLevel: 'public-api',
             collectReferences: true,
           }),
-        ].map((request) => pool.executeEffect(request)),
+        ].map((request) => client.CompileApexFile(request)),
         { concurrency: 2 },
       );
     }).pipe(

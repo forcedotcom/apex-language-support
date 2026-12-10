@@ -10,6 +10,8 @@ import {
   ServerCapabilities,
   ClientCapabilities,
   CodeActionKind,
+  type FileOperationOptions,
+  type FileOperationRegistrationOptions,
   type SemanticTokensClientCapabilities,
   type SemanticTokensOptions,
 } from 'vscode-languageserver-protocol';
@@ -22,6 +24,31 @@ const SEMANTIC_TOKENS_PROVIDER: SemanticTokensOptions = {
     tokenModifiers: [...SEMANTIC_TOKEN_LEGEND.tokenModifiers],
   },
   full: true,
+};
+
+/**
+ * Workspace file operations the server tracks (W-23631139): didCreate,
+ * didRename and didDelete notifications for Apex source files and for folders
+ * (a folder operation implies every Apex file under it). No `scheme` is set so
+ * both `file:` (desktop) and `memfs:`/web schemes match. willCreate/willRename/
+ * willDelete are deliberately not advertised: the server never needs to edit
+ * the workspace before the operation happens.
+ *
+ * The filters deliberately set no `matches` kind: vscode-languageclient stats
+ * the URI (the OLD URI for renames and deletes) to honour `matches`, and that
+ * path no longer exists after an undo or an external move, so the client logs
+ * "Failed to determine file type" and pops an error. One kindless `**\/*` glob
+ * forwards every file operation; the server and the client middleware ignore
+ * non-Apex URIs (folder operations match by URI prefix).
+ */
+const APEX_FILE_OPERATION_FILTERS: FileOperationRegistrationOptions = {
+  filters: [{ pattern: { glob: '**/*' } }],
+};
+
+const APEX_FILE_OPERATIONS: FileOperationOptions = {
+  didCreate: APEX_FILE_OPERATION_FILTERS,
+  didRename: APEX_FILE_OPERATION_FILTERS,
+  didDelete: APEX_FILE_OPERATION_FILTERS,
 };
 
 /**
@@ -208,6 +235,7 @@ export const PRODUCTION_WEB_CAPABILITIES: ExtendedServerCapabilities = {
       supported: true,
       changeNotifications: true,
     },
+    fileOperations: APEX_FILE_OPERATIONS,
   },
   completionProvider: undefined, // Not ready for production
   referencesProvider: true, // ENABLED: References implementation
@@ -288,6 +316,7 @@ export const PRODUCTION_DESKTOP_CAPABILITIES: ExtendedServerCapabilities = {
       supported: true,
       changeNotifications: true,
     },
+    fileOperations: APEX_FILE_OPERATIONS,
   },
 };
 

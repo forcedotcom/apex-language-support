@@ -217,7 +217,8 @@ export const activateExtension = async (page: Page): Promise<void> => {
  * workspace ingestion completes, which means cross-file symbol resolution is available.
  *
  * @param page - Playwright page instance
- * @param options - `timeout` (default: 45s desktop, 30s web) and `strict`.
+ * @param options - `timeout` (default: 45s desktop; 30s web best-effort, 90s web
+ *   strict) and `strict`.
  *   When `strict` is false (default), a timeout is logged as a warning and the
  *   call resolves — best-effort readiness for callers (e.g. same-file flows via
  *   `waitForLSPInitialization`) that can still make progress. When `strict` is
@@ -231,7 +232,15 @@ export const waitForWorkspaceIngestion = async (
 ): Promise<void> => {
   const { timeout, strict = false } = options;
   const isDesktopMode = isDesktop();
-  const defaultTimeout = timeout ?? (isDesktopMode ? 45_000 : 30_000);
+  // Every test boots a fresh VS Code Web page and a fresh server worker. On
+  // loaded CI runners the language client can still be at "Starting Apex-LS-TS
+  // Server" (worker boot + initialize handshake, before any workspace scan)
+  // 30s after the editor renders, then become ready on a retry. The strict
+  // gate is the only thing between the test and a null cross-file definition,
+  // so give it headroom well inside the 360s test timeout instead of failing
+  // a test that would have passed a few seconds later.
+  const defaultTimeout =
+    timeout ?? (isDesktopMode ? 45_000 : strict ? 90_000 : 30_000);
 
   // The strict cross-file gate requires the extension's explicit ready state.
   // The ordinary editor language label also says "Apex", so accepting that

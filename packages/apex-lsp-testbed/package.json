@@ -224,7 +224,8 @@
     }
   },
   "dependencies": {
-    "@salesforce/apex-lsp-client": "workspace:*"
+    "@salesforce/apex-lsp-client": "workspace:*",
+    "vscode-languageserver": "^9.0.1"
   },
   "devDependencies": {
     "@salesforce/apex-lsp-parser-ast": "workspace:*",

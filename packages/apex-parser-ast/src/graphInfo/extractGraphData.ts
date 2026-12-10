@@ -170,7 +170,7 @@ export function getAllNodesEffect(): Effect.Effect<GraphNode[], never, never> {
 
       // Yield every batchSize symbols to allow other tasks to run
       if ((i + 1) % batchSize === 0) {
-        yield* Effect.yieldNow();
+        yield* Effect.yieldNow;
       }
     }
 
@@ -267,7 +267,7 @@ export function getAllEdgesEffect(): Effect.Effect<GraphEdge[], never, never> {
 
       // Yield after processing each batch of files
       if ((i + 1) % fileBatchSize === 0) {
-        yield* Effect.yieldNow();
+        yield* Effect.yieldNow;
       }
     }
 
@@ -356,7 +356,7 @@ export function getAllEdgesEffect(): Effect.Effect<GraphEdge[], never, never> {
 
       // Yield after processing each batch of references
       if ((i + 1) % refBatchSize === 0) {
-        yield* Effect.yieldNow();
+        yield* Effect.yieldNow;
       }
     }
 

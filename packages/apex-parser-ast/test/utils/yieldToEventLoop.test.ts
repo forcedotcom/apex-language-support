@@ -92,7 +92,7 @@ describe('yieldToEventLoop utility', () => {
     // imported one was already created when the module loaded (before we
     // mocked setImmediate). This tests the browser fallback logic.
     const createBrowserYieldToEventLoop = () =>
-      Effect.async<void>((resume) => {
+      Effect.callback<void>((resume) => {
         if (typeof setImmediate !== 'undefined') {
           setImmediate(() => resume(Effect.void));
         } else {

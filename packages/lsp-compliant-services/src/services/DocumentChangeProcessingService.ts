@@ -10,6 +10,7 @@ import { TextDocumentChangeEvent } from 'vscode-languageserver';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { LoggerInterface } from '@salesforce/apex-lsp-shared';
 
+import { DocumentLifecycleState } from './DocumentLifecycleState';
 import { DocumentProcessingService } from './DocumentProcessingService';
 import { DocumentSymbolResultStore } from './DocumentSymbolResultStore';
 
@@ -59,6 +60,25 @@ export class DocumentChangeProcessingService implements IDocumentChangeProcessor
       () =>
         `Processing document change for: ${event.document.uri} (version: ${event.document.version})`,
     );
+
+    // A change stamped before a didClose this process has already applied
+    // belongs to an ended editor session (W-23631139): applying it would
+    // resurrect the closed URI with edited text. The worker topology enforces
+    // the same guard on the data owner; this covers the coordinator-local path.
+    // Likewise a change for a deleted (tombstoned) URI.
+    const sessionEpoch = (event as { sessionEpoch?: number }).sessionEpoch;
+    const lifecycle = DocumentLifecycleState.getInstance();
+    if (
+      lifecycle.isStaleSessionEpoch(event.document.uri, sessionEpoch) ||
+      lifecycle.isDeleted(event.document.uri)
+    ) {
+      this.logger.debug(
+        () =>
+          `Dropping stale document change for ${event.document.uri} ` +
+          `(session epoch ${sessionEpoch} closed, or file deleted)`,
+      );
+      return;
+    }
 
     // documentSymbol cache is URI-keyed; invalidate eagerly on any content/version change.
     DocumentSymbolResultStore.getInstance().invalidate(event.document.uri);

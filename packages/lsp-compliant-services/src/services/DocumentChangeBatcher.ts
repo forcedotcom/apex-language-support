@@ -47,6 +47,7 @@ interface PendingChange {
 }
 
 interface WaitingInvocation {
+  readonly uri: string;
   readonly run: () => void;
   readonly cancel: () => void;
 }
@@ -194,7 +195,7 @@ export class DocumentChangeBatcher {
     if (this.running < this.config.maxConcurrentParses) {
       invoke();
     } else {
-      this.waitQueue.push({ run: invoke, cancel: resolve });
+      this.waitQueue.push({ uri, run: invoke, cancel: resolve });
     }
   }
 
@@ -220,6 +221,58 @@ export class DocumentChangeBatcher {
       this.timers.delete(uri);
       this.flush(uri);
     }
+  }
+
+  /**
+   * Discard any not-yet-processed change for `uri` (W-23631139): its debounce
+   * timer, the pending event, and a flush still waiting for a concurrency
+   * slot. Called on didClose so a change queued before the close cannot be
+   * flushed after it and resurrect the closed URI with edited text. The
+   * discarded notification's promise settles (its LSP span ends). A change
+   * whose processor is already running is not interrupted; the data owner's
+   * session-epoch guard rejects it instead.
+   * @returns true when something was discarded
+   */
+  cancel(uri: string): boolean {
+    let cancelled = false;
+    const timer = this.timers.get(uri);
+    if (timer !== undefined) {
+      globalThis.clearTimeout(timer);
+      this.timers.delete(uri);
+    }
+    const pending = this.pending.get(uri);
+    if (pending) {
+      this.pending.delete(uri);
+      pending.resolve();
+      cancelled = true;
+    }
+    for (let i = this.waitQueue.length - 1; i >= 0; i--) {
+      const waiting = this.waitQueue[i];
+      if (waiting.uri === uri) {
+        this.waitQueue.splice(i, 1);
+        waiting.cancel();
+        cancelled = true;
+      }
+    }
+    if (cancelled) {
+      this.logger.debug(
+        () => `[DocumentChangeBatcher] Cancelled pending change for ${uri}`,
+      );
+    }
+    return cancelled;
+  }
+
+  /**
+   * {@link cancel} every URI with a not-yet-processed change that satisfies
+   * `matches` (e.g. everything under a deleted folder).
+   * @returns the URIs that were cancelled
+   */
+  cancelWhere(matches: (uri: string) => boolean): string[] {
+    const uris = new Set<string>([
+      ...this.pending.keys(),
+      ...this.waitQueue.map((waiting) => waiting.uri),
+    ]);
+    return [...uris].filter((uri) => matches(uri) && this.cancel(uri));
   }
 
   /**

@@ -71,7 +71,7 @@ describe('Worker topology init with tracing enabled', () => {
         const containsPingSpan = exported.resourceSpans?.some((resource) =>
           resource.scopeSpans?.some((scope) =>
             scope.spans?.some(
-              (span) => span.name === 'worker.dataOwner.PingWorker',
+              (span) => span.name === 'worker.lspRequest.PingWorker',
             ),
           ),
         );
@@ -117,7 +117,7 @@ describe('Worker topology init with tracing enabled', () => {
           spanCollectorUrl,
         });
 
-        const ping = yield* topology.dataOwner.executeEffect(
+        const ping = yield* topology.requestPool.PingWorker(
           new PingWorker({ echo: 'tracing-sanity' }),
         );
         yield* Effect.sync(() => pingReceivedResolve?.(ping));

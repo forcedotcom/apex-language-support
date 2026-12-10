@@ -275,4 +275,92 @@ describe('DocumentChangeBatcher', () => {
       expect(processor).toHaveBeenCalledTimes(3);
     });
   });
+
+  describe('cancel (W-23631139)', () => {
+    it('discards a debounced change so it never reaches the processor', async () => {
+      batcher = new DocumentChangeBatcher(mockLogger, processor, {
+        debounceMs: 100,
+      });
+
+      const settled = batcher.enqueue(createMockEvent('file:///closed.cls', 2));
+      expect(batcher.cancel('file:///closed.cls')).toBe(true);
+
+      vi.advanceTimersByTime(500);
+
+      expect(processor).not.toHaveBeenCalled();
+      // The discarded notification's promise settles (its span can end).
+      await expect(settled).resolves.toBeUndefined();
+    });
+
+    it('only cancels the named URI', () => {
+      batcher = new DocumentChangeBatcher(mockLogger, processor, {
+        debounceMs: 100,
+      });
+
+      batcher.enqueue(createMockEvent('file:///closed.cls', 2));
+      batcher.enqueue(createMockEvent('file:///open.cls', 3));
+      batcher.cancel('file:///closed.cls');
+
+      vi.advanceTimersByTime(150);
+
+      expect(processor).toHaveBeenCalledTimes(1);
+      expect(processor.mock.calls[0][0].document.uri).toBe('file:///open.cls');
+    });
+
+    it('removes a flush waiting for a concurrency slot', async () => {
+      const resolvers: Array<() => void> = [];
+      const blockingProcessor = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolvers.push(resolve);
+          }),
+      );
+      batcher = new DocumentChangeBatcher(mockLogger, blockingProcessor, {
+        debounceMs: 100,
+        maxConcurrentParses: 1,
+      });
+
+      batcher.enqueue(createMockEvent('file:///busy.cls', 1));
+      const waiting = batcher.enqueue(createMockEvent('file:///closed.cls', 1));
+      vi.advanceTimersByTime(150);
+      expect(blockingProcessor).toHaveBeenCalledTimes(1);
+
+      expect(batcher.cancel('file:///closed.cls')).toBe(true);
+      await expect(waiting).resolves.toBeUndefined();
+
+      resolvers.shift()!();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(blockingProcessor).toHaveBeenCalledTimes(1);
+    });
+
+    it('cancelWhere cancels every matching pending URI', () => {
+      batcher = new DocumentChangeBatcher(mockLogger, processor, {
+        debounceMs: 100,
+      });
+      batcher.enqueue(createMockEvent('file:///dir/A.cls', 1));
+      batcher.enqueue(createMockEvent('file:///dir/sub/B.cls', 1));
+      batcher.enqueue(createMockEvent('file:///other/C.cls', 1));
+
+      const cancelled = batcher.cancelWhere((uri) =>
+        uri.startsWith('file:///dir/'),
+      );
+      vi.advanceTimersByTime(150);
+
+      expect(cancelled.sort()).toEqual([
+        'file:///dir/A.cls',
+        'file:///dir/sub/B.cls',
+      ]);
+      expect(processor).toHaveBeenCalledTimes(1);
+      expect(processor.mock.calls[0][0].document.uri).toBe(
+        'file:///other/C.cls',
+      );
+    });
+
+    it('is a no-op for a URI with nothing pending', () => {
+      batcher = new DocumentChangeBatcher(mockLogger, processor);
+      expect(batcher.cancel('file:///unknown.cls')).toBe(false);
+    });
+  });
 });

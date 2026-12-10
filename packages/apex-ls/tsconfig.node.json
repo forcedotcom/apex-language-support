@@ -2,8 +2,8 @@
   "extends": "./tsconfig.base.shared.json",
   "compilerOptions": {
     "outDir": "./out/node",
-    "module": "CommonJS",
-    "moduleResolution": "node",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
     "lib": ["ES2022"],
     "tsBuildInfoFile": "./out/node/.tsbuildinfo"
   },
@@ -21,6 +21,7 @@
     "src/server/WorkspaceBatchHandler.ts",
     "src/server/traceContextInjection.ts",
     "src/server/coordinatorTracing.ts",
+    "src/workerRpcContract.ts",
     "src/compiler/**/*.ts",
     "src/utils/EnvironmentUtils.ts",
     "src/profiling/ProfilingService.ts",

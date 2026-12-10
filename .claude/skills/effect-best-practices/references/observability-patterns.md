@@ -1,5 +1,22 @@
 # Observability Patterns
 
+## Apex Language Server: Client-Owned Trace Export
+
+For desktop Apex LS tracing, the VS Code extension owns all configured tracing
+sinks. The coordinator and Node workers may export completed spans only to the
+extension's ephemeral, loopback-only OTLP/HTTP collector at `POST /v1/traces`.
+The extension replays those spans through its SDK runtimes, preserving the
+original service resource while retaining client-controlled sink selection and
+lifecycle.
+
+Do not send completed spans, OTLP payloads, exporters, or sink configuration
+over LSP. Cross-runtime request payloads carry only W3C `traceparent` context
+to establish parentage. Browser workers do not use the desktop collector.
+
+When adding instrumentation, keep the collector URL optional and tracing
+best-effort: tracing setup or export failure must not fail language-server
+initialization or request handling.
+
 ## Structured Logging with Effect.log
 
 **Always use Effect.log** instead of console.log. Effect.log provides:
@@ -272,23 +289,23 @@ const appConfig = Config.all({
 ## Log Level Configuration
 
 ```typescript
-import { Logger, LogLevel } from "effect"
+import { Config, Effect, Layer, Logger, References } from "effect"
 
 // Set log level via config
-const LoggerLive = Layer.unwrapEffect(
+const LoggerLive = Layer.unwrap(
     Effect.gen(function* () {
         const level = yield* Config.literal(
             "debug", "info", "warning", "error"
         )("LOG_LEVEL").pipe(Config.withDefault("info"))
 
         const logLevel = {
-            debug: LogLevel.Debug,
-            info: LogLevel.Info,
-            warning: LogLevel.Warning,
-            error: LogLevel.Error,
+            debug: "Debug",
+            info: "Info",
+            warning: "Warn",
+            error: "Error",
         }[level]
 
-        return Logger.minimumLogLevel(logLevel)
+        return Layer.succeed(References.MinimumLogLevel, logLevel)
     })
 )
 

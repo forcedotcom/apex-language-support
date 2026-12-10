@@ -21,6 +21,15 @@
     "downlevelIteration": true,
     "baseUrl": ".",
     "paths": {
+      "effect": ["node_modules/effect/dist/index.d.ts"],
+      "effect/*": ["node_modules/effect/dist/*.d.ts"],
+      "@effect/opentelemetry": [
+        "packages/apex-lsp-shared/node_modules/@effect/opentelemetry/dist/index.d.ts"
+      ],
+      "@effect/opentelemetry/*": [
+        "packages/apex-lsp-shared/node_modules/@effect/opentelemetry/dist/*.d.ts"
+      ],
+
       "@salesforce/apex-lsp-shared": ["packages/apex-lsp-shared/out"],
       "@salesforce/apex-lsp-shared/*": ["packages/apex-lsp-shared/out/*"],
 

@@ -148,7 +148,7 @@ export const openFileByName = async (
 /** Expand nested workspace folders so files in a standard DX layout are visible. */
 export const expandWorkspaceFolders = async (page: Page): Promise<void> => {
   const explorerView = page.locator('[id="workbench.view.explorer"]');
-  await explorerView.waitFor({ state: 'visible', timeout: 10_000 });
+  await explorerView.waitFor({ state: 'visible', timeout: 30_000 });
 
   // Expand only the fixture's source path. Desktop workspaces also contain a
   // generated .vscode-test-user-data tree; expanding arbitrary folders can
@@ -157,7 +157,8 @@ export const expandWorkspaceFolders = async (page: Page): Promise<void> => {
     const folderLabel = explorerView
       .getByText(folderName, { exact: true })
       .first();
-    await folderLabel.waitFor({ state: 'visible', timeout: 10_000 });
+    // Cold CI runners can take well over 10s to render the first Explorer rows.
+    await folderLabel.waitFor({ state: 'visible', timeout: 30_000 });
     const folder = folderLabel.locator(
       'xpath=ancestor::*[@role="treeitem"][1]',
     );

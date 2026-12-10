@@ -204,30 +204,30 @@ describe('Server Config Module', () => {
   });
 
   describe('createServerOptions', () => {
-    it('should create server options with correct module path', () => {
+    it('uses the bundled server by default in development mode', () => {
       const serverOptions = createServerOptions(mockContext, 'development');
 
       // Dev mode uses path.join(extensionPath, '..', 'apex-ls') - not asAbsolutePath
       expect(getRunModule(serverOptions)).toBe(
-        path.join('/mock', 'apex-ls', 'out', 'node', 'server.node.js'),
+        path.join('/mock', 'apex-ls', 'dist', 'server.node.js'),
       );
       expect(getRunTransport(serverOptions)).toBe('stdio');
       expect(getDebugModule(serverOptions)).toBe(
-        path.join('/mock', 'apex-ls', 'out', 'node', 'server.node.js'),
+        path.join('/mock', 'apex-ls', 'dist', 'server.node.js'),
       );
       expect(getDebugTransport(serverOptions)).toBe('stdio');
     });
 
-    it('should use bundled files when APEX_LS_DEBUG_USE_INDIVIDUAL_FILES is false', () => {
-      vi.stubEnv('APEX_LS_DEBUG_USE_INDIVIDUAL_FILES', 'false');
+    it('uses individual files only when explicitly enabled', () => {
+      vi.stubEnv('APEX_LS_DEBUG_USE_INDIVIDUAL_FILES', 'true');
 
       const serverOptions = createServerOptions(mockContext, 'development');
 
       expect(getRunModule(serverOptions)).toBe(
-        path.join('/mock', 'apex-ls', 'dist', 'server.node.js'),
+        path.join('/mock', 'apex-ls', 'out', 'node', 'server.node.js'),
       );
       expect(getDebugModule(serverOptions)).toBe(
-        path.join('/mock', 'apex-ls', 'dist', 'server.node.js'),
+        path.join('/mock', 'apex-ls', 'out', 'node', 'server.node.js'),
       );
     });
 

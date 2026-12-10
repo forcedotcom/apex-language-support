@@ -16,6 +16,7 @@ import {
   initializeTopology,
   makeNodeWorkerLayer,
 } from '../../src/server/WorkerCoordinator';
+import type { WorkerRole } from '@salesforce/apex-lsp-shared';
 import {
   DispatchDocumentOpen,
   UpdateSymbolSubset,
@@ -32,6 +33,10 @@ const SAMPLE_APEX_CLASS = `public class TestClass {
 }`;
 
 const TEST_URI = 'file:///test/TestClass.cls';
+const workerLayerFactory = (role: WorkerRole) =>
+  makeNodeWorkerLayer(WORKER_ENTRY, {
+    workerData: { role },
+  });
 
 describe('WriteBackProtocol Simple Tests', () => {
   const logger = getLogger();
@@ -41,7 +46,7 @@ describe('WriteBackProtocol Simple Tests', () => {
   // bus-wired live-worker tests: EnrichmentRoundTrip.node.test.ts (real
   // enrichment merges) and WorkerConcurrencyInterop.node.test.ts (the
   // detail-level race + concurrent-hovers tests). They cannot run here as
-  // isolated dataOwner.executeEffect calls: the accept path's addSymbolTable
+  // isolated data-owner RPC calls: the accept path's addSymbolTable
   // resolution forwards stdlib lookups over the assistance bus
   // (makeResourceLoaderRemoteLayer), which hangs with no mediator/resource
   // loader wired. The two tests below cover the REJECT branches, which return
@@ -53,10 +58,11 @@ describe('WriteBackProtocol Simple Tests', () => {
         poolSize: 1,
         enableResourceLoader: false,
         logger,
+        workerLayerFactory,
       });
 
       // Open document version 1
-      yield* topology.dataOwner.executeEffect(
+      yield* topology.dataOwner.DispatchDocumentOpen(
         new DispatchDocumentOpen({
           uri: TEST_URI,
           languageId: 'apex',
@@ -67,7 +73,7 @@ describe('WriteBackProtocol Simple Tests', () => {
 
       // "Simulate" document change to version 2
       const changedContent = SAMPLE_APEX_CLASS + '\n// Comment\n';
-      yield* topology.dataOwner.executeEffect(
+      yield* topology.dataOwner.DispatchDocumentOpen(
         new DispatchDocumentOpen({
           uri: TEST_URI,
           languageId: 'apex',
@@ -77,7 +83,7 @@ describe('WriteBackProtocol Simple Tests', () => {
       );
 
       // Try to write back for stale version 1
-      const updateResult = yield* topology.dataOwner.executeEffect(
+      const updateResult = yield* topology.dataOwner.UpdateSymbolSubset(
         new UpdateSymbolSubset({
           uri: TEST_URI,
           documentVersion: 1, // Stale!
@@ -105,7 +111,7 @@ describe('WriteBackProtocol Simple Tests', () => {
       expect(updateResult.accepted).toBe(false);
       expect(updateResult.versionMismatch).toBe(true);
       expect(updateResult.merged).toBe(0);
-    }).pipe(Effect.scoped, Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+    }).pipe(Effect.scoped);
 
     await Effect.runPromise(program);
   }, 120_000);
@@ -116,10 +122,11 @@ describe('WriteBackProtocol Simple Tests', () => {
         poolSize: 1,
         enableResourceLoader: false,
         logger,
+        workerLayerFactory,
       });
 
       // Open document (storage-only, no compilation on data-owner)
-      yield* topology.dataOwner.executeEffect(
+      yield* topology.dataOwner.DispatchDocumentOpen(
         new DispatchDocumentOpen({
           uri: TEST_URI,
           languageId: 'apex',
@@ -141,7 +148,7 @@ describe('WriteBackProtocol Simple Tests', () => {
       };
 
       // First write-back at public-api should succeed (no prior level)
-      const firstResult = yield* topology.dataOwner.executeEffect(
+      const firstResult = yield* topology.dataOwner.UpdateSymbolSubset(
         new UpdateSymbolSubset({
           uri: TEST_URI,
           documentVersion: 1,
@@ -153,7 +160,7 @@ describe('WriteBackProtocol Simple Tests', () => {
       expect(firstResult.accepted).toBe(true);
 
       // Second write-back at same level should be rejected
-      const updateResult = yield* topology.dataOwner.executeEffect(
+      const updateResult = yield* topology.dataOwner.UpdateSymbolSubset(
         new UpdateSymbolSubset({
           uri: TEST_URI,
           documentVersion: 1,
@@ -173,7 +180,7 @@ describe('WriteBackProtocol Simple Tests', () => {
       expect(updateResult.accepted).toBe(false);
       expect(updateResult.versionMismatch).toBe(false);
       expect(updateResult.merged).toBe(0);
-    }).pipe(Effect.scoped, Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+    }).pipe(Effect.scoped);
 
     await Effect.runPromise(program);
   }, 120_000);

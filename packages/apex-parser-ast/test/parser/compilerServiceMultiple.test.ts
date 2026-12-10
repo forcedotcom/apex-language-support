@@ -19,7 +19,7 @@ import {
 import { SymbolTable } from '../../src/types/symbol';
 import { isBlockSymbol } from '../../src/utils/symbolNarrowing';
 import { TestLogger } from '../utils/testLogger';
-import { Effect } from 'effect/index';
+import { Effect } from 'effect';
 
 describe('CompilerService Multiple Files Compilation', () => {
   // Set up debug logging for all tests in this suite

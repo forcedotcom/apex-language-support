@@ -11,6 +11,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { LoggerInterface } from '@salesforce/apex-lsp-shared';
 
 import { ApexStorageManager } from '../storage/ApexStorageManager';
+import { shouldRetainStoredDocumentOnClose } from './DocumentLifecycleState';
 import { getDocumentStateCache } from './DocumentStateCache';
 import { DocumentSymbolResultStore } from './DocumentSymbolResultStore';
 
@@ -26,9 +27,18 @@ export interface IDocumentCloseProcessor {
 }
 
 /**
- * Service for processing document close events
- * NOTE: This only handles document sync housekeeping (removing from storage).
- * Symbols are NOT removed here - only didDelete operations should remove symbols.
+ * Service for processing document close events.
+ *
+ * A close ends the EDITOR SESSION, not the file (W-23631139). Workspace-backed
+ * documents keep their last known stored text so stored-document scans
+ * (rename / find-references candidate discovery) still see them; only
+ * in-memory-only documents (untitled buffers, synthetic read-only sources)
+ * are dropped. See {@link shouldRetainStoredDocumentOnClose} for the exact
+ * rule and why the last known text (not a delete) is the safe interim value.
+ *
+ * Symbols are NOT removed here - only didDelete operations remove symbols.
+ * Per-session caches (document state, documentSymbol result) are always
+ * invalidated: they must not outlive the editor session.
  */
 export class DocumentCloseProcessingService implements IDocumentCloseProcessor {
   private readonly logger: LoggerInterface;
@@ -38,19 +48,21 @@ export class DocumentCloseProcessingService implements IDocumentCloseProcessor {
   }
 
   /**
-   * Process a document close event (LSP notification - fire-and-forget)
+   * Process a document close event (LSP notification - fire-and-forget).
+   * Returns a promise that settles once storage and caches have been updated,
+   * for callers (the data owner's serialized write queue) that must sequence
+   * on it; fire-and-forget callers may ignore it.
    * @param event The document close event
    */
   public processDocumentClose(
     event: TextDocumentChangeEvent<TextDocument>,
-  ): void {
+  ): Promise<void> {
     this.logger.debug(
       () =>
         `Processing document close for: ${event.document.uri} (version: ${event.document.version})`,
     );
 
-    // Start async processing but don't return a promise
-    (async () => {
+    return (async () => {
       // Get the storage manager instance
       let storage;
       try {
@@ -64,9 +76,10 @@ export class DocumentCloseProcessingService implements IDocumentCloseProcessor {
         storage = null;
       }
 
-      // Remove the document from storage (housekeeping only for doc sync)
-      // NOTE: Symbols are NOT removed here - only didDelete should remove symbols
-      if (storage) {
+      // Drop the stored document only when it has no workspace backing (its
+      // sole copy was the editor buffer). Workspace documents keep their last
+      // known text until the client re-pushes on-disk content.
+      if (storage && !shouldRetainStoredDocumentOnClose(event.document.uri)) {
         try {
           await storage.deleteDocument(event.document.uri);
         } catch (error) {

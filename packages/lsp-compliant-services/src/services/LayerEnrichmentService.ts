@@ -421,7 +421,7 @@ export class LayerEnrichmentService {
 
           // Yield periodically for responsiveness
           if ((i + 1) % 10 === 0) {
-            yield* Effect.yieldNow();
+            yield* Effect.yieldNow;
           }
         } catch (error) {
           self.logger.error(() => `Error enriching file ${uri}: ${error}`);

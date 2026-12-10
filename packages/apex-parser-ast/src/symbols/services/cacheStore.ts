@@ -42,10 +42,9 @@ export interface CacheStoreShape {
   readonly clearParentCache: () => Effect.Effect<void>;
 }
 
-export class CacheStore extends Context.Tag('CacheStore')<
-  CacheStore,
-  CacheStoreShape
->() {}
+export class CacheStore extends Context.Service<CacheStore, CacheStoreShape>()(
+  'CacheStore',
+) {}
 
 /** Shim Layer that delegates to existing UnifiedCache and parent cache instances */
 export const cacheStoreShim = (

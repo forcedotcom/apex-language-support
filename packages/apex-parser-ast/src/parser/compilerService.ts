@@ -6,7 +6,7 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import { CommonTokenStream } from 'antlr4';
+import { CommonTokenStream, Token } from 'antlr4';
 import {
   ApexParser,
   ApexParserFactory,
@@ -31,7 +31,7 @@ import {
   CommentAssociation,
 } from './listeners/ApexCommentCollectorListener';
 import { CommentAssociator } from '../utils/CommentAssociator';
-import { SymbolKind, SymbolTable } from '../types/symbol';
+import { SymbolKind, SymbolTable, type Range } from '../types/symbol';
 import { isBlockSymbol } from '../utils/symbolNarrowing';
 import { NamespaceResolutionService } from '../namespace/NamespaceResolutionService';
 import { ApexSymbolCollectorListener } from './listeners/ApexSymbolCollectorListener';
@@ -44,6 +44,30 @@ import { BlockContentListener } from './listeners/BlockContentListener';
 import { StructureListener } from './listeners/StructureListener';
 import { DEFAULT_SALESFORCE_API_VERSION } from '../constants/constants';
 
+/** A lexer token: its exact spelling plus its position (1-based line, 0-based column). */
+export type SourceToken = Range & { text: string };
+
+/**
+ * Every default-channel token in `stream` (whitespace, comments and EOF are
+ * excluded). Fills the stream first, so it is cheap when the parser has already
+ * consumed it.
+ */
+const collectSourceTokens = (stream: CommonTokenStream): SourceToken[] => {
+  stream.fill();
+  const result: SourceToken[] = [];
+  for (const t of stream.tokens) {
+    if (t.text == null || t.channel !== 0 || t.type === Token.EOF) continue;
+    result.push({
+      startLine: t.line,
+      startColumn: t.column,
+      endLine: t.line,
+      endColumn: t.column + t.text.length,
+      text: t.text,
+    });
+  }
+  return result;
+};
+
 export interface CompilationResult<T> {
   fileName: string;
   result: T | null;
@@ -51,6 +75,12 @@ export interface CompilationResult<T> {
   warnings: string[];
   /** Cached parse tree for reuse by validators and enrichment */
   parseTree?: CompilationUnitContext | TriggerUnitContext | BlockContext;
+  /**
+   * Every default-channel lexer token, present only when
+   * {@link CompilationOptions.collectTokens} was set. Taken from the token
+   * stream the parser already built, so no second lex is needed.
+   */
+  tokens?: SourceToken[];
 }
 
 export interface CompilationResultWithComments<T> extends CompilationResult<T> {
@@ -90,6 +120,8 @@ export interface CompilationOptions {
   enableReferenceCorrection?: boolean; // New option, defaults to true
   collectReferences?: boolean; // Collect references using ApexReferenceCollectorListener
   resolveReferences?: boolean; // Resolve references using ApexReferenceResolver
+  /** Record the lexer tokens on the result (see CompilationResult.tokens). */
+  collectTokens?: boolean;
 }
 
 export interface LayeredCompilationOptions extends CompilationOptions {
@@ -259,6 +291,9 @@ export class CompilerService {
         errors: errorListener.getErrors(),
         warnings: listener.getWarnings(),
         parseTree,
+        ...(options.collectTokens
+          ? { tokens: collectSourceTokens(tokenStream) }
+          : {}),
       };
 
       let comments: ApexComment[] = [];
@@ -399,7 +434,7 @@ export class CompilerService {
         const config = fileCompilationConfigs[i];
 
         // Compile single file with error handling
-        const compileResult = yield* Effect.either(
+        const compileResult = yield* Effect.exit(
           Effect.sync(() =>
             self.compile(
               config.content,
@@ -411,13 +446,13 @@ export class CompilerService {
         );
 
         // Process result
-        if (compileResult._tag === 'Right') {
+        if (compileResult._tag === 'Success') {
           results.push({
             index: i,
-            result: compileResult.right,
+            result: compileResult.value,
           });
         } else {
-          const error = compileResult.left;
+          const error = compileResult.cause;
           const errorObject: ApexError = {
             type: 'semantic' as any,
             severity: 'error' as any,

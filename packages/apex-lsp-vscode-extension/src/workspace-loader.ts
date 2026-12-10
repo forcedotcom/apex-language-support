@@ -160,47 +160,46 @@ export async function loadWorkspaceForServer(
   );
 
   // Create the Effect fiber
-  const loadEffect = Effect.gen(function* (_: any) {
+  const loadEffect = Effect.gen(function* () {
     // Find all matching workspace files
-    const allUris: vscode.Uri[] = yield* _(
-      Effect.withSpan('workspace.load.client.discoverFiles', {
+    const allUris: vscode.Uri[] = yield* Effect.withSpan(
+      'workspace.load.client.discoverFiles',
+      {
         attributes: {
           'workspace.pattern_count': filePatterns.length,
         },
-      })(
-        Effect.gen(function* () {
-          const discovered: vscode.Uri[] = [];
-          for (const pattern of filePatterns) {
-            throwIfAborted();
-            const uris = yield* Effect.tryPromise({
-              try: () =>
-                findFilesAcrossWorkspaceFolders(
-                  pattern,
-                  excludeGlob,
-                  maxFileCount,
-                ),
-              catch: (e: unknown) =>
-                new Error(
-                  `Failed to find workspace files with pattern ${pattern}: ${String(formattedError(e))}`,
-                ),
-            });
-            throwIfAborted();
-            discovered.push(...uris);
-          }
-          yield* Effect.annotateCurrentSpan(
-            'workspace.file_count',
-            discovered.length,
-          );
-          return discovered;
-        }),
-      ),
-    );
-
-    yield* _(
-      Effect.annotateCurrentSpan({
-        'workspace.file_count': allUris.length,
+      },
+    )(
+      Effect.gen(function* () {
+        const discovered: vscode.Uri[] = [];
+        for (const pattern of filePatterns) {
+          throwIfAborted();
+          const uris = yield* Effect.tryPromise({
+            try: () =>
+              findFilesAcrossWorkspaceFolders(
+                pattern,
+                excludeGlob,
+                maxFileCount,
+              ),
+            catch: (e: unknown) =>
+              new Error(
+                `Failed to find workspace files with pattern ${pattern}: ${String(formattedError(e))}`,
+              ),
+          });
+          throwIfAborted();
+          discovered.push(...uris);
+        }
+        yield* Effect.annotateCurrentSpan(
+          'workspace.file_count',
+          discovered.length,
+        );
+        return discovered;
       }),
     );
+
+    yield* Effect.annotateCurrentSpan({
+      'workspace.file_count': allUris.length,
+    });
 
     logToOutputChannel(`📁 Found ${allUris.length} files to load`, 'debug');
 
@@ -220,23 +219,22 @@ export async function loadWorkspaceForServer(
     // Read all file contents in parallel
     logToOutputChannel(`📖 Reading ${allUris.length} files...`, 'debug');
 
-    const namespaceRoots = yield* _(
-      Effect.promise(loadWorkspaceNamespaceRoots),
-    );
-    const fileDataArray = yield* _(
-      Effect.withSpan('workspace.load.client.readFiles', {
+    const namespaceRoots = yield* Effect.promise(loadWorkspaceNamespaceRoots);
+    const fileDataArray = yield* Effect.withSpan(
+      'workspace.load.client.readFiles',
+      {
         attributes: {
           'workspace.file_count': allUris.length,
           'workspace.max_concurrency': maxConcurrency,
         },
-      })(
-        Effect.forEach(
-          allUris,
-          (uri) => readFileContent(uri, namespaceForUri(uri, namespaceRoots)),
-          {
-            concurrency: maxConcurrency,
-          },
-        ),
+      },
+    )(
+      Effect.forEach(
+        allUris,
+        (uri) => readFileContent(uri, namespaceForUri(uri, namespaceRoots)),
+        {
+          concurrency: maxConcurrency,
+        },
       ),
     );
     throwIfAborted();
@@ -253,14 +251,15 @@ export async function loadWorkspaceForServer(
     );
 
     // Create batches
-    const batches: readonly WorkspaceFileBatch[] = yield* _(
-      Effect.withSpan('workspace.load.client.createBatches', {
+    const batches: readonly WorkspaceFileBatch[] = yield* Effect.withSpan(
+      'workspace.load.client.createBatches',
+      {
         attributes: {
           'workspace.file_count': validFiles.length,
           'workspace.batch_size': batchSize,
         },
-      })(Effect.sync(() => createWorkspaceFileBatches(validFiles, batchSize))),
-    );
+      },
+    )(Effect.sync(() => createWorkspaceFileBatches(validFiles, batchSize)));
 
     logToOutputChannel(
       `📦 Created ${batches.length} batches (batch size: ${batchSize})`,
@@ -290,66 +289,67 @@ export async function loadWorkspaceForServer(
     updateApexServerStatusLoading(`Compressing ${totalBatches} batches...`);
 
     // Compress and encode all batches in parallel
-    const preparedBatches = yield* _(
-      Effect.withSpan('workspace.load.client.prepareBatches', {
+    const preparedBatches = yield* Effect.withSpan(
+      'workspace.load.client.prepareBatches',
+      {
         attributes: {
           'workspace.batch_count': totalBatches,
           'workspace.max_concurrency': maxConcurrency,
         },
-      })(
-        Effect.forEach(
-          batches,
-          (batch, index) =>
-            Effect.withSpan('workspace.load.client.compressBatch', {
-              attributes: {
-                'workspace.batch_index': batch.batchIndex,
-                'workspace.batch_total': batch.totalBatches,
-                'workspace.file_count': batch.fileMetadata.length,
-              },
-            })(
-              Effect.gen(function* () {
-                throwIfAborted();
-                // Compress batch
-                const compressed = yield* Effect.try({
-                  try: () => compressWorkspaceFileBatch(batch),
-                  catch: (error) => error,
+      },
+    )(
+      Effect.forEach(
+        batches,
+        (batch, index) =>
+          Effect.withSpan('workspace.load.client.compressBatch', {
+            attributes: {
+              'workspace.batch_index': batch.batchIndex,
+              'workspace.batch_total': batch.totalBatches,
+              'workspace.file_count': batch.fileMetadata.length,
+            },
+          })(
+            Effect.gen(function* () {
+              throwIfAborted();
+              // Compress batch
+              const compressed = yield* Effect.try({
+                try: () => compressWorkspaceFileBatch(batch),
+                catch: (error) => error,
+              });
+
+              // Encode for transport
+              const encodedData = yield* Effect.try({
+                try: () => encodeWorkspaceBatchForTransport(compressed),
+                catch: (error) => error,
+              });
+              throwIfAborted();
+
+              // Update progress during compression (LSP only — status bar phase message set above)
+              const compressionProgress =
+                20 + Math.floor(((index + 1) / totalBatches) * 30);
+              if (workDoneToken) {
+                sendProgressNotification(languageClient, workDoneToken, {
+                  kind: 'report',
+                  message: `Compressed batch ${index + 1}/${totalBatches}`,
+                  percentage: compressionProgress,
                 });
+              }
 
-                // Encode for transport
-                const encodedData = yield* Effect.try({
-                  try: () => encodeWorkspaceBatchForTransport(compressed),
-                  catch: (error) => error,
-                });
-                throwIfAborted();
+              yield* Effect.annotateCurrentSpan(
+                'workspace.compressed_chars',
+                encodedData.length,
+              );
 
-                // Update progress during compression (LSP only — status bar phase message set above)
-                const compressionProgress =
-                  20 + Math.floor(((index + 1) / totalBatches) * 30);
-                if (workDoneToken) {
-                  sendProgressNotification(languageClient, workDoneToken, {
-                    kind: 'report',
-                    message: `Compressed batch ${index + 1}/${totalBatches}`,
-                    percentage: compressionProgress,
-                  });
-                }
-
-                yield* Effect.annotateCurrentSpan(
-                  'workspace.compressed_chars',
-                  encodedData.length,
-                );
-
-                return {
-                  sessionId,
-                  batchIndex: batch.batchIndex,
-                  totalBatches: batch.totalBatches,
-                  isLastBatch: batch.isLastBatch,
-                  compressedData: encodedData,
-                  fileMetadata: batch.fileMetadata,
-                } as SendWorkspaceBatchParams;
-              }),
-            ),
-          { concurrency: maxConcurrency }, // Parallel compression
-        ),
+              return {
+                sessionId,
+                batchIndex: batch.batchIndex,
+                totalBatches: batch.totalBatches,
+                isLastBatch: batch.isLastBatch,
+                compressedData: encodedData,
+                fileMetadata: batch.fileMetadata,
+              } as SendWorkspaceBatchParams;
+            }),
+          ),
+        { concurrency: maxConcurrency }, // Parallel compression
       ),
     );
 
@@ -368,81 +368,78 @@ export async function loadWorkspaceForServer(
     // Use lower concurrency (2 instead of maxConcurrency) to avoid saturating LSP connection
     // This allows hover requests to be interleaved with batch sends
     const batchSendConcurrency = Math.min(2, maxConcurrency);
-    yield* _(
-      Effect.withSpan('workspace.load.client.sendBatches', {
-        attributes: {
-          'workspace.batch_count': totalBatches,
-          'workspace.max_concurrency': batchSendConcurrency,
-        },
-      })(
-        Effect.forEach(
-          preparedBatches as readonly SendWorkspaceBatchParams[],
-          (batchParams, index) =>
-            Effect.withSpan('workspace.load.client.sendBatch', {
-              attributes: {
-                'workspace.batch_index': batchParams.batchIndex,
-                'workspace.batch_total': batchParams.totalBatches,
-                'workspace.file_count': batchParams.fileMetadata.length,
-                'workspace.compressed_chars': batchParams.compressedData.length,
-              },
-            })(
-              Effect.gen(function* () {
-                throwIfAborted();
-                // Yield before sending to allow event loop to process hover requests
-                yield* Effect.yieldNow();
-                throwIfAborted();
+    yield* Effect.withSpan('workspace.load.client.sendBatches', {
+      attributes: {
+        'workspace.batch_count': totalBatches,
+        'workspace.max_concurrency': batchSendConcurrency,
+      },
+    })(
+      Effect.forEach(
+        preparedBatches as readonly SendWorkspaceBatchParams[],
+        (batchParams, index) =>
+          Effect.withSpan('workspace.load.client.sendBatch', {
+            attributes: {
+              'workspace.batch_index': batchParams.batchIndex,
+              'workspace.batch_total': batchParams.totalBatches,
+              'workspace.file_count': batchParams.fileMetadata.length,
+              'workspace.compressed_chars': batchParams.compressedData.length,
+            },
+          })(
+            Effect.gen(function* () {
+              throwIfAborted();
+              // Yield before sending to allow event loop to process hover requests
+              yield* Effect.yieldNow;
+              throwIfAborted();
 
-                const tracedBatchParams =
-                  yield* injectTraceContextFromCurrentEffectSpan(
-                    batchParams as SendWorkspaceBatchParams &
-                      Record<string, unknown>,
-                  );
+              const tracedBatchParams =
+                yield* injectTraceContextFromCurrentEffectSpan(
+                  batchParams as SendWorkspaceBatchParams &
+                    Record<string, unknown>,
+                );
 
-                // Send as request - server stores and returns immediately
-                const result = yield* Effect.tryPromise({
-                  try: () =>
-                    languageClient.sendWorkspaceBatch(tracedBatchParams),
-                  catch: (err: unknown) =>
-                    new Error(
-                      `Failed to send batch ${batchParams.batchIndex + 1}: ${String(formattedError(err))}`,
-                    ),
+              // Send as request - server stores and returns immediately
+              const result = yield* Effect.tryPromise({
+                try: () => languageClient.sendWorkspaceBatch(tracedBatchParams),
+                catch: (err: unknown) =>
+                  new Error(
+                    `Failed to send batch ${batchParams.batchIndex + 1}: ${String(formattedError(err))}`,
+                  ),
+              });
+              throwIfAborted();
+
+              if (!result.success) {
+                logToOutputChannel(
+                  `⚠️ Batch ${batchParams.batchIndex + 1} failed: ${result.error ?? 'Unknown error'}`,
+                  'warning',
+                );
+              } else {
+                const receivedCount = result.receivedCount ?? '?';
+                const total = result.totalBatches ?? batchParams.totalBatches;
+                logToOutputChannel(
+                  `✅ Batch ${batchParams.batchIndex + 1}/${batchParams.totalBatches} stored ` +
+                    `(${receivedCount}/${total} received, ` +
+                    `${batchParams.fileMetadata.length} files)`,
+                  'debug',
+                );
+              }
+
+              // Update progress (LSP only — status bar shows phase message)
+              const sendProgress =
+                50 + Math.floor(((index + 1) / totalBatches) * 40);
+              if (workDoneToken) {
+                sendProgressNotification(languageClient, workDoneToken, {
+                  kind: 'report',
+                  message: `Sent batch ${index + 1}/${totalBatches}`,
+                  percentage: sendProgress,
                 });
-                throwIfAborted();
+              }
 
-                if (!result.success) {
-                  logToOutputChannel(
-                    `⚠️ Batch ${batchParams.batchIndex + 1} failed: ${result.error ?? 'Unknown error'}`,
-                    'warning',
-                  );
-                } else {
-                  const receivedCount = result.receivedCount ?? '?';
-                  const total = result.totalBatches ?? batchParams.totalBatches;
-                  logToOutputChannel(
-                    `✅ Batch ${batchParams.batchIndex + 1}/${batchParams.totalBatches} stored ` +
-                      `(${receivedCount}/${total} received, ` +
-                      `${batchParams.fileMetadata.length} files)`,
-                    'debug',
-                  );
-                }
-
-                // Update progress (LSP only — status bar shows phase message)
-                const sendProgress =
-                  50 + Math.floor(((index + 1) / totalBatches) * 40);
-                if (workDoneToken) {
-                  sendProgressNotification(languageClient, workDoneToken, {
-                    kind: 'report',
-                    message: `Sent batch ${index + 1}/${totalBatches}`,
-                    percentage: sendProgress,
-                  });
-                }
-
-                // Yield after each batch to allow hover requests to be processed
-                // Small delay helps prevent LSP connection saturation
-                yield* Effect.sleep(Duration.millis(10));
-              }),
-            ),
-          { concurrency: batchSendConcurrency }, // Lower concurrency to avoid blocking hover requests
-        ),
+              // Yield after each batch to allow hover requests to be processed
+              // Small delay helps prevent LSP connection saturation
+              yield* Effect.sleep(Duration.millis(10));
+            }),
+          ),
+        { concurrency: batchSendConcurrency }, // Lower concurrency to avoid blocking hover requests
       ),
     );
 
@@ -452,29 +449,30 @@ export async function loadWorkspaceForServer(
     );
 
     // Trigger processing of all stored batches
-    const processResult = yield* _(
-      Effect.withSpan('workspace.load.client.triggerServerProcessing', {
+    const processResult = yield* Effect.withSpan(
+      'workspace.load.client.triggerServerProcessing',
+      {
         attributes: {
           'workspace.batch_count': totalBatches,
           'workspace.file_count': validFiles.length,
         },
-      })(
-        Effect.gen(function* () {
-          const tracedProcessParams =
-            yield* injectTraceContextFromCurrentEffectSpan({
-              sessionId,
-              totalBatches,
-            });
-          return yield* Effect.tryPromise({
-            try: () =>
-              languageClient.processWorkspaceBatches(tracedProcessParams),
-            catch: (err: unknown) =>
-              new Error(
-                `Failed to trigger batch processing: ${String(formattedError(err))}`,
-              ),
+      },
+    )(
+      Effect.gen(function* () {
+        const tracedProcessParams =
+          yield* injectTraceContextFromCurrentEffectSpan({
+            sessionId,
+            totalBatches,
           });
-        }),
-      ),
+        return yield* Effect.tryPromise({
+          try: () =>
+            languageClient.processWorkspaceBatches(tracedProcessParams),
+          catch: (err: unknown) =>
+            new Error(
+              `Failed to trigger batch processing: ${String(formattedError(err))}`,
+            ),
+        });
+      }),
     );
     throwIfAborted();
 

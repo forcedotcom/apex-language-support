@@ -41,6 +41,15 @@ const BASE_CLIENT_CAPABILITIES: ClientCapabilities = {
     },
     configuration: true,
     workspaceFolders: true,
+    // W-23631139: mirrors what vscode-languageclient fills in, so test
+    // harnesses and non-VS Code clients advertise the file operations the
+    // server's workspace.fileOperations capability asks for.
+    fileOperations: {
+      dynamicRegistration: true,
+      didCreate: true,
+      didRename: true,
+      didDelete: true,
+    },
   },
   textDocument: {
     semanticTokens: {

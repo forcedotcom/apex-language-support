@@ -12,6 +12,8 @@ import type {
   CodeLens,
   CodeLensParams,
   Command,
+  CreateFilesParams,
+  DeleteFilesParams,
   CompletionItem,
   CompletionList,
   CompletionParams,
@@ -31,6 +33,7 @@ import type {
   PrepareRenameParams,
   PrepareRenameResult,
   ReferenceParams,
+  RenameFilesParams,
   RenameParams,
   SemanticTokens,
   SemanticTokensParams,
@@ -68,6 +71,14 @@ type DocumentEventParams = {
     readonly version?: number;
   };
   readonly text?: string;
+  /** Editor-session epoch stamped at receipt (see DocumentLifecycleState). */
+  readonly sessionEpoch?: number;
+};
+
+/** Outcome of a workspace file operation applied by the data owner. */
+export type FileOperationResult = {
+  readonly evictedUris: readonly string[];
+  readonly admittedUris: readonly string[];
 };
 
 type SemanticTokensDispatchParams = SemanticTokensParams & {
@@ -236,6 +247,21 @@ export type LSPDispatchRequest =
       readonly type: 'crossFileEnrichment';
       readonly params: { readonly textDocument: TextDocumentIdentifier };
       readonly result: { readonly resolved: true };
+    }
+  | {
+      readonly type: 'filesDeleted';
+      readonly params: DeleteFilesParams;
+      readonly result: FileOperationResult;
+    }
+  | {
+      readonly type: 'filesRenamed';
+      readonly params: RenameFilesParams;
+      readonly result: FileOperationResult;
+    }
+  | {
+      readonly type: 'filesCreated';
+      readonly params: CreateFilesParams;
+      readonly result: FileOperationResult;
     };
 
 type DispatchRequestFor<T extends LSPRequestType> = Extract<

@@ -10,6 +10,27 @@ import { Effect, Ref, Fiber, Duration } from 'effect';
 import type { Connection } from 'vscode-languageserver';
 
 /**
+ * A data-owner graph mutation that may change a document's semantic diagnostics.
+ * The revision is assigned at the coordinator invalidation boundary after an
+ * accepted data-owner graph commit.
+ */
+export interface SemanticDiagnosticInvalidation {
+  /**
+   * A document URI, or `apex://workspace-semantic-graph` when the data owner
+   * cannot narrow a graph-wide mutation to one dependent document.
+   */
+  readonly uri: string;
+  readonly documentVersion: number;
+  readonly graphRevision: number;
+  readonly reason:
+    | 'symbol-write-back'
+    | 'deferred-reference-drain'
+    | 'artifact-installation'
+    | 'validation-configuration-change';
+  readonly canAffectDiagnostics: boolean;
+}
+
+/**
  * Service that sends a debounced `workspace/diagnostic/refresh` to the client
  * after async enrichment completes, so the client re-pulls diagnostics with
  * fully enriched symbol tables.
@@ -34,15 +55,19 @@ export class DiagnosticRefreshService {
   private readonly debounceMs: number;
 
   // Effect-managed timer fiber — initialized synchronously at construction time
-  private readonly pendingFiber: Ref.Ref<Fiber.RuntimeFiber<
-    unknown,
-    unknown
-  > | null>;
+  private readonly pendingFiber: Ref.Ref<Fiber.Fiber<unknown, unknown> | null>;
+  private readonly openDocuments = new Set<string>();
+  private readonly diagnosedDocuments = new Set<string>();
+  private readonly pendingInvalidations = new Map<
+    string,
+    SemanticDiagnosticInvalidation
+  >();
+  private graphRevision = 0;
 
   private constructor(debounceMs = 250) {
     this.debounceMs = debounceMs;
     this.pendingFiber = Effect.runSync(
-      Ref.make<Fiber.RuntimeFiber<unknown, unknown> | null>(null),
+      Ref.make<Fiber.Fiber<unknown, unknown> | null>(null),
     );
   }
 
@@ -92,13 +117,89 @@ export class DiagnosticRefreshService {
    * Is a no-op when any guard condition is unmet.
    */
   signalEnrichmentComplete(): Effect.Effect<void, never, never> {
+    return this.requestRefresh();
+  }
+
+  /**
+   * Signal that workspace files were deleted or renamed (W-23631139). Files
+   * that depended on the removed types must re-pull diagnostics (pull model:
+   * nothing is published), so this asks the client to refresh. Shares the
+   * debounce and guards of {@link signalEnrichmentComplete}.
+   */
+  signalWorkspaceFilesChanged(): Effect.Effect<void, never, never> {
+    return this.requestRefresh();
+  }
+
+  /** Record that the client currently has an editor open for this document. */
+  markDocumentOpen(uri: string): void {
+    this.openDocuments.add(uri);
+  }
+
+  /** Remove a closed editor from the set used to gate future mutations. */
+  markDocumentClosed(uri: string): void {
+    this.openDocuments.delete(uri);
+  }
+
+  /**
+   * Record that the client has requested pull diagnostics for this document.
+   * A document remains eligible after close because its diagnostic result can
+   * remain visible until the client receives a refresh and re-pulls it.
+   */
+  markDiagnosticRequested(uri: string): void {
+    this.diagnosedDocuments.add(uri);
+  }
+
+  /**
+   * Central mutation boundary for semantic diagnostic invalidation. The LSP
+   * refresh itself is workspace-scoped, but retaining per-URI events lets us
+   * suppress mutations that cannot affect an open or diagnosed document.
+   */
+  invalidateSemanticDiagnostics(
+    event: Omit<SemanticDiagnosticInvalidation, 'graphRevision'>,
+  ): Effect.Effect<void, never, never> {
+    if (!this.isRefreshAvailable()) {
+      return Effect.logDebug(
+        `DiagnosticRefreshService: ignoring semantic mutation while refresh is unavailable for ${event.uri}`,
+      );
+    }
+
+    const hasObservedDocument =
+      this.openDocuments.size > 0 || this.diagnosedDocuments.size > 0;
+    const isWorkspaceMutation = event.uri === 'apex://workspace-semantic-graph';
+    const isObserved = isWorkspaceMutation
+      ? hasObservedDocument
+      : this.openDocuments.has(event.uri) ||
+        this.diagnosedDocuments.has(event.uri);
+    if (!event.canAffectDiagnostics || !isObserved) {
+      return Effect.logDebug(
+        `DiagnosticRefreshService: ignoring unobserved semantic mutation for ${event.uri}`,
+      );
+    }
+
+    this.pendingInvalidations.set(event.uri, {
+      ...event,
+      graphRevision: ++this.graphRevision,
+    });
+    return this.requestRefresh();
+  }
+
+  /** Test-only visibility into mutations waiting for the debounced refresh. */
+  getPendingInvalidations(): readonly SemanticDiagnosticInvalidation[] {
+    return [...this.pendingInvalidations.values()];
+  }
+
+  private isRefreshAvailable(): boolean {
+    return (
+      this.connection !== null &&
+      this.diagnosticsEnabled &&
+      this.clientSupportsRefresh
+    );
+  }
+
+  private requestRefresh(): Effect.Effect<void, never, never> {
     const self = this;
     return Effect.gen(function* () {
-      if (
-        !self.connection ||
-        !self.diagnosticsEnabled ||
-        !self.clientSupportsRefresh
-      ) {
+      if (!self.isRefreshAvailable()) {
         yield* Effect.logDebug(
           'DiagnosticRefreshService: skipping refresh ' +
             `(connected=${!!self.connection}, ` +
@@ -121,13 +222,18 @@ export class DiagnosticRefreshService {
             try: () =>
               Promise.resolve(self.connection?.languages.diagnostics.refresh()),
             catch: () => undefined,
-          }).pipe(Effect.catchAll(() => Effect.void)),
+          }).pipe(Effect.catch(() => Effect.void)),
         ),
-        // Clear the ref once the timer fires
+        // Clear the ref once the timer fires.
+        Effect.andThen(
+          Effect.sync(() => {
+            self.pendingInvalidations.clear();
+          }),
+        ),
         Effect.andThen(Ref.set(self.pendingFiber, null)),
       );
 
-      const fiber = yield* Effect.forkDaemon(timerEffect);
+      const fiber = yield* Effect.forkDetach(timerEffect);
       yield* Ref.set(self.pendingFiber, fiber);
 
       yield* Effect.logDebug(

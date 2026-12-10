@@ -17,11 +17,11 @@ import { Schema } from 'effect';
  * same request and result schemas.
  */
 
-export const CompilationDetailLevel = Schema.Literal(
+export const CompilationDetailLevel = Schema.Literals([
   'public-api',
   'private',
   'full',
-);
+]);
 export type CompilationDetailLevel = Schema.Schema.Type<
   typeof CompilationDetailLevel
 >;
@@ -52,7 +52,7 @@ export const SerializedCompilationSymbolTable = Schema.Struct({
     fileUri: Schema.String,
     documentVersion: Schema.Number,
     hasErrors: Schema.optional(Schema.Boolean),
-    parseCompleteness: Schema.Literal('complete', 'incomplete', 'unknown'),
+    parseCompleteness: Schema.Literals(['complete', 'incomplete', 'unknown']),
   }),
   fileUri: Schema.String,
 });
@@ -91,42 +91,40 @@ export type CompileApexFileFailure = Schema.Schema.Type<
   typeof CompileApexFileFailure
 >;
 
-export class InitializeCompilationWorker extends Schema.TaggedRequest<InitializeCompilationWorker>()(
+export class InitializeCompilationWorker extends Schema.TaggedClass<InitializeCompilationWorker>()(
   'InitializeCompilationWorker',
   {
-    success: Schema.Struct({ ready: Schema.Literal(true) }),
-    failure: Schema.Struct({
-      _tag: Schema.Literal('InitializeCompilationWorkerError'),
-      message: Schema.String,
-    }),
-    payload: {
-      logLevel: Schema.optional(Schema.String),
-      projectNamespace: Schema.optional(Schema.String),
-    },
+    logLevel: Schema.optional(Schema.String),
+    projectNamespace: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = Schema.Struct({ ready: Schema.Literal(true) });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('InitializeCompilationWorkerError'),
+    message: Schema.String,
+  });
+}
 
-export class CompileApexFile extends Schema.TaggedRequest<CompileApexFile>()(
+export class CompileApexFile extends Schema.TaggedClass<CompileApexFile>()(
   'CompileApexFile',
   {
-    success: CompileApexFileSuccess,
-    failure: CompileApexFileFailure,
-    payload: {
-      uri: Schema.String,
-      content: Schema.String,
-      languageId: Schema.String,
-      version: Schema.Number,
-      detailLevel: CompilationDetailLevel,
-      collectReferences: Schema.Boolean,
-      traceContext: Schema.optional(Schema.String),
-    },
+    uri: Schema.String,
+    content: Schema.String,
+    languageId: Schema.String,
+    version: Schema.Number,
+    detailLevel: CompilationDetailLevel,
+    collectReferences: Schema.Boolean,
+    traceContext: Schema.optional(Schema.String),
   },
-) {}
+) {
+  static readonly success = CompileApexFileSuccess;
+  static readonly failure = CompileApexFileFailure;
+}
 
 export type CompilationWorkerRequest =
   InitializeCompilationWorker | CompileApexFile;
 
-export const CompilationWorkerRequests = Schema.Union(
+export const CompilationWorkerRequests = Schema.Union([
   InitializeCompilationWorker,
   CompileApexFile,
-);
+]);

@@ -8,7 +8,6 @@
 
 import type { Mock } from 'vitest';
 import { vi } from 'vitest';
-import { Effect } from 'effect';
 import { PrerequisiteEnrichmentService } from '../../src/services/PrerequisiteEnrichmentService';
 import {
   DiagnosticRefreshService,
@@ -75,7 +74,7 @@ describe('PrerequisiteEnrichmentService', () => {
     expect(refreshMock).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(300);
-    await Effect.runPromise(Effect.yieldNow());
+    await Promise.resolve();
 
     expect(refreshMock).toHaveBeenCalledTimes(1);
   });
@@ -94,7 +93,7 @@ describe('PrerequisiteEnrichmentService', () => {
     });
 
     vi.advanceTimersByTime(300);
-    await Effect.runPromise(Effect.yieldNow());
+    await Promise.resolve();
 
     expect(refreshMock).not.toHaveBeenCalled();
   });

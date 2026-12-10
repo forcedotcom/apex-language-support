@@ -119,10 +119,10 @@ export interface ValidatorRegistryService {
 /**
  * ValidatorRegistry Service tag for dependency injection
  */
-export class ValidatorRegistry extends Context.Tag('ValidatorRegistry')<
+export class ValidatorRegistry extends Context.Service<
   ValidatorRegistry,
   ValidatorRegistryService
->() {}
+>()('ValidatorRegistry') {}
 
 /**
  * Check if a symbol table is for a standard Apex library file
@@ -203,14 +203,15 @@ class ValidatorRegistryImpl implements ValidatorRegistryService {
   private validators: Map<string, ValidatorRegistration> = new Map();
 
   register(validator: Validator): Effect.Effect<void, ValidationError> {
-    return Effect.gen(this, function* () {
-      if (this.validators.has(validator.id)) {
+    const registry = this;
+    return Effect.gen(function* () {
+      if (registry.validators.has(validator.id)) {
         yield* Effect.logDebug(
           `Validator ${validator.id} already registered, replacing`,
         );
       }
 
-      this.validators.set(validator.id, {
+      registry.validators.set(validator.id, {
         validator,
         tier: validator.tier,
         priority: validator.priority,
@@ -254,7 +255,8 @@ class ValidatorRegistryImpl implements ValidatorRegistryService {
     symbolTable: SymbolTable,
     options: ValidationOptions,
   ): Effect.Effect<ReadonlyArray<ValidationResult>, ValidationError, any> {
-    return Effect.gen(this, function* () {
+    const registry = this;
+    return Effect.gen(function* () {
       // Short-circuit: Skip validation for standard library files
       // Built-in classes (String, Integer, etc.) are merged into StandardApexLibrary
       // and get apexlib:// URIs, so they're covered by isStandardApexUri()
@@ -265,7 +267,7 @@ class ValidatorRegistryImpl implements ValidatorRegistryService {
         return [];
       }
 
-      const validators = yield* this.getValidatorsByTier(tier);
+      const validators = yield* registry.getValidatorsByTier(tier);
 
       yield* Effect.logDebug(
         `Running ${validators.length} validators for tier ${tier}`,
@@ -331,7 +333,7 @@ class ValidatorRegistryImpl implements ValidatorRegistryService {
 
             // Wrap validator execution with error handling
             const result = yield* validator.validate(symbolTable, options).pipe(
-              Effect.catchAll((error) =>
+              Effect.catch((error) =>
                 Effect.gen(function* () {
                   yield* Effect.logError(
                     `Validator ${validator.name} failed: ${error.message}`,

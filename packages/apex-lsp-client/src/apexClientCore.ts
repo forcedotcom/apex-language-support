@@ -6,7 +6,7 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import { Effect, Exit, Option, Ref, Runtime, Scope } from 'effect';
+import { Effect, Exit, Option, Ref, Scope, Semaphore } from 'effect';
 import {
   DEFAULT_APEX_SETTINGS,
   getClientCapabilitiesForMode,
@@ -228,10 +228,9 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
   connection: RpcConnection,
   options: ApexClientCoreOptions,
 ) {
-  // Capture the surrounding runtime (carries the provided logger Layer + Scope)
-  // so the boundary closures run their child effects with the SAME runtime
-  // rather than spawning a fresh, layer-less one.
-  const runtime = yield* Effect.runtime();
+  // Capture the surrounding context (carries the provided logger Layer + Scope)
+  // so boundary closures run their child effects with the same services.
+  const context = yield* Effect.context();
 
   // --- mutable state lives here, never as class fields ---
   const disposedRef = yield* Ref.make(false);
@@ -261,7 +260,7 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
     method: string,
     params?: unknown,
   ): Promise<R> => {
-    const middlewares = Runtime.runSync(runtime)(Ref.get(middlewareRef));
+    const middlewares = Effect.runSyncWith(context)(Ref.get(middlewareRef));
     return composeRequestChain<unknown, R>(
       middlewares,
       (p) => connection.sendRequest<R>(method, p),
@@ -279,7 +278,7 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
     method: string,
     params?: unknown,
   ): void => {
-    const middlewares = Runtime.runSync(runtime)(Ref.get(middlewareRef));
+    const middlewares = Effect.runSyncWith(context)(Ref.get(middlewareRef));
     composeNotificationChain<unknown>(
       middlewares,
       (p) => {
@@ -300,7 +299,7 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
     rawHandler: (params: unknown) => unknown | Promise<unknown>,
   ): Disposable =>
     connection.onRequest(method, (params: unknown) => {
-      const middlewares = Runtime.runSync(runtime)(Ref.get(middlewareRef));
+      const middlewares = Effect.runSyncWith(context)(Ref.get(middlewareRef));
       return composeRequestChain<unknown, unknown>(
         middlewares,
         (p) => Promise.resolve(rawHandler(p)),
@@ -322,7 +321,7 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
     rawHandler: (params: unknown) => void,
   ): Disposable =>
     connection.onNotification(method, (params: unknown) => {
-      const middlewares = Runtime.runSync(runtime)(Ref.get(middlewareRef));
+      const middlewares = Effect.runSyncWith(context)(Ref.get(middlewareRef));
       composeNotificationChain<unknown>(
         middlewares,
         (p) => rawHandler(p),
@@ -339,14 +338,14 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
     method: string,
     params?: unknown,
   ): Promise<R> => {
-    if (Runtime.runSync(runtime)(Ref.get(disposedRef))) {
+    if (Effect.runSyncWith(context)(Ref.get(disposedRef))) {
       return Promise.reject(new ApexClientDisposedError('request'));
     }
     return sendRequestThroughChain<R>(method, params);
   };
 
   const guardedSendNotification = (method: string, params?: unknown): void => {
-    if (Runtime.runSync(runtime)(Ref.get(disposedRef))) {
+    if (Effect.runSyncWith(context)(Ref.get(disposedRef))) {
       throw new ApexClientDisposedError('notify');
     }
     sendNotificationThroughChain(method, params);
@@ -362,7 +361,7 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
     registerIncomingNotification: _registerIncomingNotification,
     cleanupRef,
     disposedRef,
-    runtime,
+    context,
   });
 
   // Register handler/middleware cleanup LAST so LIFO runs it FIRST (before the
@@ -407,7 +406,7 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
       provider: undefined,
       revision: 0,
     });
-  const initMutex = yield* Effect.makeSemaphore(1);
+  const initMutex = yield* Semaphore.make(1);
 
   const runInitialize = (
     settings: ApexLanguageServerSettings,
@@ -506,15 +505,15 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
     settings: ApexLanguageServerSettings,
     params?: ApexClientInitializeParams,
   ): Promise<InitializeResult> =>
-    Runtime.runPromise(runtime)(
+    Effect.runPromiseWith(context)(
       ensureNotDisposed('initialize').pipe(
-        Effect.zipRight(runInitialize(settings, params)),
+        Effect.andThen(runInitialize(settings, params)),
       ),
     );
 
   const getFeatureState = (feature: string): ApexServerFeatureState =>
     getServerFeatureState(
-      Runtime.runSync(runtime)(Ref.get(featureStatesRef)),
+      Effect.runSyncWith(context)(Ref.get(featureStatesRef)),
       feature,
     );
 
@@ -529,9 +528,8 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
           }
         | undefined
     )?.featureStateProvider;
-    Runtime.runSync(runtime)(Ref.set(featureStatesRef, featureStates));
-    Runtime.runSync(
-      runtime,
+    Effect.runSyncWith(context)(Ref.set(featureStatesRef, featureStates));
+    Effect.runSyncWith(context)(
       Ref.update(semanticTokensProviderRef, (state) =>
         nextSemanticTokensProviderState(state, semanticTokensProvider),
       ),
@@ -539,13 +537,13 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
   };
 
   const getNegotiatedSemanticTokensProvider = (): SemanticTokensProviderState =>
-    Runtime.runSync(runtime)(Ref.get(semanticTokensProviderRef));
+    Effect.runSyncWith(context)(Ref.get(semanticTokensProviderRef));
 
   // Idempotent shutdown: shutdown request then exit notification, sequentially.
   // Memoizes success only (same rationale as initialize) and serializes via a
   // mutex.
   const shutdownDoneRef = yield* Ref.make(false);
-  const shutdownMutex = yield* Effect.makeSemaphore(1);
+  const shutdownMutex = yield* Semaphore.make(1);
 
   const runShutdown = shutdownMutex
     .withPermits(1)(
@@ -563,18 +561,18 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
     .pipe(Effect.withSpan('ApexClientCore.shutdown'));
 
   const shutdown = (): Promise<void> =>
-    Runtime.runPromise(runtime)(
-      ensureNotDisposed('shutdown').pipe(Effect.zipRight(runShutdown)),
+    Effect.runPromiseWith(context)(
+      ensureNotDisposed('shutdown').pipe(Effect.andThen(runShutdown)),
     );
 
   const use = (mw: ApexClientMiddleware): Disposable => {
-    if (Runtime.runSync(runtime)(Ref.get(disposedRef))) {
+    if (Effect.runSyncWith(context)(Ref.get(disposedRef))) {
       throw new ApexClientDisposedError('register middleware');
     }
-    Runtime.runSync(runtime)(Ref.update(middlewareRef, (ms) => [...ms, mw]));
+    Effect.runSyncWith(context)(Ref.update(middlewareRef, (ms) => [...ms, mw]));
     return {
       dispose: () => {
-        Runtime.runSync(runtime)(
+        Effect.runSyncWith(context)(
           Ref.update(middlewareRef, (ms) => ms.filter((m) => m !== mw)),
         );
       },
@@ -586,7 +584,7 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
    * middleware chain. Guards against use-after-dispose.
    */
   const request = <R>(method: string, params?: unknown): Promise<R> => {
-    if (Runtime.runSync(runtime)(Ref.get(disposedRef))) {
+    if (Effect.runSyncWith(context)(Ref.get(disposedRef))) {
       return Promise.reject(new ApexClientDisposedError('request'));
     }
     return sendRequestThroughChain<R>(method, params);
@@ -597,7 +595,7 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
    * middleware chain (synchronous per D2). Guards against use-after-dispose.
    */
   const notify = (method: string, params?: unknown): void => {
-    if (Runtime.runSync(runtime)(Ref.get(disposedRef))) {
+    if (Effect.runSyncWith(context)(Ref.get(disposedRef))) {
       throw new ApexClientDisposedError('notify');
     }
     sendNotificationThroughChain(method, params);
@@ -609,7 +607,7 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
    * process is responsive. Guards against use-after-dispose.
    */
   const ping = (): Promise<PingResponse> => {
-    if (Runtime.runSync(runtime)(Ref.get(disposedRef))) {
+    if (Effect.runSyncWith(context)(Ref.get(disposedRef))) {
       return Promise.reject(new ApexClientDisposedError('ping'));
     }
     return sendRequestThroughChain<PingResponse>('$/ping', undefined);
@@ -630,10 +628,10 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
     });
 
   // `Ref.get` is synchronous, so the disposed state can be read at the boundary
-  // with `Runtime.runSync` — `isDisposed()` stays a plain `boolean` (matching
+  // with `Effect.runSyncWith` — `isDisposed()` stays a plain `boolean` (matching
   // the shared `ClientInterface` contract) while the state still lives in a Ref.
   const isDisposed = (): boolean =>
-    Runtime.runSync(runtime)(Ref.get(disposedRef));
+    Effect.runSyncWith(context)(Ref.get(disposedRef));
 
   return {
     initialize,

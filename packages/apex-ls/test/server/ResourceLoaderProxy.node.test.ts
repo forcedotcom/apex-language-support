@@ -14,10 +14,12 @@ import {
 } from '../../src/server/WorkerCoordinator';
 import { ResourceLoaderProxy } from '../../src/server/ResourceLoaderProxy';
 import { Effect, Exit, Scope } from 'effect';
-import type { LoggerInterface } from '@salesforce/apex-lsp-shared';
+import type { LoggerInterface, WorkerRole } from '@salesforce/apex-lsp-shared';
 import type { WorkerTopology } from '../../src/server/WorkerCoordinator';
 
 const WORKER_ENTRY = path.resolve(__dirname, '../../dist/worker.platform.js');
+const workerLayerFactory = (role: WorkerRole) =>
+  makeNodeWorkerLayer(WORKER_ENTRY, { workerData: { role } });
 
 function createSpyLogger(): LoggerInterface {
   const noop = () => {};
@@ -34,7 +36,7 @@ function createSpyLogger(): LoggerInterface {
 describe('ResourceLoaderProxy (Step 9)', () => {
   let topology: WorkerTopology;
   let logger: LoggerInterface;
-  let scope: Scope.CloseableScope;
+  let scope: Scope.Closeable;
 
   beforeAll(async () => {
     logger = createSpyLogger();
@@ -44,8 +46,9 @@ describe('ResourceLoaderProxy (Step 9)', () => {
         poolSize: 1,
         enableResourceLoader: true,
         logger,
+        workerLayerFactory,
       });
-    }).pipe(Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+    });
 
     topology = await Effect.runPromise(
       Effect.provideService(program, Scope.Scope, scope),
@@ -65,7 +68,7 @@ describe('ResourceLoaderProxy (Step 9)', () => {
 
   it('reuses completed immutable stdlib loads across callers', async () => {
     const worker = topology.resourceLoader!;
-    const executeSpy = vi.spyOn(worker, 'executeEffect');
+    const executeSpy = vi.spyOn(worker, 'ResourceLoaderGetSymbolTable');
     const proxy = new ResourceLoaderProxy(worker, logger);
 
     const first = await proxy.getSymbolTable('System/String.cls');

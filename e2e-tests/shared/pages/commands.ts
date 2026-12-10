@@ -57,11 +57,10 @@ const executeCommand = async (
 
   await expect(widget).toBeVisible({ timeout: 5000 });
   await expect(input).toBeVisible({ timeout: 5000 });
-  await input.click({ timeout: 5000 });
   await expect(input).toHaveValue(/^>/, { timeout: 5000 });
 
   await page.keyboard.press('End');
-  await input.pressSequentially(command, { delay: 5 });
+  await page.keyboard.type(command, { delay: 5 });
 
   await expect(widget.locator(QUICK_INPUT_LIST_ROW).first()).toBeAttached({
     timeout: 10_000,

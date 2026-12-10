@@ -11,13 +11,17 @@ import type { CodeLensCallbackRegistry } from '@salesforce/apex-lsp-client/codeL
 import type * as vscode from 'vscode';
 import { formattedError } from '@salesforce/apex-lsp-shared';
 import { logToOutputChannel } from './logging';
+import type { WorkspaceFileSyncMiddleware } from './workspaceFileSync';
 
 export const createLanguageClientMiddleware = (
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
+  workspaceFileSync?: WorkspaceFileSyncMiddleware,
 ): NonNullable<LanguageClientOptions['middleware']> => ({
   ...createCodeLensMiddleware(codeLensCallbacks),
   ...createHoverMiddleware(),
   ...createHoverRequestLoggingMiddleware(),
+  // W-23631139: push renamed / created / closed Apex files' on-disk text.
+  ...workspaceFileSync,
 });
 
 const createCodeLensMiddleware = (

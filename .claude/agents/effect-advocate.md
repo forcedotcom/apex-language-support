@@ -26,7 +26,7 @@ Per finding: file:line, smell, Effect replacement, citation. Severity: `must` (a
 - **`null`/`undefined` in domain types or "missing" sentinels** → `Option<T>`. Tell: `?:` field + downstream `if (x)`.
 - **`if/else` or `switch` on tagged union** → `Match.type<T>().pipe(Match.tag(...), Match.exhaustive)` or `Effect.match` / `Option.match`.
 - **Hand-rolled retry** (`for`/`while`/recursion + `setTimeout`) → `Effect.retry` + `Schedule.exponential` / `Schedule.recurs` / `Schedule.intersect`.
-- **Hand-rolled timeouts** (`Promise.race` + `setTimeout`) → `Effect.timeout` / `Effect.timeoutFail`.
+- **Hand-rolled timeouts** (`Promise.race` + `setTimeout`) → `Effect.timeout` / `Effect.timeoutOrElse`.
 - **AbortController inside Effect** → `Effect.interruptible` / fiber interruption / `Effect.race`.
 - **Cache** (Map + manual TTL) → `Cache.make` / `Effect.cached` / `Effect.cachedWithTTL`.
 - **In-flight dedup** (Map of pending Promises) → `Effect.cachedFunction` / `RequestResolver`.

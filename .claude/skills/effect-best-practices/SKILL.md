@@ -587,4 +587,5 @@ For detailed patterns, consult these reference files in the `references/` direct
 - `effect-atom-patterns.md` - Atom, families, React hooks, Result handling
 - `anti-patterns.md` - Complete list of forbidden patterns
 - `observability-patterns.md` - Logging, metrics, config patterns
-- `effect-llm.md` - Full Effect developer documentation (LLM-oriented reference)
+- `effect-llm.md` - Legacy Effect v3 documentation snapshot. Do not use it for
+  Effect 4 APIs; prefer the maintained references above and current Effect docs.

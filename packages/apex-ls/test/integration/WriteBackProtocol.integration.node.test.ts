@@ -22,6 +22,7 @@ import {
   initializeTopology,
   makeNodeWorkerLayer,
 } from '../../src/server/WorkerCoordinator';
+import type { WorkerRole } from '@salesforce/apex-lsp-shared';
 import {
   DispatchDocumentOpen,
   UpdateSymbolSubset,
@@ -30,6 +31,10 @@ import {
 import { Effect } from 'effect';
 
 const WORKER_ENTRY = path.resolve(__dirname, '../../dist/worker.platform.js');
+const workerLayerFactory = (role: WorkerRole) =>
+  makeNodeWorkerLayer(WORKER_ENTRY, {
+    workerData: { role },
+  });
 
 // Sample Apex class for testing
 const SAMPLE_APEX_CLASS = `public class TestClass {
@@ -61,10 +66,11 @@ describe('WriteBackProtocol Integration Tests', () => {
         poolSize: 1,
         enableResourceLoader: false,
         logger,
+        workerLayerFactory,
       });
 
       // Open document version 1
-      yield* topology.dataOwner.executeEffect(
+      yield* topology.dataOwner.DispatchDocumentOpen(
         new DispatchDocumentOpen({
           uri: TEST_URI,
           languageId: 'apex',
@@ -75,7 +81,7 @@ describe('WriteBackProtocol Integration Tests', () => {
 
       // Simulate document change to version 2
       const changedContent = SAMPLE_APEX_CLASS + '\n// Comment added\n';
-      yield* topology.dataOwner.executeEffect(
+      yield* topology.dataOwner.DispatchDocumentOpen(
         new DispatchDocumentOpen({
           uri: TEST_URI,
           languageId: 'apex',
@@ -85,7 +91,7 @@ describe('WriteBackProtocol Integration Tests', () => {
       );
 
       // Try to write back enriched symbols for version 1 (stale)
-      const updateResult = yield* topology.dataOwner.executeEffect(
+      const updateResult = yield* topology.dataOwner.UpdateSymbolSubset(
         new UpdateSymbolSubset({
           uri: TEST_URI,
           documentVersion: 1, // Stale version
@@ -114,7 +120,7 @@ describe('WriteBackProtocol Integration Tests', () => {
         () =>
           `Stale write-back correctly rejected: versionMismatch=${updateResult.versionMismatch}`,
       );
-    }).pipe(Effect.scoped, Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+    }).pipe(Effect.scoped);
 
     await Effect.runPromise(program);
   }, 120_000);
@@ -125,10 +131,11 @@ describe('WriteBackProtocol Integration Tests', () => {
         poolSize: 1,
         enableResourceLoader: false,
         logger,
+        workerLayerFactory,
       });
 
       // Open document (storage-only, no compilation on data-owner)
-      yield* topology.dataOwner.executeEffect(
+      yield* topology.dataOwner.DispatchDocumentOpen(
         new DispatchDocumentOpen({
           uri: TEST_URI,
           languageId: 'apex',
@@ -150,7 +157,7 @@ describe('WriteBackProtocol Integration Tests', () => {
       };
 
       // First write-back at public-api should succeed (no prior level)
-      const firstResult = yield* topology.dataOwner.executeEffect(
+      const firstResult = yield* topology.dataOwner.UpdateSymbolSubset(
         new UpdateSymbolSubset({
           uri: TEST_URI,
           documentVersion: 1,
@@ -162,7 +169,7 @@ describe('WriteBackProtocol Integration Tests', () => {
       expect(firstResult.accepted).toBe(true);
 
       // Second write-back at same level should be rejected
-      const updateResult = yield* topology.dataOwner.executeEffect(
+      const updateResult = yield* topology.dataOwner.UpdateSymbolSubset(
         new UpdateSymbolSubset({
           uri: TEST_URI,
           documentVersion: 1,
@@ -181,7 +188,7 @@ describe('WriteBackProtocol Integration Tests', () => {
         () =>
           `Same-level write-back correctly rejected: accepted=${updateResult.accepted}`,
       );
-    }).pipe(Effect.scoped, Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+    }).pipe(Effect.scoped);
 
     await Effect.runPromise(program);
   }, 120_000);

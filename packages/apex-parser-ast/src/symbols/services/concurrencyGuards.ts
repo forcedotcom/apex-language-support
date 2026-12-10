@@ -37,10 +37,10 @@ export interface ConcurrencyGuardsShape {
   readonly removeInFlightStdlibHydration: (name: string) => Effect.Effect<void>;
 }
 
-export class ConcurrencyGuards extends Context.Tag('ConcurrencyGuards')<
+export class ConcurrencyGuards extends Context.Service<
   ConcurrencyGuards,
   ConcurrencyGuardsShape
->() {}
+>()('ConcurrencyGuards') {}
 
 /** Shim Layer that delegates to existing Set/Map fields */
 export const concurrencyGuardsShim = (

@@ -371,11 +371,10 @@ export const triggerHover = async (
     // LSP hover can take time to resolve; wait before checking for widget
     await page.waitForTimeout(800 * waitMultiplier);
 
-    // Monaco keeps hidden hover widgets in inactive editor instances. Waiting
-    // globally can therefore report a stale tooltip or block on the first
-    // hidden widget while the active editor has a visible hover.
-    const combinedSelector =
-      '.editor-group-container.active .monaco-editor:visible .monaco-hover:visible';
+    // Hidden hover widgets from inactive editors remain in the DOM; target
+    // only a visible hover and avoid depending on VS Code's active-editor
+    // wrapper, which varies across Web workbench layouts.
+    const combinedSelector = '.monaco-hover:visible';
     try {
       await page.waitForSelector(combinedSelector, {
         state: 'visible',

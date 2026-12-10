@@ -33,7 +33,7 @@ export const AllPrioritiesWithCritical: readonly number[] = [
 ] as const;
 
 export interface ScheduledTask<A = never, E = never, R = never> {
-  readonly fiber: Effect.Effect<Fiber.RuntimeFiber<A, E>, E, R>;
+  readonly fiber: Effect.Effect<Fiber.Fiber<A, E>, E, R>;
   readonly requestType?: string;
 }
 
@@ -105,7 +105,7 @@ export interface PrioritySchedulerConfigShape {
 export interface QueuedItem<A = never, E = never, R = never> {
   readonly id: string;
   readonly eff: Effect.Effect<A, E, R>;
-  readonly fiberDeferred: Deferred.Deferred<Fiber.RuntimeFiber<A, E>, E>;
+  readonly fiberDeferred: Deferred.Deferred<Fiber.Fiber<A, E>, E>;
   readonly requestType?: string;
 }
 
@@ -159,8 +159,8 @@ export interface SchedulerUtilsInitializedState {
   readonly scheduler: PriorityScheduler;
   // Persistent scope that keeps the scheduler alive across calls
   // This ensures singleton behavior for the scoped layer
-  // Must be CloseableScope (from Scope.make()) so it can be closed during shutdown
-  readonly scope: Scope.CloseableScope;
+  // Must be Closeable (from Scope.make()) so it can be closed during shutdown
+  readonly scope: Scope.Closeable;
 }
 
 export type SchedulerUtilsState =

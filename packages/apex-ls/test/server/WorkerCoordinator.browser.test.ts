@@ -8,27 +8,21 @@
 
 import { vi } from 'vitest';
 import { makeBrowserWorkerLayerFactory } from '../../src/server/WorkerCoordinator';
-import { Effect, Layer } from 'effect';
 
 describe('browser worker layer factory', () => {
   const workerUrl = 'https://example.test/dist/worker.platform.web.js';
   const originalFetch = globalThis.fetch;
-  const originalCreateObjectUrl = URL.createObjectURL;
-  const originalRevokeObjectUrl = URL.revokeObjectURL;
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    URL.createObjectURL = originalCreateObjectUrl;
-    URL.revokeObjectURL = originalRevokeObjectUrl;
     vi.restoreAllMocks();
   });
 
-  it('loads one common bundle before exposing role-specific layers', async () => {
+  it('checks the worker bundle before exposing role-specific layers', async () => {
     globalThis.fetch = vi.fn().mockResolvedValueOnce({
       ok: true,
       text: async () => '/* worker */',
     }) as typeof fetch;
-    URL.createObjectURL = vi.fn().mockReturnValueOnce('blob:worker');
 
     const factory = await makeBrowserWorkerLayerFactory(workerUrl, {
       compilationPoolSize: 3,
@@ -36,27 +30,23 @@ describe('browser worker layer factory', () => {
     });
 
     expect(globalThis.fetch).toHaveBeenNthCalledWith(1, workerUrl);
-    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
     expect(factory('dataOwner')).toBeDefined();
     expect(factory('lspRequest')).toBeDefined();
   });
 
-  it('revokes the common worker blob when the worker layer scope closes', async () => {
+  it('does not create a blob worker URL', async () => {
     globalThis.fetch = vi.fn().mockResolvedValueOnce({
       ok: true,
       text: async () => '/* worker */',
     }) as typeof fetch;
-    URL.createObjectURL = vi.fn().mockReturnValueOnce('blob:worker');
-    URL.revokeObjectURL = vi.fn();
-
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL');
     const factory = await makeBrowserWorkerLayerFactory(workerUrl, {
       compilationPoolSize: 1,
       compilationConcurrency: 1,
     });
 
-    await Effect.runPromise(Effect.scoped(Layer.build(factory('lspRequest'))));
-
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:worker');
+    expect(factory('lspRequest')).toBeDefined();
+    expect(createObjectUrl).not.toHaveBeenCalled();
   });
 
   it('fails topology preparation when the common bundle is unavailable', async () => {

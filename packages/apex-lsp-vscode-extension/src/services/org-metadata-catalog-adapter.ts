@@ -17,9 +17,9 @@ import type {
   OrgArtifactSearchResult,
   WorkspaceArtifactResolution,
 } from '@salesforce/apex-lsp-client';
+import { Data } from 'effect';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
-import type * as Stream from 'effect/Stream';
 import { runWithExtensionTracing } from '../observability/extensionTracing';
 import { getSalesforceServicesExtension } from './salesforce-services-extension';
 
@@ -70,11 +70,6 @@ export interface OrgMetadataCatalogServicesApi {
         readonly resultKinds: readonly ('component' | 'sobject')[];
       }) => Effect.Effect<readonly CatalogResult[], unknown, unknown>;
     };
-    readonly TargetOrgRef?: () => Effect.Effect<
-      { readonly changes: Stream.Stream<unknown, unknown> },
-      unknown,
-      unknown
-    >;
   };
 }
 
@@ -95,8 +90,8 @@ export const vscodeServicesApiProvider: ServicesApiProvider = {
     Effect.gen(function* () {
       const extension = yield* Effect.sync(getSalesforceServicesExtension);
       if (!extension) {
-        return yield* Effect.fail(
-          new Error('Salesforce services extension is not installed'),
+        return yield* new OrgMetadataCatalogUnavailableError(
+          { message: 'Salesforce services extension is not installed' },
         );
       }
       const api = extension.isActive
@@ -151,7 +146,7 @@ export class OrgMetadataCatalogAdapter {
       this.find([identifierForRequest(request)]),
     ).pipe(
       Effect.map((results) => toSearchResult(request, results)),
-      Effect.catchAll((error) =>
+      Effect.catch((error) =>
         Effect.succeed(
           error instanceof OrgMetadataCatalogUnavailableError ||
             errorMessage(error) === 'OrgMetadataCatalog.find is unavailable'
@@ -167,7 +162,11 @@ export class OrgMetadataCatalogAdapter {
   ): Promise<readonly CatalogResult[]> {
     const api = await Effect.runPromise(this.provider.getServicesApi());
     const find = api.services.OrgMetadataCatalog?.find;
-    if (!find) throw new OrgMetadataCatalogUnavailableError();
+    if (!find) {
+      throw new OrgMetadataCatalogUnavailableError({
+        message: 'OrgMetadataCatalog.find is unavailable',
+      });
+    }
     const catalogFind = find({
       evidence: identifiers.map(evidenceForIdentifier),
       resultKinds: ['component', 'sobject'],
@@ -189,11 +188,9 @@ export class OrgMetadataCatalogAdapter {
   }
 }
 
-class OrgMetadataCatalogUnavailableError extends Error {
-  constructor() {
-    super('OrgMetadataCatalog.find is unavailable');
-  }
-}
+class OrgMetadataCatalogUnavailableError extends Data.TaggedError(
+  'OrgMetadataCatalogUnavailableError',
+)<{ readonly message: string }> {}
 
 function errorMessage(error: unknown): string | undefined {
   if (error instanceof Error) return error.message;

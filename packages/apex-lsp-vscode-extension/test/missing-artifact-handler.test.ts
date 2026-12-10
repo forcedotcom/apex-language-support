@@ -25,12 +25,13 @@ const context = { subscriptions: [] } as unknown as vscode.ExtensionContext;
 function params(
   identifiers: FindMissingArtifactParams['identifiers'],
   mode: 'blocking' | 'background' = 'blocking',
+  requestKind: FindMissingArtifactParams['origin']['requestKind'] = 'definition',
 ): FindMissingArtifactParams {
   return {
     identifiers,
     origin: {
       uri: 'file:///workspace/Consumer.cls',
-      requestKind: 'definition',
+      requestKind,
     },
     mode,
     maxCandidatesToOpen: 10,
@@ -353,6 +354,93 @@ describe('handleFindMissingArtifact', () => {
       opened: ['sf-org-metadata:///ApexClass/billing.RemoteService.cls'],
     });
   });
+
+  it('does not show an Apex class resolved for a blocking hover request', async () => {
+    const harness = createDependencies((request) => ({
+      kind: 'not-found',
+      artifactKind: request.kind,
+      name: request.name,
+    }));
+    harness.workspaceResolve.mockResolvedValue(
+      new Map([
+        [
+          'apex-class:classa',
+          {
+            kind: 'source',
+            uri: 'file:///workspace/ClassA.cls',
+          },
+        ],
+      ]),
+    );
+
+    const ingestDocument = vi.fn();
+    await handleFindMissingArtifact(
+      params(
+        [{ name: 'ClassA', identifierType: 'apex-class' }],
+        'blocking',
+        'hover',
+      ),
+      context,
+      harness.dependencies,
+      ingestDocument,
+    );
+
+    expect(vscode.workspace.openTextDocument).toHaveBeenCalledTimes(1);
+    expect(vscode.window.showTextDocument).not.toHaveBeenCalled();
+    expect(ingestDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not show an org Apex class resolved for a blocking hover request', async () => {
+    const harness = createDependencies((request) => ({
+      kind: 'apex-source',
+      uri: `sf-org-metadata:///ApexClass/${request.name}.cls`,
+    }));
+
+    await handleFindMissingArtifact(
+      params(
+        [{ name: 'RemoteClass', identifierType: 'apex-class' }],
+        'blocking',
+        'hover',
+      ),
+      context,
+      harness.dependencies,
+    );
+
+    expect(vscode.workspace.openTextDocument).toHaveBeenCalledTimes(1);
+    expect(vscode.window.showTextDocument).not.toHaveBeenCalled();
+  });
+
+  it('does not show an Apex class resolved for a blocking implementation request', async () => {
+    const harness = createDependencies((request) => ({
+      kind: 'not-found',
+      artifactKind: request.kind,
+      name: request.name,
+    }));
+    harness.workspaceResolve.mockResolvedValue(
+      new Map([
+        [
+          'apex-class:implementationclass',
+          {
+            kind: 'source',
+            uri: 'file:///workspace/ImplementationClass.cls',
+          },
+        ],
+      ]),
+    );
+
+    await handleFindMissingArtifact(
+      params(
+        [{ name: 'ImplementationClass', identifierType: 'apex-class' }],
+        'blocking',
+        'implementation',
+      ),
+      context,
+      harness.dependencies,
+    );
+
+    expect(vscode.window.showTextDocument).not.toHaveBeenCalled();
+  });
+
 
   it('keeps an untyped ambiguous identifier on the Apex-class branch', async () => {
     const harness = createDependencies((request) => ({

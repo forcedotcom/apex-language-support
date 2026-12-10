@@ -88,7 +88,8 @@
       "command": "tsc --build || tsc --build",
       "clean": "if-file-deleted",
       "dependencies": [
-        "precompile"
+        "precompile",
+        "../apex-lsp-shared:compile"
       ],
       "output": [
         "out/**"
@@ -121,6 +122,7 @@
       "command": "tsx esbuild.config.ts",
       "dependencies": [
         "compile:tsc",
+        "../apex-lsp-shared:compile",
         "generate:stdlib-cache"
       ],
       "output": [
@@ -217,7 +219,7 @@
     "@salesforce/apex-lsp-shared": "workspace:*",
     "antlr4": "4.13.2",
     "data-structure-typed": "^2.6.4",
-    "effect": "^3.22.4",
+    "effect": "^4.2.0",
     "fflate": "^0.8.3",
     "spark-md5": "^3.0.2"
   },

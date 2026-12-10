@@ -11,18 +11,18 @@ import {
   MessageChannel,
   Worker as NodeWorkerThread,
 } from 'node:worker_threads';
-import * as Worker from '@effect/platform/Worker';
 import * as NodeWorker from '@effect/platform-node/NodeWorker';
+import * as RpcClient from 'effect/rpc/RpcClient';
+import * as RpcWorker from 'effect/rpc/RpcWorker';
 import { Cause, Effect, Exit, Fiber } from 'effect';
 import {
   CompileApexFile,
   InitializeCompilationWorker,
-  type CompilationWorkerRequest,
 } from '@salesforce/apex-lsp-shared';
 import { reconstructCompiledSymbolTable } from '../../src/compiler/CompilationWorkerHandler';
+import { CompilationWorkerRpcGroup } from '../../src/compiler/CompilationWorkerRpc';
 import {
-  fromSerializedWorkerPool,
-  makeSerializedWorkerPoolReadiness,
+  fromCompilationWorkerRpcClient,
   withCompilationWorkerStartupTimeout,
 } from '../../src/compiler/CompilationWorkerPool';
 import { runWorkspaceCompilationPipeline } from '../../src/compiler/WorkspaceCompilationPipeline';
@@ -54,6 +54,32 @@ const spawnCompilerWorker = (): NodeWorkerThread => {
   return worker;
 };
 
+const makeCompilerRpcClient = (size = 1, concurrency = 1) =>
+  Effect.gen(function* () {
+    const protocol = yield* RpcClient.makeProtocolWorker({
+      size,
+      concurrency,
+    }).pipe(
+      Effect.provide(
+        RpcWorker.layerInitialMessage(
+          InitializeCompilationWorker,
+          Effect.succeed(
+            new InitializeCompilationWorker({ logLevel: 'error' }),
+          ),
+        ),
+      ),
+    );
+    const client = yield* RpcClient.make(CompilationWorkerRpcGroup).pipe(
+      Effect.provideService(RpcClient.Protocol, protocol),
+    );
+    yield* Effect.forEach(
+      Array.from({ length: size }),
+      () => client.InitializeCompilationWorker({ logLevel: 'error' }),
+      { concurrency: 'unbounded' },
+    );
+    return client;
+  });
+
 describe('dedicated Effect compilation worker', () => {
   it('fails pool acquisition when a backing worker cannot start', async () => {
     const missingWorkerEntry = path.resolve(
@@ -62,12 +88,7 @@ describe('dedicated Effect compilation worker', () => {
     );
     const program = Effect.scoped(
       withCompilationWorkerStartupTimeout(
-        Worker.makePoolSerialized<CompilationWorkerRequest>({
-          size: 1,
-          concurrency: 1,
-          initialMessage: () =>
-            new InitializeCompilationWorker({ logLevel: 'error' }),
-        }),
+        makeCompilerRpcClient(),
         () => 0,
         1,
         '100 millis',
@@ -83,25 +104,8 @@ describe('dedicated Effect compilation worker', () => {
 
   it('warms every configured worker and terminates them with the pool scope', async () => {
     const workers: NodeWorkerThread[] = [];
-    let initializedWorkers = 0;
     const program = Effect.scoped(
-      Effect.gen(function* () {
-        const readiness = yield* makeSerializedWorkerPoolReadiness(2);
-        const _pool =
-          yield* Worker.makePoolSerialized<CompilationWorkerRequest>({
-            size: 2,
-            concurrency: 1,
-            initialMessage: () =>
-              new InitializeCompilationWorker({ logLevel: 'error' }),
-            onCreate: (worker) =>
-              Effect.sync(() => {
-                initializedWorkers += 1;
-              }).pipe(Effect.zipRight(readiness.onCreate(worker))),
-          });
-
-        yield* readiness.awaitReady;
-        return initializedWorkers;
-      }),
+      makeCompilerRpcClient(2).pipe(Effect.as(2)),
     ).pipe(
       Effect.provide(
         NodeWorker.layer(() => {
@@ -121,17 +125,10 @@ describe('dedicated Effect compilation worker', () => {
     const workers: NodeWorkerThread[] = [];
     const program = Effect.scoped(
       Effect.gen(function* () {
-        const pool = yield* Worker.makePoolSerialized<CompilationWorkerRequest>(
-          {
-            size: 1,
-            concurrency: 1,
-            initialMessage: () =>
-              new InitializeCompilationWorker({ logLevel: 'error' }),
-          },
-        );
-        const requestFiber = yield* pool
-          .executeEffect(compileRequest('__hang__'))
-          .pipe(Effect.fork);
+        const client = yield* makeCompilerRpcClient();
+        const requestFiber = yield* client
+          .CompileApexFile(compileRequest('__hang__'))
+          .pipe(Effect.forkChild);
         yield* Effect.sleep('50 millis');
         yield* Effect.promise(() => workers[0].terminate());
         return yield* Fiber.await(requestFiber);
@@ -153,20 +150,14 @@ describe('dedicated Effect compilation worker', () => {
   it('releases the pool lease after interrupting an in-flight request', async () => {
     const program = Effect.scoped(
       Effect.gen(function* () {
-        const pool = yield* Worker.makePoolSerialized<CompilationWorkerRequest>(
-          {
-            size: 1,
-            concurrency: 1,
-            initialMessage: () =>
-              new InitializeCompilationWorker({ logLevel: 'error' }),
-          },
-        );
-        const requestFiber = yield* pool
-          .executeEffect(compileRequest('__hang__'))
-          .pipe(Effect.fork);
+        const client = yield* makeCompilerRpcClient();
+        const requestFiber = yield* client
+          .CompileApexFile(compileRequest('__hang__'))
+          .pipe(Effect.forkChild);
         yield* Effect.sleep('50 millis');
-        const interrupted = yield* Fiber.interrupt(requestFiber);
-        const nextResult = yield* pool.executeEffect(
+        yield* Fiber.interrupt(requestFiber);
+        const interrupted = yield* Fiber.await(requestFiber);
+        const nextResult = yield* client.CompileApexFile(
           compileRequest(
             'public class LifecycleFixture { public void ready() {} }',
             2,
@@ -183,7 +174,7 @@ describe('dedicated Effect compilation worker', () => {
     const { interrupted, nextResult } = await Effect.runPromise(program);
     expect(Exit.isFailure(interrupted)).toBe(true);
     if (Exit.isFailure(interrupted)) {
-      expect(Cause.isInterruptedOnly(interrupted.cause)).toBe(true);
+      expect(Cause.hasInterruptsOnly(interrupted.cause)).toBe(true);
     }
     expect(nextResult.version).toBe(2);
     expect(nextResult.metrics.symbolCount).toBeGreaterThan(0);
@@ -194,15 +185,8 @@ describe('dedicated Effect compilation worker', () => {
     const source = 'public class LifecycleFixture { public void ready() {} }';
     const program = Effect.scoped(
       Effect.gen(function* () {
-        const pool = yield* Worker.makePoolSerialized<CompilationWorkerRequest>(
-          {
-            size: 1,
-            concurrency: 1,
-            initialMessage: () =>
-              new InitializeCompilationWorker({ logLevel: 'error' }),
-          },
-        );
-        const compilationPool = fromSerializedWorkerPool(pool, 1, 1);
+        const client = yield* makeCompilerRpcClient();
+        const compilationPool = fromCompilationWorkerRpcClient(client, 1, 1);
         const workspace = yield* runWorkspaceCompilationPipeline({
           entries: [
             compileRequest(`__delay__${source}`, 1),
@@ -222,7 +206,7 @@ describe('dedicated Effect compilation worker', () => {
                 ),
               ),
           commit: (compiled) => Effect.succeed(compiled.version),
-        }).pipe(Effect.fork);
+        }).pipe(Effect.forkChild);
 
         yield* Effect.sleep('25 millis');
         const interactive = yield* compilationPool
@@ -231,7 +215,7 @@ describe('dedicated Effect compilation worker', () => {
             Effect.tap((result) =>
               Effect.sync(() => completionOrder.push(result.version)),
             ),
-            Effect.fork,
+            Effect.forkChild,
           );
 
         yield* Fiber.join(interactive);
@@ -251,25 +235,19 @@ describe('dedicated Effect compilation worker', () => {
     const source = 'public class LifecycleFixture { public void ready() {} }';
     const program = Effect.scoped(
       Effect.gen(function* () {
-        const pool = yield* Worker.makePoolSerialized<CompilationWorkerRequest>(
-          {
-            size: 1,
-            concurrency: 1,
-            initialMessage: () =>
-              new InitializeCompilationWorker({ logLevel: 'error' }),
-          },
-        );
-        const compilationPool = fromSerializedWorkerPool(pool, 1, 1);
+        const client = yield* makeCompilerRpcClient();
+        const compilationPool = fromCompilationWorkerRpcClient(client, 1, 1);
         const blocker = yield* compilationPool
           .execute(compileRequest('__hang__'), 'low')
-          .pipe(Effect.fork);
+          .pipe(Effect.forkChild);
         yield* Effect.sleep('50 millis');
         const queued = yield* compilationPool
           .execute(compileRequest(source, 2), 'high')
-          .pipe(Effect.fork);
+          .pipe(Effect.forkChild);
         yield* Effect.sleep('25 millis');
 
-        const queuedExit = yield* Fiber.interrupt(queued);
+        yield* Fiber.interrupt(queued);
+        const queuedExit = yield* Fiber.await(queued);
         yield* Fiber.interrupt(blocker);
         const nextResult = yield* compilationPool.execute(
           compileRequest(source, 3),
@@ -286,7 +264,7 @@ describe('dedicated Effect compilation worker', () => {
     const { queuedExit, nextResult } = await Effect.runPromise(program);
     expect(Exit.isFailure(queuedExit)).toBe(true);
     if (Exit.isFailure(queuedExit)) {
-      expect(Cause.isInterruptedOnly(queuedExit.cause)).toBe(true);
+      expect(Cause.hasInterruptsOnly(queuedExit.cause)).toBe(true);
     }
     expect(nextResult.version).toBe(3);
   }, 10_000);
@@ -294,16 +272,8 @@ describe('dedicated Effect compilation worker', () => {
   it('compiles and reconstructs a file across a real Node worker boundary', async () => {
     const program = Effect.scoped(
       Effect.gen(function* () {
-        const pool = yield* Worker.makePoolSerialized<CompilationWorkerRequest>(
-          {
-            size: 1,
-            concurrency: 1,
-            initialMessage: () =>
-              new InitializeCompilationWorker({ logLevel: 'error' }),
-          },
-        );
-
-        return yield* pool.executeEffect(
+        const client = yield* makeCompilerRpcClient();
+        return yield* client.CompileApexFile(
           new CompileApexFile({
             uri: 'file:///workspace/EffectWorkerFixture.cls',
             content:

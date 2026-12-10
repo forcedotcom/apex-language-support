@@ -39,7 +39,11 @@ import {
   RelationshipStats,
   PatternAnalysis,
 } from '../types/metrics';
-import { createFileUri, extractFilePath } from '../types/ProtocolHandler';
+import {
+  createFileUri,
+  extractFilePath,
+  isStandardApexUri,
+} from '../types/ProtocolHandler';
 import { ResolutionRequest, ResolutionResult } from './resolution/types';
 import {
   SymbolReference,
@@ -173,6 +177,7 @@ import {
   resolveQualifiedReferenceFromChain as resolveQualRefFromChainOp,
   findTargetSymbolForReference as findTargetSymForRefOp,
   resolveSymbolReferenceToSymbol as resolveSymRefToSymOp,
+  resolveAuthoritativeDeclarationType,
 } from './ops/chainResolution';
 
 /**
@@ -286,8 +291,11 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     new Map();
   // Track files in cross-file resolution to skip concurrent/redundant calls (e.g. multiple LSP requests)
   private resolvingCrossFileRefs: Set<string> = new Set();
-  // Workspace session tracking for deferred resolution during batch load
-  private workspaceLoadSessionId: string | null = null;
+  // Workspace session tracking for deferred resolution during batch load.
+  // Sessions nest (W-23631139): a one-file ingest pushed by the client after a
+  // rename/create/close may begin while the initial workspace load is still
+  // running; deferred resolutions drain only when the LAST session ends.
+  private readonly workspaceLoadSessionIds: Set<string> = new Set();
   private deferredResolutions: Set<string> = new Set();
   // Cache for isStaticReference results to avoid recomputing
   private readonly isStaticCache = new WeakMap<SymbolReference, boolean>();
@@ -305,6 +313,12 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
   // Track last processed SymbolTable state per file to avoid duplicate work
   private readonly lastProcessedTableStateByFile: HashMap<string, string> =
     new HashMap();
+  private symbolTableRevision = 0;
+
+  /** Mutable workspace/native table state, excluding immutable stdlib loads. */
+  getSymbolTableRevision(): number {
+    return this.symbolTableRevision;
+  }
   // Compiler service for enrichment operations
   private readonly compilerService: CompilerService;
 
@@ -988,7 +1002,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
         // Yield every batchSize symbols to allow other tasks to run
         if ((i + 1) % batchSize === 0) {
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
         }
       }
 
@@ -1243,6 +1257,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
    * Clear all data
    */
   async clear(): Promise<void> {
+    this.symbolTableRevision++;
     this.symbolRefManager.clear();
     this.fileMetadata.clear();
     this.unifiedCache.clear();
@@ -1263,24 +1278,40 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
    * Begin a workspace load session - defers cross-file resolution for all
    * subsequent UpdateSymbolSubset write-backs until endWorkspaceLoadSession()
    * is called. Called once by the coordinator before the first ingest chunk.
+   * Sessions may overlap; the deferred set is only reset when no other session
+   * is active, so a short session cannot drop an outer session's deferrals.
    */
   beginWorkspaceLoadSession(sessionId: string): void {
     this.logger.info(
       () => `[SYMBOL-MANAGER] Begin workspace load session: ${sessionId}`,
     );
-    this.workspaceLoadSessionId = sessionId;
-    this.deferredResolutions.clear();
+    if (this.workspaceLoadSessionIds.size === 0) {
+      this.deferredResolutions.clear();
+    }
+    this.workspaceLoadSessionIds.add(sessionId);
   }
 
   /**
-   * End workspace load session and process all deferred resolutions.
-   * Returns count of files resolved.
+   * End workspace load session and process all deferred resolutions once no
+   * other session is active. Returns count of files resolved (0 while another
+   * session is still open — its end drains them).
    */
   async endWorkspaceLoadSession(sessionId: string): Promise<number> {
-    if (this.workspaceLoadSessionId !== sessionId) {
+    if (!this.workspaceLoadSessionIds.has(sessionId)) {
       this.logger.warn(
         () =>
-          `[SYMBOL-MANAGER] Workspace load session mismatch: active=${this.workspaceLoadSessionId}, end=${sessionId}`,
+          '[SYMBOL-MANAGER] Workspace load session mismatch: active=' +
+          `${[...this.workspaceLoadSessionIds].join(',') || 'none'}, end=${sessionId}`,
+      );
+      return 0;
+    }
+    this.workspaceLoadSessionIds.delete(sessionId);
+    if (this.workspaceLoadSessionIds.size > 0) {
+      this.logger.info(
+        () =>
+          `[SYMBOL-MANAGER] End workspace load session ${sessionId}: ` +
+          `${this.workspaceLoadSessionIds.size} other session(s) still active, ` +
+          'deferring resolution',
       );
       return 0;
     }
@@ -1305,8 +1336,8 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     // throws (and the batch-compile drain's catchAll swallows it), the session is
     // still closed — subsequent interactive write-backs will resolve eagerly again
     // (fallback to eager when session inactive). Without this, a failed drain leaves
-    // workspaceLoadSessionId non-null and all future write-backs skip resolution silently.
-    this.workspaceLoadSessionId = null;
+    // the session open and all future write-backs skip resolution silently. (The
+    // last session id was already removed above.)
     this.deferredResolutions.clear();
 
     await Promise.all(resolutions);
@@ -1317,7 +1348,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
    * Check if a workspace load session is currently active.
    */
   isWorkspaceLoadSessionActive(): boolean {
-    return this.workspaceLoadSessionId !== null;
+    return this.workspaceLoadSessionIds.size > 0;
   }
 
   /**
@@ -1362,6 +1393,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
     // Remove from symbol graph (graph will normalize again, but we normalize here for consistency)
     this.symbolRefManager.removeFile(normalizedUri);
+    this.symbolTableRevision++;
 
     // Sync memory stats with the graph's stats to ensure consistency
     const graphCounts = this.symbolRefManager.getCounts();
@@ -1373,6 +1405,32 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     // Clear cache entries for this file
     this.unifiedCache.invalidatePattern(normalizedUri);
     this.lastProcessedTableStateByFile.delete(normalizedUri);
+
+    // Name / FQN lookups and relationship results are cached under keys that
+    // do not contain the file URI, so the pattern above misses them: without
+    // this, findSymbolByName kept returning a deleted file's types (and
+    // ResolveDepUris / DataOwnerQuerySymbolByName kept pointing request
+    // workers at it) until the cache entry aged out (W-23631139).
+    if (symbolTable) {
+      const escape = (value: string) =>
+        value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const keys = new Set<string>();
+      for (const symbol of symbolTable.getAllSymbols()) {
+        keys.add(`symbol_name_${escape(symbol.name.toLowerCase())}$`);
+        if (symbol.fqn) {
+          keys.add(`symbol_fqn_${escape(symbol.fqn)}$`);
+        }
+      }
+      // One scan of the cache for all of the file's names / FQNs.
+      if (keys.size > 0) {
+        this.unifiedCache.invalidatePattern(`^(${[...keys].join('|')})`);
+      }
+      this.unifiedCache.invalidatePattern('^refs_(to|from)_');
+    }
+
+    // A file removed during a workspace-load session must not be resolved
+    // when the session ends (W-23631139).
+    this.deferredResolutions.delete(normalizedUri);
   }
 
   /**
@@ -2114,6 +2172,10 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
         }
       }
 
+      if (!isStandardApexUri(normalizedUri)) {
+        self.symbolTableRevision++;
+      }
+
       // Rebuild per-file reference edges from the canonical table selected by registration.
       yield* Effect.withSpan(
         'symbolManager.addSymbolTable.clearReferenceState',
@@ -2691,7 +2753,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
           // Yield after each batch (except the last) to allow other tasks to run
           if (i + batchSize < typeReferences.length) {
-            yield* Effect.yieldNow();
+            yield* Effect.yieldNow;
           }
         }
 
@@ -3995,6 +4057,64 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
         )(
           self.processSymbolReferencesToGraphEffect(symbolTable, normalizedUri),
         );
+        for (const reference of references) {
+          if (isChainedSymbolReference(reference)) {
+            const head = reference.chainNodes[0];
+            // An invocation result is not evidence about a same-named value.
+            // The parser may retain the invocation as a separate reference
+            // while classifying the chain's head as an ambiguous CHAIN_STEP.
+            if (
+              head?.context === ReferenceContext.METHOD_CALL ||
+              references.some(
+                (candidate) =>
+                  candidate.context === ReferenceContext.METHOD_CALL &&
+                  !isChainedSymbolReference(candidate) &&
+                  candidate.location.identifierRange.startLine ===
+                    head?.location.identifierRange.startLine &&
+                  candidate.location.identifierRange.startColumn ===
+                    head?.location.identifierRange.startColumn,
+              )
+            )
+              continue;
+            const memberHops = reference.chainNodes
+              .slice(1)
+              .filter(
+                (node) =>
+                  node.context === ReferenceContext.FIELD_ACCESS ||
+                  node.context === ReferenceContext.PROPERTY_REFERENCE ||
+                  node.context === ReferenceContext.CHAIN_STEP,
+              );
+            if (memberHops.length === 0) continue;
+            const receiverId = reference.chainNodes[0]?.resolvedSymbolId;
+            const receiver = receiverId
+              ? yield* Effect.promise(() => self.getSymbol(receiverId))
+              : undefined;
+            if (
+              receiver &&
+              isVariableSymbol(receiver) &&
+              receiver.type.resolvedSymbol?.fileUri &&
+              isStandardApexUri(receiver.type.resolvedSymbol.fileUri)
+            ) {
+              // Member evidence must establish the declaration binding before
+              // a type-token request, not only after a member-token request.
+              // Intermediate non-call hops may remain parser-classified as
+              // CHAIN_STEP even when the terminal node is a METHOD_CALL.
+              // Select each hop through the normal receiver-scoped resolver.
+              for (const hop of memberHops) {
+                yield* Effect.promise(() =>
+                  self.resolveSymbolReferenceToSymbol(
+                    reference,
+                    normalizedUri,
+                    {
+                      line: hop.location.identifierRange.startLine,
+                      character: hop.location.identifierRange.startColumn,
+                    },
+                  ),
+                );
+              }
+            }
+          }
+        }
 
         // Resolve unqualified METHOD_CALL references through the superclass chain.
         // Same-file resolution (ApexReferenceResolver) only looks within the current
@@ -4160,7 +4280,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
               `[resolveInheritedMethodCalls] Resolved "${ref.name}" in ${fileUri} ` +
               `to inherited method in ${resolved.fileUri ?? 'unknown'}`,
           );
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
         }
       }
     });
@@ -4327,7 +4447,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
           // Yield after each batch (except the last) to allow other tasks to run
           if (i + batchSize < typeReferences.length) {
-            yield* Effect.yieldNow();
+            yield* Effect.yieldNow;
           }
         }
       } catch (error) {
@@ -4373,6 +4493,9 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
         if (typeRef.context === ReferenceContext.LITERAL) {
           return;
         }
+        const requiresSObject =
+          typeRef.isSObject === true ||
+          typeRef.context === ReferenceContext.TRIGGER_TARGET_SOBJECT;
 
         // Check if this is a cross-file reference BEFORE trying to resolve
         // This prevents recursive cascades when processing standard library classes
@@ -4412,7 +4535,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
             (symbol) =>
               symbol.name === typeRef.name &&
               (isExplicitTypeReferenceContext(typeRef.context)
-                ? typeRef.context === ReferenceContext.TRIGGER_TARGET_SOBJECT
+                ? requiresSObject
                   ? symbol.kind === SymbolKind.SObject
                   : isReferenceableApexType(symbol)
                 : true),
@@ -4483,16 +4606,21 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
           // Try to resolve the cross-file reference first
           // This handles cases where artifacts were loaded via artifact loading before cross-file resolution runs
-          let targetSymbol: ApexSymbol | null = null;
+          let targetSymbol = yield* Effect.promise(() =>
+            resolveAuthoritativeDeclarationType(self, typeRef, symbolTable),
+          );
 
-          if (isExplicitTypeReferenceContext(typeRef.context)) {
+          if (
+            !targetSymbol &&
+            isExplicitTypeReferenceContext(typeRef.context)
+          ) {
             if (typeRef.name.includes('.')) {
               const byFqn = yield* Effect.promise(() =>
                 self.findSymbolByFQN(typeRef.name),
               );
               targetSymbol =
                 byFqn &&
-                (typeRef.context === ReferenceContext.TRIGGER_TARGET_SOBJECT
+                (requiresSObject
                   ? byFqn.kind === SymbolKind.SObject
                   : isReferenceableApexType(byFqn))
                   ? byFqn
@@ -4503,11 +4631,11 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
             );
             targetSymbol ??=
               symbols.find((s) =>
-                typeRef.context === ReferenceContext.TRIGGER_TARGET_SOBJECT
+                requiresSObject
                   ? s.kind === SymbolKind.SObject
                   : isReferenceableApexType(s),
               ) || null;
-          } else {
+          } else if (!targetSymbol) {
             // For METHOD_CALL and FIELD_ACCESS: use Jorje-style resolution for qualifier
             // (e.g. Test.setMock -> System.Test, not Canvas.Test in default namespace)
             const qualifierInfo = self.extractQualifierFromChain(typeRef);
@@ -4619,9 +4747,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
                 const byFqn = yield* Effect.promise(() =>
                   self.findSymbolByFQN(typeRef.name),
                 );
-                if (byFqn) {
-                  targetSymbol = byFqn;
-                }
+                if (byFqn) targetSymbol = byFqn;
               }
             }
 
@@ -4629,9 +4755,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
               const symbols = yield* Effect.promise(() =>
                 self.findSymbolByName(typeRef.name),
               );
-              if (symbols.length > 0) {
-                targetSymbol = symbols[0];
-              }
+              if (symbols.length > 0) targetSymbol = symbols[0];
             }
           }
 
@@ -4771,8 +4895,9 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
           );
           if (
             targetSymbol &&
-            isExplicitTypeReferenceContext(typeRef.context) &&
-            !isReferenceableApexType(targetSymbol)
+            ((requiresSObject && targetSymbol.kind !== SymbolKind.SObject) ||
+              (isExplicitTypeReferenceContext(typeRef.context) &&
+                !isReferenceableApexType(targetSymbol)))
           ) {
             targetSymbol = null;
           }
@@ -4796,7 +4921,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
                 symbolTable,
               ),
             catch: (error) => error as Error,
-          }).pipe(Effect.catchAll(() => Effect.succeed(null)));
+          }).pipe(Effect.catch(() => Effect.succeed(null)));
           if (targetSymbol) {
             // Update resolvedSymbolId if not already set
             typeRef.resolvedSymbolId = targetSymbol.id;
@@ -5391,7 +5516,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
         const builtInQualifier = yield* Effect.tryPromise({
           try: () => self.resolveStandardLibraryType(qualifierRef),
           catch: (error) => error as Error,
-        }).pipe(Effect.catchAll(() => Effect.succeed(null)));
+        }).pipe(Effect.catch(() => Effect.succeed(null)));
         if (builtInQualifier) {
           return true;
         }
@@ -5895,8 +6020,11 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
   async findSObjectType(name: string): Promise<ApexSymbol | null> {
     const symbols = await this.findSymbolByName(name);
     return (
-      symbols.find((s) => s.kind === 'class' && s.namespace === 'SObject') ||
-      null
+      symbols.find(
+        (s) =>
+          s.kind === SymbolKind.SObject ||
+          (s.kind === SymbolKind.Class && s.namespace === 'SObject'),
+      ) || null
     );
   }
 

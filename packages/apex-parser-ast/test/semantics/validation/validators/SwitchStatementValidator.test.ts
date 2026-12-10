@@ -18,6 +18,10 @@ import {
 } from './helpers/validation-test-helpers';
 import { ErrorCodes } from '../../../../src/generated/ErrorCodes';
 import { SymbolKind, type ApexSymbol } from '../../../../src/types/symbol';
+import {
+  composeSObjectSymbolTable,
+  ownerUriForSObject,
+} from '../../../../src/sobjects/SObjectSymbolTableComposer';
 
 describe('SwitchStatementValidator', () => {
   let symbolManager: ApexSymbolManager;
@@ -205,6 +209,97 @@ describe('SwitchStatementValidator', () => {
     expect(hasError).toBe(true);
   });
 
+  it('reports only the switch expression error for unsupported switch types', async () => {
+    const source = `
+      public class InvalidUnsupportedSwitch {
+        public void run(InvalidUnsupportedSwitch value) {
+          switch on value {
+            when Account account {}
+            when Contact contact {}
+          }
+        }
+      }
+    `;
+    const { symbolTable, options } = await compileSourceLayeredWithOptions(
+      source,
+      'file:///test/InvalidUnsupportedSwitch.cls',
+      symbolManager,
+      compilerService,
+      { tier: ValidationTier.THOROUGH, allowArtifactLoading: false },
+    );
+
+    const result = await runValidator(
+      SwitchStatementValidator.validate(symbolTable, options),
+      symbolManager,
+    );
+
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toMatchObject({
+      code: ErrorCodes.ILLEGAL_SWITCH_EXPRESSION_TYPE,
+      message: 'InvalidUnsupportedSwitch is not a valid switch expression type',
+    });
+  });
+
+  it('does not compare literal when values after rejecting the switch type', async () => {
+    const source = `
+      public class InvalidUnsupportedLiteralSwitch {
+        public void run(InvalidUnsupportedLiteralSwitch value) {
+          switch on value {
+            when 'value' {}
+            when else {}
+          }
+        }
+      }
+    `;
+    const { symbolTable, options } = await compileSourceLayeredWithOptions(
+      source,
+      'file:///test/InvalidUnsupportedLiteralSwitch.cls',
+      symbolManager,
+      compilerService,
+      { tier: ValidationTier.THOROUGH, allowArtifactLoading: false },
+    );
+
+    const result = await runValidator(
+      SwitchStatementValidator.validate(symbolTable, options),
+      symbolManager,
+    );
+
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toMatchObject({
+      code: ErrorCodes.ILLEGAL_SWITCH_EXPRESSION_TYPE,
+    });
+  });
+
+  it('does not report duplicate clauses after rejecting the switch type', async () => {
+    const source = `
+      public class InvalidUnsupportedDuplicateSwitch {
+        public void run(InvalidUnsupportedDuplicateSwitch value) {
+          switch on value {
+            when 'value' {}
+            when 'value' {}
+          }
+        }
+      }
+    `;
+    const { symbolTable, options } = await compileSourceLayeredWithOptions(
+      source,
+      'file:///test/InvalidUnsupportedDuplicateSwitch.cls',
+      symbolManager,
+      compilerService,
+      { tier: ValidationTier.THOROUGH, allowArtifactLoading: false },
+    );
+
+    const result = await runValidator(
+      SwitchStatementValidator.validate(symbolTable, options),
+      symbolManager,
+    );
+
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toMatchObject({
+      code: ErrorCodes.ILLEGAL_SWITCH_EXPRESSION_TYPE,
+    });
+  });
+
   it('should detect ILLEGAL_NON_WHEN_TYPE when literal used on SObject switch', async () => {
     const { symbolTable, options } = await compileFixtureWithOptions(
       VALIDATOR_CATEGORY,
@@ -230,6 +325,131 @@ describe('SwitchStatementValidator', () => {
     expect(hasError).toBe(true);
   });
 
+  it('should detect ILLEGAL_WHEN_TYPE when an SObject switch binds a known non-SObject type', async () => {
+    await compileSourceLayeredWithOptions(
+      'public class NonSObjectPattern {}',
+      'file:///test/NonSObjectPattern.cls',
+      symbolManager,
+      compilerService,
+    );
+    const source = `
+      public class InvalidSObjectWhenPattern {
+        public void run(SObject value) {
+          switch on value {
+            when NonSObjectPattern pattern {}
+            when else {}
+          }
+        }
+      }
+    `;
+    const { symbolTable, options } = await compileSourceLayeredWithOptions(
+      source,
+      'file:///test/InvalidSObjectWhenPattern.cls',
+      symbolManager,
+      compilerService,
+      { tier: ValidationTier.THOROUGH, allowArtifactLoading: false },
+    );
+
+    const result = await runValidator(
+      SwitchStatementValidator.validate(symbolTable, options),
+      symbolManager,
+    );
+
+    expect(
+      result.errors.some(
+        (error: any) => error.code === ErrorCodes.ILLEGAL_WHEN_TYPE,
+      ),
+    ).toBe(true);
+  });
+
+  it('allows an SObject type in an SObject switch pattern', async () => {
+    vi.spyOn(symbolManager, 'findSObjectType').mockImplementation(
+      async (name) =>
+        name.toLowerCase() === 'account'
+          ? ({
+              kind: SymbolKind.Class,
+              name: 'Account',
+              namespace: 'SObject',
+            } as unknown as ApexSymbol)
+          : null,
+    );
+    const source = `
+      public class ValidSObjectWhenPattern {
+        public void run(SObject value) {
+          switch on value {
+            when Account account {
+              System.debug(account);
+            }
+            when else {}
+          }
+        }
+      }
+    `;
+    const { symbolTable, options } = await compileSourceLayeredWithOptions(
+      source,
+      'file:///test/ValidSObjectWhenPattern.cls',
+      symbolManager,
+      compilerService,
+      { tier: ValidationTier.THOROUGH, allowArtifactLoading: false },
+    );
+
+    const result = await runValidator(
+      SwitchStatementValidator.validate(symbolTable, options),
+      symbolManager,
+    );
+
+    expect(
+      result.errors.some(
+        (error: any) => error.code === ErrorCodes.ILLEGAL_WHEN_TYPE,
+      ),
+    ).toBe(false);
+  });
+
+  it('allows native sObject patterns from the symbol graph', async () => {
+    for (const name of ['Account', 'Contact']) {
+      const sObjectTable = composeSObjectSymbolTable(
+        {
+          name,
+          custom: false,
+          definitionTarget: { uri: `org://${name}` },
+          fields: [],
+        },
+        1,
+      );
+      await Effect.runPromise(
+        symbolManager.addSymbolTable(sObjectTable, ownerUriForSObject(name)),
+      );
+    }
+    const { symbolTable, options } = await compileSourceLayeredWithOptions(
+      `
+        public class ValidNativeSObjectPatterns {
+          public void run(SObject value) {
+            switch on value {
+              when Account account {}
+              when Contact contact {}
+              when else {}
+            }
+          }
+        }
+      `,
+      'file:///test/ValidNativeSObjectPatterns.cls',
+      symbolManager,
+      compilerService,
+      { tier: ValidationTier.THOROUGH, allowArtifactLoading: false },
+    );
+
+    const result = await runValidator(
+      SwitchStatementValidator.validate(symbolTable, options),
+      symbolManager,
+    );
+
+    expect(
+      result.errors.some(
+        (error: any) => error.code === ErrorCodes.ILLEGAL_WHEN_TYPE,
+      ),
+    ).toBe(false);
+  });
+
   it('should detect INVALID_WHEN_EXPRESSION_TYPE when type mismatch', async () => {
     const { symbolTable, options } = await compileFixtureWithOptions(
       VALIDATOR_CATEGORY,
@@ -253,6 +473,116 @@ describe('SwitchStatementValidator', () => {
       (e: any) => e.code === ErrorCodes.INVALID_WHEN_EXPRESSION_TYPE,
     );
     expect(hasError).toBe(true);
+    expect(result.errors).toContainEqual(
+      expect.objectContaining({
+        code: ErrorCodes.INVALID_WHEN_EXPRESSION_TYPE,
+        message:
+          "Integer value in 'when expression' cannot be implicitly converted to the String type in switch expression",
+      }),
+    );
+  });
+
+  it('uses canonical casing for literal switch expression types', async () => {
+    const source = `
+      public class InvalidLiteralSwitch {
+        public void run() {
+          switch on 'test' {
+            when 123 {}
+            when else {}
+          }
+        }
+      }
+    `;
+    const { symbolTable, options } = await compileSourceLayeredWithOptions(
+      source,
+      'file:///test/InvalidLiteralSwitch.cls',
+      symbolManager,
+      compilerService,
+      { tier: ValidationTier.THOROUGH, allowArtifactLoading: false },
+    );
+
+    const result = await runValidator(
+      SwitchStatementValidator.validate(symbolTable, options),
+      symbolManager,
+    );
+
+    expect(result.errors).toContainEqual(
+      expect.objectContaining({
+        code: ErrorCodes.INVALID_WHEN_EXPRESSION_TYPE,
+        message:
+          "Integer value in 'when expression' cannot be implicitly converted to the String type in switch expression",
+      }),
+    );
+  });
+
+  it('uses canonical casing for primitive types declared in lowercase', async () => {
+    const source = `
+      public class InvalidLowercasePrimitiveSwitch {
+        public static final integer WHEN_VALUE = 123;
+
+        public void run(string value) {
+          switch on value {
+            when WHEN_VALUE {}
+            when else {}
+          }
+        }
+      }
+    `;
+    const { symbolTable, options } = await compileSourceLayeredWithOptions(
+      source,
+      'file:///test/InvalidLowercasePrimitiveSwitch.cls',
+      symbolManager,
+      compilerService,
+      { tier: ValidationTier.THOROUGH, allowArtifactLoading: false },
+    );
+
+    const result = await runValidator(
+      SwitchStatementValidator.validate(symbolTable, options),
+      symbolManager,
+    );
+
+    expect(result.errors).toContainEqual(
+      expect.objectContaining({
+        code: ErrorCodes.INVALID_WHEN_EXPRESSION_TYPE,
+        message:
+          "Integer value in 'when expression' cannot be implicitly converted to the String type in switch expression",
+      }),
+    );
+  });
+
+  it('uses canonical casing for System-qualified primitive types', async () => {
+    const source = `
+      public class InvalidQualifiedPrimitiveSwitch {
+        public static final System.integer WHEN_VALUE = 123;
+
+        public void run(System.string value) {
+          switch on value {
+            when WHEN_VALUE {}
+            when else {}
+          }
+        }
+      }
+    `;
+    const { symbolTable, options } = await compileSourceLayeredWithOptions(
+      source,
+      'file:///test/InvalidQualifiedPrimitiveSwitch.cls',
+      symbolManager,
+      compilerService,
+      { tier: ValidationTier.THOROUGH, allowArtifactLoading: false },
+    );
+
+    const result = await runValidator(
+      SwitchStatementValidator.validate(symbolTable, options),
+      symbolManager,
+    );
+
+    expect(result.errors).toContainEqual(
+      expect.objectContaining({
+        code: ErrorCodes.INVALID_WHEN_EXPRESSION_TYPE,
+        message:
+          "Integer value in 'when expression' cannot be implicitly converted to the String type in switch expression",
+      }),
+    );
   });
 
   it('should detect INVALID_WHEN_FIELD_CONSTANT when field not static final', async () => {

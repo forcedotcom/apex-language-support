@@ -211,7 +211,7 @@ export class WorkspaceSymbolProcessingService implements IWorkspaceSymbolProcess
           }
           // Yield after every batchSize symbols
           if ((i + 1) % batchSize === 0 && i + 1 < allSymbols.length) {
-            yield* Effect.yieldNow();
+            yield* Effect.yieldNow;
           }
         }
 
@@ -368,7 +368,7 @@ export class WorkspaceSymbolProcessingService implements IWorkspaceSymbolProcess
 
         // Yield after every batchSize symbols
         if ((i + 1) % batchSize === 0 && i + 1 < symbols.length) {
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
         }
       }
 

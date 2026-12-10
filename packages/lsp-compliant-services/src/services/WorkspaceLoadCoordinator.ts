@@ -344,7 +344,7 @@ export class RemoteWorkspaceLoadCoordinator implements IWorkspaceLoadCoordinator
           ),
         catch: (err) => (err instanceof Error ? err : new Error(String(err))),
       }).pipe(
-        Effect.catchAll((err) =>
+        Effect.catch((err) =>
           Effect.sync(() => {
             logger.warn(
               () =>

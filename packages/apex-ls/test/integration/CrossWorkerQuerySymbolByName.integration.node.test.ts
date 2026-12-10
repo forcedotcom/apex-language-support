@@ -33,6 +33,7 @@ import {
   initializeTopology,
   makeNodeWorkerLayer,
 } from '../../src/server/WorkerCoordinator';
+import type { WorkerRole } from '@salesforce/apex-lsp-shared';
 import {
   DispatchDocumentOpen,
   UpdateSymbolSubset,
@@ -50,6 +51,10 @@ import type { SerializedSymbolTableData } from '@salesforce/apex-lsp-parser-ast'
 import { Effect } from 'effect';
 
 const WORKER_ENTRY = path.resolve(__dirname, '../../dist/worker.platform.js');
+const workerLayerFactory = (role: WorkerRole) =>
+  makeNodeWorkerLayer(WORKER_ENTRY, {
+    workerData: { role },
+  });
 
 const TARGET_URI = 'file:///test/CrossWorkerTarget.cls';
 const TARGET_CLASS = `public class CrossWorkerTarget {
@@ -92,11 +97,12 @@ describe('Cross-worker DataOwnerQuerySymbolByName Integration Tests', () => {
         poolSize: 1,
         enableResourceLoader: false,
         logger,
+        workerLayerFactory,
       });
 
       // Open the target document so the data-owner has a versioned doc, then
       // write back its compiled symbol table (populates the name index).
-      yield* topology.dataOwner.executeEffect(
+      yield* topology.dataOwner.DispatchDocumentOpen(
         new DispatchDocumentOpen({
           uri: TARGET_URI,
           languageId: 'apex',
@@ -105,7 +111,7 @@ describe('Cross-worker DataOwnerQuerySymbolByName Integration Tests', () => {
         }),
       );
 
-      const writeBack = yield* topology.dataOwner.executeEffect(
+      const writeBack = yield* topology.dataOwner.UpdateSymbolSubset(
         new UpdateSymbolSubset({
           uri: TARGET_URI,
           documentVersion: 1,
@@ -122,7 +128,7 @@ describe('Cross-worker DataOwnerQuerySymbolByName Integration Tests', () => {
 
       // The cross-worker query an enrichment worker would issue when its local
       // name index misses CrossWorkerTarget.
-      const queryResult = yield* topology.dataOwner.executeEffect(
+      const queryResult = yield* topology.dataOwner.DataOwnerQuerySymbolByName(
         new DataOwnerQuerySymbolByName({ name: 'CrossWorkerTarget' }),
       );
 
@@ -142,7 +148,7 @@ describe('Cross-worker DataOwnerQuerySymbolByName Integration Tests', () => {
 
       // Owning file's symbol table is returned for the worker to ingest.
       expect(queryResult.entries[TARGET_URI]).toBeDefined();
-    }).pipe(Effect.scoped, Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+    }).pipe(Effect.scoped);
 
     await Effect.runPromise(program);
   }, 120_000);
@@ -167,10 +173,11 @@ describe('Cross-worker DataOwnerQuerySymbolByName Integration Tests', () => {
         poolSize: 1,
         enableResourceLoader: false,
         logger,
+        workerLayerFactory,
       });
 
       // Data-owner holds the target (the owning file an enrichment worker lacks).
-      yield* topology.dataOwner.executeEffect(
+      yield* topology.dataOwner.DispatchDocumentOpen(
         new DispatchDocumentOpen({
           uri: TARGET_URI,
           languageId: 'apex',
@@ -178,7 +185,7 @@ describe('Cross-worker DataOwnerQuerySymbolByName Integration Tests', () => {
           content: TARGET_CLASS,
         }),
       );
-      yield* topology.dataOwner.executeEffect(
+      yield* topology.dataOwner.UpdateSymbolSubset(
         new UpdateSymbolSubset({
           uri: TARGET_URI,
           documentVersion: 1,
@@ -192,13 +199,13 @@ describe('Cross-worker DataOwnerQuerySymbolByName Integration Tests', () => {
       );
 
       // Cross-worker query the enrichment worker issues for the unresolved name.
-      const queryResult = yield* topology.dataOwner.executeEffect(
+      const queryResult = yield* topology.dataOwner.DataOwnerQuerySymbolByName(
         new DataOwnerQuerySymbolByName({ names: ['CrossWorkerTarget'] }),
       );
       expect(queryResult.entries[TARGET_URI]).toBeDefined();
 
       return queryResult;
-    }).pipe(Effect.scoped, Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+    }).pipe(Effect.scoped);
 
     const queryResult = await Effect.runPromise(program);
 
@@ -262,15 +269,16 @@ describe('Cross-worker DataOwnerQuerySymbolByName Integration Tests', () => {
         poolSize: 1,
         enableResourceLoader: false,
         logger,
+        workerLayerFactory,
       });
 
-      const queryResult = yield* topology.dataOwner.executeEffect(
+      const queryResult = yield* topology.dataOwner.DataOwnerQuerySymbolByName(
         new DataOwnerQuerySymbolByName({ name: 'NoSuchTypeAnywhere' }),
       );
 
       expect(queryResult.matches).toHaveLength(0);
       expect(Object.keys(queryResult.entries)).toHaveLength(0);
-    }).pipe(Effect.scoped, Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+    }).pipe(Effect.scoped);
 
     await Effect.runPromise(program);
   }, 120_000);

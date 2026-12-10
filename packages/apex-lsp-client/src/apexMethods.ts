@@ -18,7 +18,7 @@
  * re-implementing their middleware composition.
  */
 
-import { Ref, Runtime } from 'effect';
+import { Context, Effect, Ref } from 'effect';
 import {
   APEX_METHODS,
   type Disposable,
@@ -159,14 +159,14 @@ export interface ApexMethodSurfaceOptions {
 
   /**
    * The `disposedRef` from makeCore — checked before mutating state to
-   * prevent use-after-dispose errors from Runtime.runSync on a closed scope.
+   * prevent use-after-dispose errors from synchronous Ref access on a closed scope.
    */
   readonly disposedRef: Ref.Ref<boolean>;
 
   /**
-   * The captured runtime from makeCore — used for synchronous Ref operations.
+   * The captured context from makeCore — used for synchronous Ref operations.
    */
-  readonly runtime: Runtime.Runtime<never>;
+  readonly context: Context.Context<never>;
 }
 
 // ---------------------------------------------------------------------------
@@ -188,24 +188,24 @@ export const createApexMethodSurface = (
     registerIncomingNotification,
     cleanupRef,
     disposedRef,
-    runtime,
+    context,
   } = options;
 
   // Helper: check if core is disposed; throws if so
   const ensureNotDisposed = (operation: string): void => {
-    if (Runtime.runSync(runtime)(Ref.get(disposedRef))) {
+    if (Effect.runSyncWith(context)(Ref.get(disposedRef))) {
       throw new Error(`Cannot ${operation}: ApexClientCore has been disposed`);
     }
   };
 
   // Helper to push a disposable to cleanupRef
   const pushCleanup = (d: Disposable): void => {
-    Runtime.runSync(runtime)(Ref.update(cleanupRef, (ds) => [...ds, d]));
+    Effect.runSyncWith(context)(Ref.update(cleanupRef, (ds) => [...ds, d]));
   };
 
   // Helper to remove a specific disposable from cleanupRef
   const removeCleanup = (d: Disposable): void => {
-    Runtime.runSync(runtime)(
+    Effect.runSyncWith(context)(
       Ref.update(cleanupRef, (ds) => ds.filter((x) => x !== d)),
     );
   };

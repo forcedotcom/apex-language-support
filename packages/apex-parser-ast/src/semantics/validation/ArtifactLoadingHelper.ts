@@ -18,10 +18,10 @@ import type { ISymbolManager as ISymbolManagerInterface } from '../../types/ISym
  * Context.Tag for ISymbolManager service
  * This allows ISymbolManager to be provided as a dependency through Effect's context system
  */
-export class ISymbolManager extends Context.Tag('ISymbolManager')<
+export class ISymbolManager extends Context.Service<
   ISymbolManager,
   ISymbolManagerInterface
->() {}
+>()('ISymbolManager') {}
 
 /**
  * Result of artifact loading operation
@@ -120,10 +120,10 @@ export interface ArtifactLoadingHelperService {
  * );
  * ```
  */
-export class ArtifactLoadingHelper extends Context.Tag('ArtifactLoadingHelper')<
+export class ArtifactLoadingHelper extends Context.Service<
   ArtifactLoadingHelper,
   ArtifactLoadingHelperService
->() {}
+>()('ArtifactLoadingHelper') {}
 
 /**
  * Live implementation of ArtifactLoadingHelper service

@@ -112,7 +112,7 @@ describe('CodeLens for private test declarations (live worker topology)', () => 
           text: SAMPLE,
         }),
       );
-      const before = yield* topology.dataOwner.executeEffect(
+      const before = yield* topology.dataOwner.QuerySymbolSubset(
         new QuerySymbolSubset({ uris: [URI] }),
       );
       expect(before.detailLevels[URI]).toBe('private');
@@ -126,7 +126,7 @@ describe('CodeLens for private test declarations (live worker topology)', () => 
       const result = yield* Effect.promise(() =>
         dispatcher.dispatch('codeLens', { textDocument: { uri: URI } }),
       );
-      const after = yield* topology.dataOwner.executeEffect(
+      const after = yield* topology.dataOwner.QuerySymbolSubset(
         new QuerySymbolSubset({ uris: [URI] }),
       );
       return { result, before, after, ownerRequests };

@@ -19,10 +19,12 @@
  */
 
 import * as http from 'http';
+import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
+import * as Exit from 'effect/Exit';
 import {
   initWorkerTracing,
-  getActiveWorkerTraceContext,
+  getActiveWorkerTraceContextEffect,
   provideWorkerTracing,
   withExtractedTraceContext,
   shutdownWorkerTracing,
@@ -59,8 +61,8 @@ describe('withExtractedTraceContext()', () => {
   beforeAll(async () => {
     setWorkerTracingHooks({
       initialize: initWorkerTracing,
-      provide: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        provideWorkerTracing<A, E, R>()(effect),
+      provide: <A, E>(effect: Effect.Effect<A, E>) =>
+        provideWorkerTracing<A, E>()(effect),
       withParent: withExtractedTraceContext,
     });
 
@@ -120,7 +122,7 @@ describe('withExtractedTraceContext()', () => {
       {},
     )(function* () {
       yield* Effect.log('Executing child span');
-      injectedTraceContext = yield* Effect.sync(getActiveWorkerTraceContext);
+      injectedTraceContext = yield* getActiveWorkerTraceContextEffect;
       return 'test result';
     })();
 
@@ -207,6 +209,20 @@ describe('withExtractedTraceContext()', () => {
     expect(orphanSpan).toBeDefined();
     expect(orphanSpan?.parentSpanId).toBeUndefined(); // No parent
   }, 30_000);
+
+  it('preserves typed failures while tracing is enabled', async () => {
+    const spanCollectorUrl = `http://127.0.0.1:${collectorPort}`;
+    await initWorkerTracing(spanCollectorUrl, 'test-worker-typed-failure');
+
+    const exit = await Effect.runPromise(
+      Effect.exit(withExtractedTraceContext({}, Effect.fail('expected'))),
+    );
+
+    expect(Exit.isFailure(exit)).toBe(true);
+    if (Exit.isFailure(exit)) {
+      expect(Cause.squash(exit.cause)).toBe('expected');
+    }
+  });
 
   it('uses the coordinator parent for every worker role', async () => {
     const spanCollectorUrl = `http://127.0.0.1:${collectorPort}`;

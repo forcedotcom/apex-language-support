@@ -20,6 +20,9 @@
     "src/worker.platform.ts",
     "src/worker.platform.web.ts",
     "src/worker.platform.shared.ts",
+    "src/dataOwnerWorkerRpc.ts",
+    "src/requestPoolWorkerRpc.ts",
+    "src/resourceLoaderWorkerRpc.ts",
     "src/worker/**/*"
   ]
 }

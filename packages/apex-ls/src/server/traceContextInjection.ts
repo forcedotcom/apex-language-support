@@ -32,7 +32,7 @@ export function injectTraceContextEffect<T extends Record<string, unknown>>(
       const traceparent = `00-${span.traceId}-${span.spanId}-01`;
       return { ...payload, traceContext: traceparent };
     }),
-    Effect.catchTag('NoSuchElementException', () => Effect.succeed(payload)),
+    Effect.catchTag('NoSuchElementError', () => Effect.succeed(payload)),
   );
 }
 

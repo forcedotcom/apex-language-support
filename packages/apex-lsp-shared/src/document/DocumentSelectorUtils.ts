@@ -152,9 +152,6 @@ export function getAllRequiredDefaultSchemes(): readonly string[] {
   return [...DEFAULT_SCHEMES_FOR_MOST, ORG_CATALOG_APEX_SCHEME];
 }
 
-/** @deprecated Use {@link getAllRequiredDefaultSchemes}. */
-export const getAllImmutableSchemes = getAllRequiredDefaultSchemes;
-
 /**
  * Validate additional document schemes configuration
  * Checks for attempts to add or exclude required default schemes

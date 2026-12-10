@@ -23,7 +23,7 @@ import {
   shutdown,
   SchedulerInitializationService,
 } from '@salesforce/apex-lsp-parser-ast';
-import { Effect, Deferred, Fiber, Cause, Data } from 'effect';
+import { Effect, Deferred, Fiber, Cause, Data, Option } from 'effect';
 import { LSPRequestType, LSPQueueStats } from './LSPRequestQueue';
 import type {
   WorkerDispatchArgs,
@@ -311,7 +311,7 @@ export class LSPQueueManager {
 
     return Effect.gen(function* () {
       const fiberDeferred = yield* Deferred.make<
-        Fiber.RuntimeFiber<T, Error>,
+        Fiber.Fiber<T, Error>,
         Error
       >();
 
@@ -468,7 +468,7 @@ export class LSPQueueManager {
         catch: (error) => error as Error,
       }).pipe(
         Effect.timeout(timeout),
-        Effect.catchAll((error) => {
+        Effect.catch((error) => {
           errorCallback?.(error as Error);
           logger.error(() => `Failed to process ${type} request: ${error}`);
           return Effect.fail(error);
@@ -1024,40 +1024,13 @@ export class LSPQueueManager {
       if (result._tag === 'Failure') {
         // A cancelled request interrupts its fiber, producing an Interrupt
         // cause. Surface that as cancellation rather than a generic failure.
-        if (Cause.isInterruptedOnly(result.cause)) {
+        if (Cause.hasInterruptsOnly(result.cause)) {
           throw new RequestCancelledError(type);
         }
-        // Extract the error from the Effect failure cause
-        // The cause should be a Fail cause containing our Error
-        let error: Error;
-        // Check if cause is a Fail type (has _tag === 'Fail')
-        if (
-          result.cause &&
-          typeof result.cause === 'object' &&
-          '_tag' in result.cause
-        ) {
-          if (result.cause._tag === 'Fail' && 'error' in result.cause) {
-            error = result.cause.error as Error;
-          } else {
-            // Try to extract from cause using Cause utilities
-            try {
-              const failureOption = Cause.failureOption(result.cause as any);
-              if (
-                failureOption &&
-                '_tag' in failureOption &&
-                failureOption._tag === 'Some'
-              ) {
-                error = (failureOption as any).value as Error;
-              } else {
-                error = new Error('Task failed');
-              }
-            } catch {
-              error = new Error('Task failed');
-            }
-          }
-        } else {
-          error = new Error('Task failed');
-        }
+        const failure = Cause.findErrorOption(result.cause);
+        const error = Option.isSome(failure)
+          ? failure.value
+          : new Error('Task failed');
         options.errorCallback?.(error);
         throw error;
       }

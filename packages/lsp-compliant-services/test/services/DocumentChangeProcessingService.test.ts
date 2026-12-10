@@ -17,6 +17,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { getLogger } from '@salesforce/apex-lsp-shared';
 import { DocumentProcessingService } from '../../src/services/DocumentProcessingService';
 import { DocumentSymbolResultStore } from '../../src/services/DocumentSymbolResultStore';
+import { DocumentLifecycleState } from '../../src/services/DocumentLifecycleState';
 
 // Only mock storage - use real implementations for everything else
 vi.mock('../../src/storage/ApexStorageManager');
@@ -62,6 +63,44 @@ describe('DocumentChangeProcessingService', () => {
       expect(serviceWithDefault).toBeInstanceOf(
         DocumentChangeProcessingService,
       );
+    });
+  });
+
+  describe('stale session epoch (W-23631139)', () => {
+    afterEach(() => DocumentLifecycleState.resetInstance());
+
+    it('drops a change stamped before a close this process applied', () => {
+      DocumentLifecycleState.resetInstance();
+      const uri = 'file:///stale.cls';
+      const event = {
+        document: TextDocument.create(uri, 'apex', 5, 'public class Stale {}'),
+        sessionEpoch:
+          DocumentLifecycleState.getInstance().currentSessionEpoch(uri),
+      };
+      DocumentLifecycleState.getInstance().markClosed(uri);
+
+      service.processDocumentChange(event);
+
+      expect(
+        mockDocumentProcessingService.processDocumentOpenInternal,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('applies a change stamped in the current session', () => {
+      DocumentLifecycleState.resetInstance();
+      const uri = 'file:///live.cls';
+      DocumentLifecycleState.getInstance().markClosed(uri);
+      const event = {
+        document: TextDocument.create(uri, 'apex', 1, 'public class Live {}'),
+        sessionEpoch:
+          DocumentLifecycleState.getInstance().currentSessionEpoch(uri),
+      };
+
+      service.processDocumentChange(event);
+
+      expect(
+        mockDocumentProcessingService.processDocumentOpenInternal,
+      ).toHaveBeenCalledWith(event);
     });
   });
 

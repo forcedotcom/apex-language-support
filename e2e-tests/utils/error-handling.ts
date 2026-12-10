@@ -247,6 +247,9 @@ export const setupConsoleMonitoring = (page: Page): ConsoleError[] => {
 
   page.on('console', (msg) => {
     if (msg.type() === 'error') {
+      if (process.env.E2E_APEX_DIAGNOSTICS === '1') {
+        console.error(`[Browser console] ${msg.text()}`);
+      }
       consoleErrors.push({
         text: msg.text(),
         url: msg.location()?.url || '',
@@ -268,6 +271,11 @@ export const setupNetworkMonitoring = (page: Page): NetworkError[] => {
 
   page.on('response', (response) => {
     if (!response.ok()) {
+      if (process.env.E2E_APEX_DIAGNOSTICS === '1') {
+        console.error(
+          `[Browser network] ${response.status()} ${response.url()}`,
+        );
+      }
       networkErrors.push({
         status: response.status(),
         url: response.url(),

@@ -47,6 +47,7 @@ export async function handleFindMissingArtifact(
   params: FindMissingArtifactParams,
   _context: vscode.ExtensionContext,
   dependencies: MissingArtifactHandlerDependencies = createDefaultDependencies(),
+  ingestDocument?: (document: vscode.TextDocument) => void,
 ): Promise<FindMissingArtifactResult> {
   const names = params.identifiers.map(({ name }) => name).join(', ');
   logToOutputChannel(
@@ -54,7 +55,14 @@ export async function handleFindMissingArtifact(
     'debug',
   );
   return resolveWithinTimeout(
-    resolveMissingArtifacts(params, createResolverProvider(dependencies)),
+    resolveMissingArtifacts(
+      params,
+      createResolverProvider(
+        dependencies,
+        params.origin.requestKind,
+        ingestDocument,
+      ),
+    ),
     params.timeoutMsHint,
     () =>
       dependencies.recordTelemetry?.({
@@ -116,6 +124,8 @@ function createDefaultDependencies(): MissingArtifactHandlerDependencies {
 
 function createResolverProvider(
   dependencies: MissingArtifactHandlerDependencies,
+  requestKind: FindMissingArtifactParams['origin']['requestKind'],
+  ingestDocument?: (document: vscode.TextDocument) => void,
 ): OrgArtifactResolverProvider {
   return {
     isAvailable: dependencies.servicesAvailability.isAvailable,
@@ -123,7 +133,8 @@ function createResolverProvider(
       dependencies.catalogAdapter.resolveWorkspace(identifiers),
     searchOrg: (request) =>
       Effect.runPromise(dependencies.catalogAdapter.search(request)),
-    openDocument: (uri, mode) => openDocument(vscode.Uri.parse(uri), mode),
+    openDocument: (uri, mode) =>
+      openDocument(vscode.Uri.parse(uri), mode, requestKind, ingestDocument),
     generation: () => 0,
     sameDocument: (left, right) => {
       try {
@@ -209,11 +220,18 @@ async function notifySalesforceServicesUnavailable(
 async function openDocument(
   uri: vscode.Uri,
   mode: FindMissingArtifactParams['mode'],
+  requestKind: FindMissingArtifactParams['origin']['requestKind'],
+  ingestDocument?: (document: vscode.TextDocument) => void,
 ): Promise<boolean> {
   try {
     const document = await vscode.workspace.openTextDocument(uri);
-    if (mode === 'blocking') {
+    const revealDocument = mode === 'blocking' && requestKind === 'definition';
+    if (revealDocument) {
       await vscode.window.showTextDocument(document, { preview: false });
+    } else {
+      // Loading a document without revealing it does not synchronize it to the
+      // language server, so explicitly ingest recovered background sources.
+      ingestDocument?.(document);
     }
     logToOutputChannel(`✅ Opened file: ${uri.toString()}`, 'debug');
     return true;

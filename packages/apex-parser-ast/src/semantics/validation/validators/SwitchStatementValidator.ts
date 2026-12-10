@@ -295,16 +295,70 @@ async function resolveIdentifierType(
   ctx: WhenLiteralContext,
   symbolTable: SymbolTable,
   symbolManager: ISymbolManagerInterface,
-): Promise<string | null> {
+): Promise<{ type: string; displayType: string } | null> {
   const symbol = await resolveWhenIdentifier(
     identifierParts,
     ctx,
     symbolTable,
     symbolManager,
   );
-  return isVariableSymbol(symbol)
-    ? (symbol.type?.name?.toLowerCase() ?? null)
-    : null;
+  if (!isVariableSymbol(symbol) || !symbol.type?.name) {
+    return null;
+  }
+
+  return {
+    type: symbol.type.name.toLowerCase(),
+    displayType: typeDisplay(
+      symbol.type.originalTypeString || symbol.type.name,
+    ),
+  };
+}
+
+function typeDisplay(type: string): string {
+  const primitiveType = type.replace(/^System\./i, '').toLowerCase();
+  switch (primitiveType) {
+    case 'blob':
+      return 'Blob';
+    case 'boolean':
+      return 'Boolean';
+    case 'date':
+      return 'Date';
+    case 'datetime':
+      return 'Datetime';
+    case 'decimal':
+      return 'Decimal';
+    case 'double':
+      return 'Double';
+    case 'id':
+      return 'Id';
+    case 'integer':
+      return 'Integer';
+    case 'long':
+      return 'Long';
+    case 'object':
+      return 'Object';
+    case 'string':
+      return 'String';
+    case 'time':
+      return 'Time';
+    default:
+      return type;
+  }
+}
+
+function switchTypeDisplay(typeInfo: ExpressionTypeInfo): string {
+  if (typeInfo.semanticType) {
+    return typeDisplay(
+      typeInfo.semanticType.originalTypeString || typeInfo.semanticType.name,
+    );
+  }
+
+  const normalizedType = typeInfo.resolvedType?.toLowerCase();
+  if (normalizedType === 'id') {
+    return 'Id';
+  }
+
+  return normalizedType ? typeDisplay(normalizedType) : '';
 }
 
 /**
@@ -329,6 +383,8 @@ function isWhenTypeCompatible(whenType: string, switchType: string): boolean {
 
 type SwitchExpressionKind =
   'scalar' | 'sobject' | 'enum' | 'unsupported' | 'unknown';
+
+type WhenTypeKind = 'sobject' | 'non-sobject' | 'unknown';
 
 async function classifySwitchExpressionType(
   typeName: string,
@@ -355,6 +411,21 @@ async function classifySwitchExpressionType(
     return 'unsupported';
   }
   return 'unknown';
+}
+
+async function classifyWhenType(
+  typeName: string,
+  symbolManager: ISymbolManagerInterface,
+): Promise<WhenTypeKind> {
+  if (typeName.toLowerCase() === 'sobject') {
+    return 'sobject';
+  }
+  if (await symbolManager.findSObjectType(typeName)) {
+    return 'sobject';
+  }
+  return (await symbolManager.findSymbolByName(typeName)).length > 0
+    ? 'non-sobject'
+    : 'unknown';
 }
 
 function whenLiteralKey(literal: WhenLiteralInfo): string | undefined {
@@ -559,7 +630,11 @@ export const SwitchStatementValidator: Validator = {
         // Resolve switch expression types (for TIER 2 or when expression available)
         const resolvedSwitchTypes = new Map<
           SwitchStatementContext,
-          { type: string; kind: SwitchExpressionKind }
+          {
+            type: string;
+            displayType: string;
+            kind: SwitchExpressionKind;
+          }
         >();
         for (const switchStmt of switchStatements) {
           if (switchStmt.expression) {
@@ -584,6 +659,7 @@ export const SwitchStatementValidator: Validator = {
               );
               resolvedSwitchTypes.set(switchStmt.ctx, {
                 type: typeInfo.resolvedType.toLowerCase(),
+                displayType: switchTypeDisplay(typeInfo),
                 kind,
               });
             }
@@ -603,6 +679,21 @@ export const SwitchStatementValidator: Validator = {
               message: localizeTyped(ErrorCodes.ILLEGAL_NO_WHEN_BLOCKS),
               location: switchLocation,
               code: ErrorCodes.ILLEGAL_NO_WHEN_BLOCKS,
+            });
+            continue;
+          }
+
+          // An unsupported switch expression makes every clause-type check
+          // derivative. Report the primary error and avoid cascades from the
+          // otherwise valid grammar structure of its when clauses.
+          if (switchTypeInfo?.kind === 'unsupported') {
+            errors.push({
+              message: localizeTyped(
+                ErrorCodes.ILLEGAL_SWITCH_EXPRESSION_TYPE,
+                switchTypeInfo.displayType,
+              ),
+              location: switchLocation,
+              code: ErrorCodes.ILLEGAL_SWITCH_EXPRESSION_TYPE,
             });
             continue;
           }
@@ -696,6 +787,29 @@ export const SwitchStatementValidator: Validator = {
             }
           }
 
+          // 5.25. A type-variable when clause on an SObject switch must bind
+          // an SObject type. Leave unresolved references to later resolution.
+          if (switchTypeInfo?.kind === 'sobject') {
+            for (const whenBlock of whenBlocks) {
+              if (!whenBlock.isTypeVariable || !whenBlock.typeName) {
+                continue;
+              }
+              const whenTypeKind = yield* Effect.promise(() =>
+                classifyWhenType(whenBlock.typeName!, symbolManager),
+              );
+              if (whenTypeKind === 'non-sobject') {
+                errors.push({
+                  message: localizeTyped(
+                    ErrorCodes.ILLEGAL_WHEN_TYPE,
+                    whenBlock.typeName,
+                  ),
+                  location: getLocationFromContext(whenBlock.ctx),
+                  code: ErrorCodes.ILLEGAL_WHEN_TYPE,
+                });
+              }
+            }
+          }
+
           // 5.5. INVALID_ALREADY_MATCH_TYPE: When clause type variable already matches switch expression type
           if (switchTypeInfo?.kind === 'sobject' && switchTypeInfo.type) {
             const switchTypeLower = switchTypeInfo.type.toLowerCase();
@@ -732,9 +846,13 @@ export const SwitchStatementValidator: Validator = {
                 continue;
               }
               for (const wl of whenBlock.whenLiterals) {
-                let whenType: string | null = null;
+                let whenType: { type: string; displayType: string } | null =
+                  null;
                 if (wl.literalType) {
-                  whenType = wl.literalType;
+                  whenType = {
+                    type: wl.literalType,
+                    displayType: typeDisplay(wl.literalType),
+                  };
                 } else if (wl.identifierParts) {
                   whenType = yield* Effect.promise(() =>
                     resolveIdentifierType(
@@ -747,15 +865,15 @@ export const SwitchStatementValidator: Validator = {
                 }
                 if (whenType) {
                   const compatible = isWhenTypeCompatible(
-                    whenType,
+                    whenType.type,
                     switchTypeInfo.type,
                   );
                   if (!compatible) {
                     errors.push({
                       message: localizeTyped(
                         ErrorCodes.INVALID_WHEN_EXPRESSION_TYPE,
-                        whenType,
-                        switchTypeInfo.type,
+                        whenType.displayType,
+                        switchTypeInfo.displayType,
                       ),
                       location: getLocationFromContext(wl.ctx),
                       code: ErrorCodes.INVALID_WHEN_EXPRESSION_TYPE,
@@ -783,19 +901,6 @@ export const SwitchStatementValidator: Validator = {
                 );
               }
             }
-          }
-
-          // 8. Check the resolved switch expression type. If resolution is
-          // incomplete, preserve that uncertainty rather than interpreting text.
-          if (switchTypeInfo?.kind === 'unsupported') {
-            errors.push({
-              message: localizeTyped(
-                ErrorCodes.ILLEGAL_SWITCH_EXPRESSION_TYPE,
-                switchTypeInfo.type,
-              ),
-              location: switchLocation,
-              code: ErrorCodes.ILLEGAL_SWITCH_EXPRESSION_TYPE,
-            });
           }
 
           // TIER 2: Enum switch validation

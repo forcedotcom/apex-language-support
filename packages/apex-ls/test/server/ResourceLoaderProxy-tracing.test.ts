@@ -33,7 +33,7 @@ describe('ResourceLoaderProxy tracing', () => {
   it('forwards the active assistance span to the resource-loader worker', async () => {
     const messages: Array<Record<string, unknown>> = [];
     const worker = {
-      executeEffect: (message: Record<string, unknown>) => {
+      ResourceLoaderGetFile: (message: Record<string, unknown>) => {
         messages.push(message);
         return Effect.succeed({ found: false });
       },
@@ -56,7 +56,7 @@ describe('ResourceLoaderProxy tracing', () => {
 
   it('records caller-side cache waits for both misses and hits', async () => {
     const worker = {
-      executeEffect: vi.fn(() => Effect.succeed({ found: false })),
+      ResourceLoaderResolveClass: vi.fn(() => Effect.succeed({ found: false })),
     } as any;
     const logger = {
       debug: vi.fn(),
@@ -81,6 +81,6 @@ describe('ResourceLoaderProxy tracing', () => {
     expect(calls).toHaveLength(2);
     expect(calls[0][2]['resource.cache_hit']).toBe(false);
     expect(calls[1][2]['resource.cache_hit']).toBe(true);
-    expect(worker.executeEffect).toHaveBeenCalledTimes(1);
+    expect(worker.ResourceLoaderResolveClass).toHaveBeenCalledTimes(1);
   });
 });

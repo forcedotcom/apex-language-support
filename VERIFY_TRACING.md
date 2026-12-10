@@ -22,29 +22,23 @@ Time:        2.626 s
 
 ## Next Step: Live Verification
 
-The tracing instrumentation is now in place and all tests pass. To verify that workspace load spans appear in Grafana Tempo:
+The tracing instrumentation is now in place and all tests pass. To verify that workspace load spans reach a configured Salesforce SDK sink:
 
 ### Prerequisites
 
-1. **Grafana Tempo must be running:**
-
-   ```bash
-   # Check if Tempo API is accessible
-   curl -s "http://localhost:3200/api/search?limit=1"
-
-   # Check if OTLP endpoint is accessible
-   curl -s -X POST http://localhost:4318/v1/traces
-   ```
+1. **Enable a Salesforce SDK tracing sink:**
+   - File traces, console traces, or local traces are suitable.
+   - The extension owns the sink configuration.
 
 2. **VSCode setting must be enabled:**
    - Setting: `salesforcedx-vscode-salesforcedx.enableLocalTraces`
    - Value: `true`
-   - This enables the span collector and sets the collector URL
+   - The extension-owned collector binds an OS-assigned loopback port.
 
 ### Verify the Salesforce SDK filesystem sink
 
 To validate that extension, coordinator, and worker spans all use the SDK
-exporters without relying on a local OTLP collector, use these settings:
+exporters without requiring an externally running OTLP collector, use these settings:
 
 ```json
 "salesforcedx-vscode-salesforcedx.enableFileTraces": true,
@@ -54,7 +48,8 @@ exporters without relying on a local OTLP collector, use these settings:
 
 Reload the Extension Development Host, reproduce a workspace load and an LSP
 request, then inspect the newest file under `~/.sf/vscode-spans/*.jsonl`.
-The file should contain resource service names for the extension, coordinator,
+The filesystem sink is reached through the extension-owned loopback collector
+and SDK replay. The file should contain resource service names for the extension, coordinator,
 and worker roles, including `apex-language-server-extension`,
 `apex-ls-coordinator`, and `apex-ls-worker-*`. SDK replay intentionally creates
 new span IDs; parent IDs in the file must reference those new IDs, with no
@@ -82,12 +77,10 @@ missing parents inside the captured server/worker subtree.
    [BATCH-PROCESSING] Completed session workspace-load-...: N batches, ~X files in Yms
    ```
 
-4. **Query Tempo for workspace load spans:**
+4. **Inspect the configured SDK sink for workspace load spans:**
 
    ```bash
-   # Search for coordinator traces
-   curl -s "http://localhost:3200/api/search?tags=service.name%3Dapex-ls-coordinator&limit=50" | \
-     jq '.traces[] | select(.rootTraceName | contains("workspace"))'
+    jq 'select(.name | contains("workspace"))' ~/.sf/vscode-spans/*.jsonl
 
    # Expected span names:
    # - workspace.load.total (root span)
@@ -133,9 +126,9 @@ missing parents inside the captured server/worker subtree.
 
 ## Known Limitations
 
-### Root span (`workspace.load.total`) may not appear in Tempo
+### Root span (`workspace.load.total`) may not appear in a configured sink
 
-**Symptom**: Child spans (decode, ingest, compile) are present in Tempo, but the root `workspace.load.total` span is missing. Tempo shows `<root span not yet received>`.
+**Symptom**: Child spans (decode, ingest, compile) are present, but the root `workspace.load.total` span is missing.
 
 **Cause**: The workspace load processing runs in a daemon fiber (`Effect.forkDaemon`). When the daemon completes, the root span created by `Effect.withSpan('workspace.load.total')` may not be fully exported before the fiber terminates, even though `SimpleSpanProcessor` exports synchronously.
 
@@ -147,11 +140,11 @@ missing parents inside the captured server/worker subtree.
 - End time: latest child span end time
 - Duration: end time - start time
 
-**Impact**: The span hierarchy is still correct (child spans have proper `parentSpanId`), and all timing data is present. Only the root span wrapper is missing from Tempo's view.
+**Impact**: The span hierarchy is still correct (child spans have proper `parentSpanId`), and all timing data is present. Only the root span wrapper is missing from the sink's view.
 
 ## Troubleshooting
 
-### No coordinator spans in Tempo
+### No coordinator spans in the configured sink
 
 1. **Check if tracing is enabled:**
 
@@ -167,10 +160,10 @@ missing parents inside the captured server/worker subtree.
    code --list-extensions --show-versions | rg salesforce
    ```
 
-3. **Check span collector is running:**
-   ```bash
-   ps aux | rg span-collector
-   lsof -i :59053  # Default span collector port
+3. **Check the extension-owned span collector:**
+    ```bash
+    # Find the OS-assigned loopback port in the extension output log.
+    rg "Span collector started on http://127.0.0.1:" <extension-output-log>
    ```
 
 ### Spans present but missing attributes
@@ -190,7 +183,8 @@ missing parents inside the captured server/worker subtree.
   aggregate attributes, not a parent/child relationship.
 - For routes expected to preserve W3C context, verify the coordinator trace ID
   and parent span ID, then verify that workers receive and propagate trace
-  context headers.
+  context headers. These headers establish parentage; they do not transport
+  completed spans over LSP.
 
 ## Files Modified
 
@@ -203,7 +197,7 @@ missing parents inside the captured server/worker subtree.
 The tracing instrumentation uses Effect's `withSpan()` to create OpenTelemetry spans that are bridged to the existing Node.js OTEL tracer provider. The `provideCoordinatorTracing()` function provides the Effect tracing layer that:
 
 1. Returns undefined if tracing is disabled (test environment)
-2. Provides `@effect/opentelemetry/Tracer.layerGlobal` when tracing is enabled
+2. Provides `@effect/opentelemetry/OtelTracer.layerGlobal` when tracing is enabled
 3. Binds Effect spans to the global `NodeTracerProvider` set up in `coordinatorTracing.ts`
 
 This approach keeps the tracing as a no-op in tests while enabling full distributed tracing in production.
