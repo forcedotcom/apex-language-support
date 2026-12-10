@@ -201,21 +201,27 @@ async function resolveReferenceSymbol(
   return candidates.length === 1 ? candidates[0] : null;
 }
 
-/** Resolve a declaration or the exact parser reference under the cursor. */
-export async function resolveCursorSymbol(
+/**
+ * Resolve a declaration or the exact parser reference under the cursor, and
+ * also return the exact reference that was selected (null for a declaration
+ * cursor or an ambiguous cursor) so callers that need the reference's token
+ * range do not repeat the reference lookup.
+ */
+export async function resolveCursorSymbolAndReference(
   svc: SymbolManagerHost,
   uri: string,
   position: ParserPosition,
-): Promise<ApexSymbol | null> {
+): Promise<{ symbol: ApexSymbol | null; reference: SymbolReference | null }> {
   const references = await svc.symbolManager.getReferencesAtPosition(
     uri,
     position,
   );
   const selected = exactCursorReference(references ?? [], position);
-  if (selected.ambiguous) return null;
+  if (selected.ambiguous) return { symbol: null, reference: null };
   if (selected.reference) {
-    const resolved = await resolveReferenceSymbol(svc, selected.reference);
-    if (resolved) return resolved;
+    const reference = selected.reference;
+    const resolved = await resolveReferenceSymbol(svc, reference);
+    if (resolved) return { symbol: resolved, reference };
 
     // Some declaration tokens also carry a parser reference. Accept the
     // precise result only when its declaration range is the cursor token in
@@ -230,12 +236,28 @@ export async function resolveCursorSymbol(
       declaration?.fileUri === uri &&
       positionInRange(position, declaration.location?.identifierRange)
     ) {
-      return declaration;
+      return { symbol: declaration, reference };
     }
-    return null;
+    return { symbol: null, reference };
   }
 
-  return svc.symbolManager.getSymbolAtPosition(uri, position, 'precise');
+  return {
+    symbol: await svc.symbolManager.getSymbolAtPosition(
+      uri,
+      position,
+      'precise',
+    ),
+    reference: null,
+  };
+}
+
+/** Resolve a declaration or the exact parser reference under the cursor. */
+export async function resolveCursorSymbol(
+  svc: SymbolManagerHost,
+  uri: string,
+  position: ParserPosition,
+): Promise<ApexSymbol | null> {
+  return (await resolveCursorSymbolAndReference(svc, uri, position)).symbol;
 }
 
 /**
@@ -553,9 +575,10 @@ function uniqueDeclarationRangeByOwningFqn(
  * (W-23631087). The graph symbol's `identifierRange` can span the field's TYPE
  * token under full ingestion (renaming `Integer` instead of the field), so the
  * declaration must come from the same parse findFieldOccurrences uses for usages.
- * When several same-named fields exist (nested/sibling types), the one whose
- * OWNING TYPE FQN matches `declaringTypeFqn` is chosen; ambiguity fails closed
- * to null so the caller declines.
+ * The OWNING TYPE FQN of the match is verified against `declaringTypeFqn` for
+ * every match, including a unique one; a field owned by a different type, or
+ * genuine ambiguity among same-named fields (nested/sibling types), fails
+ * closed to null so the caller declines.
  *
  * Exported for unit testing (the disambiguation logic is otherwise reachable
  * only through the full worker topology).
@@ -583,9 +606,9 @@ export function fieldDeclarationRangeFromParse(
     );
   });
   if (fields.length === 0) return null;
-  if (fields.length === 1) return fields[0].location!.identifierRange!;
-  // Same-named fields across nested/sibling types in one file — disambiguate by
-  // owning-type FQN; ambiguity fails closed (W-23631087 review).
+  // Every match set (including a single field) is verified against the owning
+  // type FQN: a unique same-named field owned by a DIFFERENT type must fail
+  // closed rather than be renamed (W-24133328).
   return uniqueDeclarationRangeByOwningFqn(table, fields, declaringTypeFqn);
 }
 

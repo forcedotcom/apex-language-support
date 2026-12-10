@@ -181,6 +181,29 @@ const RM_CONFLICT_SRC = `public class RmConflict {
     public void gamma(String a) { }
 }`;
 
+// Case 11 (W-24133328): conflict detection must compare parameter TYPES, not
+// their raw spelling. RmSigChild.whisper(String) collides with the ancestor
+// RmSigBase.shout(System.String); RmSigParent.origin(String) collides with the
+// descendant RmSigKid.target(System.String); murmur(Integer)→shout is a legal
+// overload (different signature).
+const RM_SIGBASE_URI = 'file:///test/RmSigBase.cls';
+const RM_SIGBASE_SRC = `public virtual class RmSigBase {
+    public void shout(System.String s) { }
+}`;
+const RM_SIGCHILD_URI = 'file:///test/RmSigChild.cls';
+const RM_SIGCHILD_SRC = `public class RmSigChild extends RmSigBase {
+    public void whisper(String s) { }
+    public void murmur(Integer n) { }
+}`;
+const RM_SIGPARENT_URI = 'file:///test/RmSigParent.cls';
+const RM_SIGPARENT_SRC = `public virtual class RmSigParent {
+    public void origin(String s) { }
+}`;
+const RM_SIGKID_URI = 'file:///test/RmSigKid.cls';
+const RM_SIGKID_SRC = `public class RmSigKid extends RmSigParent {
+    public void target(System.String s) { }
+}`;
+
 const SOURCES: Record<string, string> = {
   [RM_BASE_URI]: RM_BASE_SRC,
   [RM_CHILD_URI]: RM_CHILD_SRC,
@@ -200,6 +223,10 @@ const SOURCES: Record<string, string> = {
   [RM_STATHIDEBASE_URI]: RM_STATHIDEBASE_SRC,
   [RM_STATHIDECHILD_URI]: RM_STATHIDECHILD_SRC,
   [RM_CONFLICT_URI]: RM_CONFLICT_SRC,
+  [RM_SIGBASE_URI]: RM_SIGBASE_SRC,
+  [RM_SIGCHILD_URI]: RM_SIGCHILD_SRC,
+  [RM_SIGPARENT_URI]: RM_SIGPARENT_SRC,
+  [RM_SIGKID_URI]: RM_SIGKID_SRC,
 };
 
 const WORKSPACE_ENTRIES = Object.entries(SOURCES).map(([uri, content]) => ({
@@ -650,5 +677,55 @@ describe('renameMethod through the worker topology (W-23631132, slice 4)', () =>
     expect(result).not.toHaveProperty('changes');
     expect(result!.error!.code).toBe(-32602);
     expect(result!.error!.message.length).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('declines a rename onto an ANCESTOR method whose param type is spelled differently (W-24133328)', async () => {
+    // RmSigChild.whisper(String) (LSP line 1, char 18) → shout, which the
+    // ancestor RmSigBase declares as shout(System.String): the same signature.
+    const result = await rename(
+      RM_SIGCHILD_URI,
+      { line: 1, character: 18 },
+      'shout',
+    );
+    logger.debug(`[rename-method:sig-ancestor] ${JSON.stringify(result)}`);
+
+    expect(result).not.toBeNull();
+    expect(result).toHaveProperty('error');
+    expect(result).not.toHaveProperty('changes');
+    expect(result!.error!.code).toBe(-32600);
+    expect(result!.error!.message).toMatch(/already exists/i);
+    expect(result!.error!.message).toMatch(/ancestor/i);
+  }, 120_000);
+
+  it('declines a rename onto a DESCENDANT method whose param type is spelled differently (W-24133328)', async () => {
+    // RmSigParent.origin(String) (LSP line 1, char 18) → target, which the
+    // descendant RmSigKid declares as target(System.String).
+    const result = await rename(
+      RM_SIGPARENT_URI,
+      { line: 1, character: 18 },
+      'target',
+    );
+    logger.debug(`[rename-method:sig-descendant] ${JSON.stringify(result)}`);
+
+    expect(result).not.toBeNull();
+    expect(result).toHaveProperty('error');
+    expect(result).not.toHaveProperty('changes');
+    expect(result!.error!.code).toBe(-32600);
+    expect(result!.error!.message).toMatch(/already exists/i);
+    expect(result!.error!.message).toMatch(/descendant/i);
+  }, 120_000);
+
+  it('allows a rename onto an ancestor name with a different signature (W-24133328)', async () => {
+    // RmSigChild.murmur(Integer) (LSP line 2, char 18) → shout: the ancestor's
+    // shout takes a String, so this is a legal overload.
+    const result = await rename(
+      RM_SIGCHILD_URI,
+      { line: 2, character: 18 },
+      'shout',
+    );
+    logger.debug(`[rename-method:sig-overload-ok] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    expect(result?.changes).toBeDefined();
   }, 120_000);
 });

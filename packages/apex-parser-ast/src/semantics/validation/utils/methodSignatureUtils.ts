@@ -30,6 +30,7 @@
 
 import type { MethodSymbol, ApexSymbol } from '../../../types/symbol';
 import { SymbolKind } from '../../../types/symbol';
+import type { TypeInfo } from '../../../types/typeInfo';
 import { isMethodSymbol } from '../../../utils/symbolNarrowing';
 import { ValidationTier } from '../ValidationTier';
 
@@ -175,4 +176,59 @@ export function doesSignatureMatch(
   }
 
   return true;
+}
+
+const equivalenceKey = (t: TypeInfo): string =>
+  t.isArray ? 'list' : (t.name || t.originalTypeString || '').toLowerCase();
+
+const typeArgumentsOf = (t: TypeInfo): TypeInfo[] => t.typeParameters ?? [];
+
+const areTypeInfosEquivalent = (a?: TypeInfo, b?: TypeInfo): boolean => {
+  if (!a || !b) {
+    return !a && !b;
+  }
+  const keyA = equivalenceKey(a);
+  const keyB = equivalenceKey(b);
+  if (keyA !== keyB) {
+    return false;
+  }
+  if (a.keyType || b.keyType) {
+    if (!areTypeInfosEquivalent(a.keyType, b.keyType)) {
+      return false;
+    }
+  }
+  const argsA = typeArgumentsOf(a);
+  const argsB = typeArgumentsOf(b);
+  return (
+    argsA.length === argsB.length &&
+    argsA.every((arg, i) => areTypeInfosEquivalent(arg, argsB[i]))
+  );
+};
+
+/**
+ * Parameter-list equivalence for rename conflict checks: like THOROUGH
+ * (qualifier-insensitive leaf name: String ≡ System.String) but generic-aware
+ * (List<Integer> ≢ List<String>) and name-agnostic. Arrays normalize to List
+ * (Apex `T[]` IS `List<T>`). Over-matches distinct same-leaf qualified types
+ * (A.Inner vs B.Inner) — acceptable for a conflict check (fails toward decline).
+ *
+ * Reads only parse-time `TypeInfo`; no cross-file resolution.
+ */
+export function haveEquivalentParameterTypes(
+  method1: ApexSymbol,
+  method2: ApexSymbol,
+): boolean {
+  const isCallable = (s: ApexSymbol): boolean =>
+    s.kind === SymbolKind.Method || s.kind === SymbolKind.Constructor;
+  if (!isCallable(method1) || !isCallable(method2)) {
+    return false;
+  }
+  const params1 = (method1 as MethodSymbol).parameters ?? [];
+  const params2 = (method2 as MethodSymbol).parameters ?? [];
+  if (params1.length !== params2.length) {
+    return false;
+  }
+  return params1.every((p, i) =>
+    areTypeInfosEquivalent(p.type, params2[i].type),
+  );
 }

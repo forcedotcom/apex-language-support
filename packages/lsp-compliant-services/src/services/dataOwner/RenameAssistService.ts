@@ -14,6 +14,7 @@ import {
 } from '@salesforce/apex-lsp-shared';
 import {
   doesSignatureMatch,
+  haveEquivalentParameterTypes,
   inTypeSymbolGroup,
   SymbolKind,
   SymbolVisibility,
@@ -126,7 +127,13 @@ export class RenameAssistService {
       // `foo(Integer)`→`bar` does NOT collide with an existing `bar(String)`
       // (a legal overload), but DOES collide with an existing `bar(Integer)`.
       // Fields/properties (and a signature-absent method request) keep the
-      // name-only match.
+      // name-only match. A parse-time TypeInfo comparison against the renamed
+      // method (haveEquivalentParameterTypes) is ORed with the string match so
+      // differently spelled but equal types (String vs System.String) still
+      // collide; the helper is a superset of the string match, so this never
+      // weakens the check. Absent currentName → renamedMethod undefined →
+      // string-only matching as before.
+      let renamedMethod: ApexSymbol | undefined;
       const hasMemberNamed = (
         type: ApexSymbol,
         name: string,
@@ -143,7 +150,11 @@ export class RenameAssistService {
               req.memberKind === 'method' &&
               req.signature &&
               m.kind === SymbolKind.Method &&
-              !doesSignatureMatch(m, name, [...req.signature])
+              !doesSignatureMatch(m, name, [...req.signature]) &&
+              !(
+                renamedMethod !== undefined &&
+                haveEquivalentParameterTypes(renamedMethod, m)
+              )
             ) {
               // Same-named method but a DIFFERENT signature → legal overload,
               // not a conflict.
@@ -192,6 +203,9 @@ export class RenameAssistService {
               'confirmed and the descendant conflict gate cannot be ' +
               'trusted.',
           });
+        }
+        if (req.memberKind === 'method') {
+          renamedMethod = renamedMember;
         }
         const verifiedPrivate = isPrivate(renamedMember);
         if (verifiedPrivate !== req.isRenamedMemberPrivate) {

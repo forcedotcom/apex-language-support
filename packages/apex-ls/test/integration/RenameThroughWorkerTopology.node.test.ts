@@ -2497,6 +2497,57 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       expect(errResult.error.message).toContain('amount');
       expect(result).not.toHaveProperty('changes');
     }, 120_000);
+
+    // W-24133328: METHOD analogue of the test above. The same-signature
+    // collision must still be detected locally when the data-owner conflict
+    // query is unavailable (the declaring type was never stored).
+    it('declines a same-signature method collision when the conflict query is unavailable (W-24133328)', async () => {
+      const UNSTORED_URI = 'file:///test/UnstoredMethodConflict.cls';
+      const UNSTORED_SRC = `public class UnstoredMethodConflict {
+    public void alpha(Integer a) { }
+    public void beta(Integer a) { }
+}`;
+
+      const program = Effect.gen(function* () {
+        const topology = yield* initializeTopology({
+          poolSize: 1,
+          enableResourceLoader: true,
+          logger,
+          logLevel: LOG_LEVEL,
+          compilationPoolSize: COMPILATION_POOL_SIZE,
+          compilationConcurrency: 1,
+          workerLayerFactory,
+        });
+        const dispatcher = makeWorkerDispatcher(topology, logger, (uri) =>
+          uri === UNSTORED_URI ? UNSTORED_SRC : CONFLICT_SOURCES[uri],
+        );
+        wireProductionMediator(topology, dispatcher, logger);
+        yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+        // Deliberately do NOT documentOpen UNSTORED_URI (see the field test).
+        const result = yield* Effect.promise(() =>
+          dispatcher.dispatch('rename', {
+            textDocument: { uri: UNSTORED_URI },
+            position: { line: 1, character: 18 }, // inside `alpha`
+            newName: 'beta',
+            content: UNSTORED_SRC,
+          }),
+        );
+        return { result };
+      }).pipe(Effect.scoped);
+
+      const { result } = await Effect.runPromise(program);
+      logger.debug(
+        `[rename-method:unstored-same-signature-collision] ${JSON.stringify(result)}`,
+      );
+
+      expect(result).not.toBeNull();
+      expect(result).toHaveProperty('error');
+      const errResult = result as { error: { code: number; message: string } };
+      expect(errResult.error.code).toBe(-32600);
+      expect(errResult.error.message).toContain('same signature');
+      expect(result).not.toHaveProperty('changes');
+    }, 120_000);
   });
 
   // W-23631132 (5.2): renameMethod WorkspaceEdit construction. Slice-3 smoke test

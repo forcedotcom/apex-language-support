@@ -177,6 +177,7 @@ export {
 export {
   areMethodSignaturesIdentical,
   doesSignatureMatch,
+  haveEquivalentParameterTypes,
 } from './semantics/validation/utils/methodSignatureUtils';
 export {
   validateRenameName,
