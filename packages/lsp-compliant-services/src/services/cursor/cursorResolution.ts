@@ -140,10 +140,12 @@ const namespaceText = (symbol: ApexSymbol): string => {
 const leafName = (name: string): string =>
   name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : name;
 
-const referenceOwnerIds = (reference: CursorReference): Set<string> => {
-  const ownerIds = new Set<string>();
+/** The chain node before the selected member, or undefined for a head/non-chain. */
+const chainReceiver = (
+  reference: CursorReference,
+): SymbolReference | undefined => {
   const chain = reference._originalChainedRef?.chainNodes;
-  if (!chain?.length) return ownerIds;
+  if (!chain?.length) return undefined;
 
   const selected = reference._chainNode ?? reference;
   const selectedRange = selected.location.identifierRange;
@@ -157,8 +159,13 @@ const referenceOwnerIds = (reference: CursorReference): Set<string> => {
       range.endColumn === selectedRange.endColumn
     );
   });
-  if (index <= 0) return ownerIds;
-  const receiver = chain[index - 1];
+  return index <= 0 ? undefined : chain[index - 1];
+};
+
+const referenceOwnerIds = (reference: CursorReference): Set<string> => {
+  const ownerIds = new Set<string>();
+  const receiver = chainReceiver(reference);
+  if (!receiver) return ownerIds;
   if (receiver.resolvedTypeId) ownerIds.add(receiver.resolvedTypeId);
   if (receiver.resolvedSymbolId) ownerIds.add(receiver.resolvedSymbolId);
   return ownerIds;
@@ -230,6 +237,8 @@ async function resolveReferenceSymbol(
   return candidates.length === 1 ? candidates[0] : null;
 }
 
+const TYPE_KINDS = new Set(['class', 'interface', 'enum']);
+
 const sameRange = (
   a: OccurrenceRange | undefined,
   b: OccurrenceRange | undefined,
@@ -244,8 +253,7 @@ const sameRange = (
 /**
  * Call-site arity of the selected METHOD_CALL reference (W-24093717). The
  * parser records `argumentCount` on at least one of the duplicate references at
- * the call token, or on the synthetic chain node / original chained reference
- * behind it. Exactly one distinct value is the arity; none is unknown
+ * the call token, or on the synthetic chain node behind it. Exactly one distinct value is the arity; none is unknown
  * (`undefined`); conflicting values are ambiguous (`null`).
  */
 function callArityAt(
@@ -256,7 +264,9 @@ function callArityAt(
   const values = new Set<number>();
   for (const ref of references as readonly CursorReference[]) {
     if (!sameRange(ref.location?.identifierRange, range)) continue;
-    for (const candidate of [ref, ref._chainNode, ref._originalChainedRef]) {
+    // `_originalChainedRef` is the WHOLE chain, whose argumentCount is the
+    // LAST call's, so it must never supply the arity of a member node.
+    for (const candidate of [ref, ref._chainNode]) {
       if (typeof candidate?.argumentCount === 'number') {
         values.add(candidate.argumentCount);
       }
@@ -267,13 +277,71 @@ function callArityAt(
 }
 
 /**
+ * True when a precise-resolver method guess is backed by a RESOLVED receiver
+ * type: the receiver's declared type (from its resolved variable/field/method
+ * symbol, or its own name for a type qualifier) names a loaded type that is, or
+ * inherits from, the guessed method's declaring type. An unknown receiver type
+ * makes the precise resolver guess any same-named method, so it is not
+ * trusted. A call with no chain receiver (implicit `this`) is accepted.
+ */
+async function receiverTypeBacksMethod(
+  svc: SymbolManagerHost,
+  references: readonly SymbolReference[],
+  selected: CursorReference,
+  method: ApexSymbol,
+): Promise<boolean> {
+  // The selected duplicate may not be the one carrying the chain; the chain
+  // holder is whichever reference at the same token has it.
+  const holder = (references as readonly CursorReference[]).find(
+    (ref) =>
+      ref._originalChainedRef &&
+      sameRange(
+        ref.location?.identifierRange,
+        selected.location.identifierRange,
+      ),
+  );
+  const receiver = chainReceiver(holder ?? selected);
+  if (!receiver) return true;
+  if (receiver.context === ReferenceContext.KEYWORD_USAGE) return true;
+  let typeName: string | undefined;
+  if (receiver.resolvedSymbolId) {
+    const symbol = await svc.symbolManager.getSymbol(receiver.resolvedSymbolId);
+    const typed = symbol as {
+      type?: { name?: string };
+      returnType?: { name?: string };
+    } | null;
+    typeName = typed?.type?.name ?? typed?.returnType?.name;
+  } else if (
+    receiver.context === ReferenceContext.CHAIN_STEP ||
+    receiver.context === ReferenceContext.CLASS_REFERENCE
+  ) {
+    typeName = receiver.name;
+  }
+  if (!typeName) return false;
+  const owner = await svc.symbolManager.getContainingType(method);
+  if (!owner) return false;
+  const receiverTypes = (
+    await svc.symbolManager.findSymbolByName(leafName(typeName))
+  ).filter((c) => TYPE_KINDS.has(String(c.kind).toLowerCase()));
+  for (const type of receiverTypes) {
+    if (type.id === owner.id) return true;
+    const supers = await svc.symbolManager.findSupertypes(type);
+    if (supers.some((t) => t.id === owner.id)) return true;
+  }
+  return false;
+}
+
+/**
  * The resolver may bind a call to the first same-named method in the owning
  * type regardless of call arity. Re-pick the overload whose parameter count
- * equals the call's argument count, from the SAME declaring type. Several
- * same-arity overloads return the first in declaration order (the data owner
- * reports `targetArityAmbiguous`, so a rename of such an untyped call still
- * declines). No same-arity method in that type means the call binds elsewhere
- * (for example an inherited overload), so return null rather than a wrong one.
+ * equals the call's argument count: first among the declaring type's own
+ * overloads, then (when it has none of that arity) among its supertypes,
+ * transitively and nearest-first, so a call to an inherited overload binds the
+ * ancestor's method rather than the subtype's wrong-arity one. Several
+ * same-arity overloads at the chosen level return the first in declaration
+ * order (the data owner reports `targetArityAmbiguous`, so a rename of such an
+ * untyped call still declines). No same-arity method anywhere in the hierarchy
+ * returns null rather than a wrong overload.
  */
 async function refineMethodByArity(
   svc: SymbolManagerHost,
@@ -286,16 +354,23 @@ async function refineMethodByArity(
   if (parameterCount(method) === arity) return method;
   const type = await svc.symbolManager.getContainingType(method);
   if (!type) return null;
-  const sameName = await svc.symbolManager.findSymbolByName(method.name);
-  const matches: ApexSymbol[] = [];
+  const sameName = (
+    await svc.symbolManager.findSymbolByName(method.name)
+  ).filter((c) => c.kind === 'method' && parameterCount(c) === arity);
+  if (sameName.length === 0) return null;
+  const owners = new Map<string, string | undefined>();
   for (const candidate of sameName) {
-    if (candidate.kind !== 'method' || parameterCount(candidate) !== arity) {
-      continue;
-    }
-    const owner = await svc.symbolManager.getContainingType(candidate);
-    if (owner?.id === type.id) matches.push(candidate);
+    owners.set(
+      candidate.id,
+      (await svc.symbolManager.getContainingType(candidate))?.id,
+    );
   }
-  return matches[0] ?? null;
+  const hierarchy = [type, ...(await svc.symbolManager.findSupertypes(type))];
+  for (const level of hierarchy) {
+    const matches = sameName.filter((c) => owners.get(c.id) === level.id);
+    if (matches.length > 0) return matches[0];
+  }
+  return null;
 }
 
 /**
@@ -323,8 +398,6 @@ export async function resolveCursorSymbolAndReference(
   );
   return symbol === resolved.symbol ? resolved : { ...resolved, symbol };
 }
-
-const TYPE_KINDS = new Set(['class', 'interface', 'enum']);
 
 /**
  * Member symbol ids for a nested type are built from the class-body block
@@ -421,11 +494,20 @@ async function resolveCursorSymbolAndReferenceByIdentity(
     // A cross-file method call has no resolved id, and the by-name lookup is
     // ambiguous across overloads. The precise resolver (the one hover uses)
     // still finds the owning type's method from the symbol graph; accept it
-    // only as a method of the same name, then refine by call arity.
+    // only as a method of the same name whose declaring type is backed by the
+    // receiver's RESOLVED type (an unknown receiver type makes it guess), then
+    // refine by call arity.
     if (
       isCall &&
       declaration?.kind === 'method' &&
-      declaration.name.toLowerCase() === leafName(reference.name).toLowerCase()
+      declaration.name.toLowerCase() ===
+        leafName(reference.name).toLowerCase() &&
+      (await receiverTypeBacksMethod(
+        svc,
+        references ?? [],
+        reference,
+        declaration,
+      ))
     ) {
       return finish(declaration);
     }
