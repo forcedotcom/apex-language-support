@@ -610,6 +610,9 @@ exports[`VSCode Extension Capabilities Alignment > Client Capabilities Configura
 exports[`VSCode Extension Capabilities Alignment > Client Capabilities Configuration > should return production client capabilities for production mode > production-client-capabilities 1`] = `
 {
   "experimental": {
+    "documentSemanticStateProvider": {
+      "enabled": true,
+    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "supportedModes": [
@@ -1063,6 +1066,9 @@ exports[`VSCode Extension Capabilities Alignment > Mode Detection and Capabiliti
 exports[`VSCode Extension Capabilities Alignment > Mode Detection and Capabilities > should detect production mode correctly > production-mode-capabilities 1`] = `
 {
   "experimental": {
+    "documentSemanticStateProvider": {
+      "enabled": true,
+    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "supportedModes": [

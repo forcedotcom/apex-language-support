@@ -19,6 +19,7 @@ import {
   createApexLanguageStatusActions,
   updateLogLevelStatusItems,
   createApexServerStatusItem,
+  createApexDocumentSemanticStatusItem,
   createProfilingToggleItem,
   registerProfilingToggleCommand,
   hideProfilingToggleItem,
@@ -136,6 +137,7 @@ async function activateExtension(
 
   // Create persistent server status LanguageStatusItem
   createApexServerStatusItem(context);
+  createApexDocumentSemanticStatusItem(context);
   logToOutputChannel('📊 Server status item created', 'debug');
 
   // Set the restart handler

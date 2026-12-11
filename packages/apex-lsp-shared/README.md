@@ -9,7 +9,7 @@ This package provides shared utilities for the Apex Language Server ecosystem, i
 - **Memory-Efficient Enums**: Type-safe, bidirectional enum replacement with Zod validation
 - **Capabilities Management**: Platform-agnostic server capabilities with mode-based optimization
 - **Settings Management**: Configuration management for language server settings
-- **Custom LSP Protocol**: Extensions for artifact resolution and workspace loading
+- **Custom LSP Protocol**: Extensions for artifact resolution, workspace loading, and active-document semantic state
 - **Type Safety**: Full TypeScript support with proper typing across all utilities
 
 ## Installation
@@ -470,6 +470,35 @@ const completion: WorkspaceLoadCompleteParams = {
   success: true,
 };
 ```
+
+#### Active-Document Semantic State
+
+The server sends `apex/documentSemanticState` for an open Apex document when
+its parser-owned semantic lifecycle changes. Clients advertise
+`experimental.documentSemanticStateProvider: { enabled: true }` during
+initialization to receive it.
+
+This notification describes the current document version, not overall workspace
+ingestion readiness. Render the reported state directly; do not derive semantic
+state from document text or treat `parser-current` as semantically complete.
+
+```typescript
+import type { DocumentSemanticStateParams } from '@salesforce/apex-lsp-shared';
+
+const state: DocumentSemanticStateParams = {
+  uri: 'file:///workspace/Example.cls',
+  documentVersion: 12,
+  lifecycleStage: 'parser-current',
+  detailLevel: 'private',
+  currentness: 'current',
+  unresolvedPrerequisites: ['symbol-enrichment'],
+};
+```
+
+`lifecycleStage` is one of `compiling`, `parser-current`, `semantic-pending`,
+`semantically-current`, `blocked`, or `stale`. The payload also includes the
+available `detailLevel`, whether the state is `current` or `stale`, and the
+parser-owned prerequisites that remain unresolved.
 
 ## Examples
 

@@ -35,6 +35,7 @@ import {
   type QueueStateResult,
   type QueueStateChangedParams,
   type WorkspaceIngestionCompleteParams,
+  type DocumentSemanticStateParams,
 } from '@salesforce/apex-lsp-shared';
 
 // ---------------------------------------------------------------------------
@@ -94,6 +95,11 @@ export interface ApexMethodHandlers {
    */
   readonly onWorkspaceIngestionComplete: (
     handler: (params: WorkspaceIngestionCompleteParams) => void,
+  ) => Disposable;
+
+  /** Register a handler for `apex/documentSemanticState` notifications. */
+  readonly onDocumentSemanticState: (
+    handler: (params: DocumentSemanticStateParams) => void,
   ) => Disposable;
 
   /**
@@ -335,6 +341,23 @@ export const createApexMethodSurface = (
     };
   };
 
+  const onDocumentSemanticState = (
+    handler: (params: DocumentSemanticStateParams) => void,
+  ): Disposable => {
+    ensureNotDisposed('register onDocumentSemanticState handler');
+    const disposable = registerIncomingNotification(
+      APEX_METHODS.documentSemanticState.method,
+      handler as (params: unknown) => void,
+    );
+    pushCleanup(disposable);
+    return {
+      dispose: () => {
+        removeCleanup(disposable);
+        disposable.dispose();
+      },
+    };
+  };
+
   const onQueueStateChanged = (
     handler: (params: QueueStateChangedParams) => void,
   ): Disposable => {
@@ -363,6 +386,7 @@ export const createApexMethodSurface = (
     onFindMissingArtifact,
     onRequestWorkspaceLoad,
     onWorkspaceIngestionComplete,
+    onDocumentSemanticState,
     onQueueStateChanged,
   };
 };

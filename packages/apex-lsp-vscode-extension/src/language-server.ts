@@ -54,6 +54,7 @@ import {
   updateApexServerStatusReady,
   updateApexServerStatusStarting,
   updateApexServerStatusStopped,
+  updateApexDocumentSemanticStatus,
 } from './status-bar';
 import {
   detectEnvironment,
@@ -370,6 +371,9 @@ const registerCoreHandlers = async (
   core.onWorkspaceIngestionComplete(() => {
     clearIngestionTimeout();
     updateApexServerStatusReady();
+  });
+  core.onDocumentSemanticState((state) => {
+    updateApexDocumentSemanticStatus(state);
   });
 };
 
