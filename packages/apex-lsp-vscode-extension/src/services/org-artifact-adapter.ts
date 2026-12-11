@@ -6,15 +6,16 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import type { SalesforceVSCodeServicesApi } from '@salesforce/vscode-services';
+import type { SalesforceVSCodeServicesApiV2 } from '@salesforce/vscode-services/v2';
 import type {
   OrgArtifactRequest,
   OrgArtifactSearchResult,
 } from '@salesforce/apex-lsp-client';
-import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
-import type * as SubscriptionRef from 'effect/SubscriptionRef';
-import { getSalesforceServicesExtension } from './salesforce-services-extension';
+import {
+  getServicesApi,
+  type ServicesApiProvider,
+} from './salesforce-services-extension';
 
 export const MAX_CONCURRENT_ORG_ARTIFACT_SEARCHES = 4;
 export const ORG_ARTIFACT_NOT_FOUND_TTL_MS = 3_000;
@@ -24,92 +25,12 @@ export type {
   OrgArtifactSearchResult,
 } from '@salesforce/apex-lsp-client';
 
-interface ToolingQueryResult<T> {
-  readonly records: readonly T[];
-}
-
-interface ToolingConnection {
-  readonly tooling: {
-    readonly query: <T>(query: string) => Promise<ToolingQueryResult<T>>;
-  };
-}
-
 interface SourceRecord {
   readonly Id: string;
   readonly Name: string;
   readonly NamespacePrefix?: string | null;
   readonly Body?: string | null;
 }
-
-/**
- * The deliberately narrow subset of the services API used by this adapter.
- * Keeping this local contract small makes the later sf-org-data migration a
- * provider swap rather than a search-result rewrite.
- */
-export interface OrgArtifactServicesApi {
-  readonly services: {
-    readonly prebuiltServicesDependencies: Context.Context<unknown>;
-    readonly MetadataDescribeService: {
-      readonly describeCustomObject: (
-        name: string,
-      ) => Effect.Effect<unknown, unknown, unknown>;
-    };
-    readonly ComponentSetService: {
-      readonly getComponentSetFromProjectDirectories: (options?: {
-        readonly metadataMembers?: readonly {
-          readonly type: string;
-          readonly fullName: string;
-        }[];
-      }) => Effect.Effect<unknown, unknown, unknown>;
-    };
-    readonly ConnectionService: {
-      readonly getConnection: () => Effect.Effect<
-        ToolingConnection,
-        unknown,
-        unknown
-      >;
-    };
-    readonly TargetOrgRef?: () => Effect.Effect<
-      SubscriptionRef.SubscriptionRef<unknown>,
-      unknown,
-      unknown
-    >;
-  };
-}
-
-export interface ServicesApiProvider {
-  readonly getServicesApi: () => Effect.Effect<OrgArtifactServicesApi, unknown>;
-}
-
-/**
- * Compile-time seam against the published services API type.
- *
- * The published package intentionally exposes many more services; the adapter
- * narrows it immediately to the two stable search services it consumes.
- */
-export function narrowServicesApi(
-  api: SalesforceVSCodeServicesApi,
-): OrgArtifactServicesApi {
-  return api as unknown as OrgArtifactServicesApi;
-}
-
-export const vscodeServicesApiProvider: ServicesApiProvider = {
-  getServicesApi: () =>
-    Effect.gen(function* () {
-      const extension = yield* Effect.sync(() =>
-        getSalesforceServicesExtension(),
-      );
-      if (!extension) {
-        return yield* Effect.fail(
-          new Error('Salesforce services extension is not installed'),
-        );
-      }
-      const api = extension.isActive
-        ? extension.exports
-        : yield* Effect.tryPromise(() => extension.activate());
-      return narrowServicesApi(api);
-    }),
-};
 
 export class OrgArtifactAdapter {
   private readonly inFlight = new Map<
@@ -120,7 +41,7 @@ export class OrgArtifactAdapter {
   private readonly limiter: AsyncRequestLimiter;
 
   constructor(
-    private readonly provider: ServicesApiProvider = vscodeServicesApiProvider,
+    private readonly provider: ServicesApiProvider = { getServicesApi },
     maxConcurrentSearches = MAX_CONCURRENT_ORG_ARTIFACT_SEARCHES,
   ) {
     this.limiter = new AsyncRequestLimiter(maxConcurrentSearches);
@@ -202,13 +123,15 @@ export class OrgArtifactAdapter {
   }
 
   private describeSObject(
-    api: OrgArtifactServicesApi,
+    api: SalesforceVSCodeServicesApiV2,
     request: Extract<OrgArtifactRequest, { kind: 'sobject' }>,
   ): Effect.Effect<OrgArtifactSearchResult> {
-    return provideServices(
-      api,
-      api.services.MetadataDescribeService.describeCustomObject(request.name),
+    const { MetadataDescribeService, prebuiltServicesDependencies } =
+      api.v2.services;
+    return MetadataDescribeService.use((service) =>
+      service.describeCustomObject(request.name),
     ).pipe(
+      Effect.provide(prebuiltServicesDependencies),
       Effect.map((describe): OrgArtifactSearchResult => ({
         kind: 'sobject-describe',
         name: request.name,
@@ -229,7 +152,7 @@ export class OrgArtifactAdapter {
   }
 
   private querySource(
-    api: OrgArtifactServicesApi,
+    api: SalesforceVSCodeServicesApiV2,
     request: Exclude<OrgArtifactRequest, { kind: 'sobject' }>,
   ): Effect.Effect<OrgArtifactSearchResult> {
     const entityName =
@@ -243,10 +166,9 @@ export class OrgArtifactAdapter {
       `WHERE Name = '${escapeSoqlLiteral(baseName)}' AND ` +
       `${namespacePredicate} LIMIT 1`;
 
-    return provideServices(
-      api,
-      api.services.ConnectionService.getConnection(),
-    ).pipe(
+    const { ConnectionService, prebuiltServicesDependencies } = api.v2.services;
+    return ConnectionService.use((service) => service.getConnection()).pipe(
+      Effect.provide(prebuiltServicesDependencies),
       Effect.flatMap((connection) =>
         Effect.tryPromise(() => connection.tooling.query<SourceRecord>(query)),
       ),
@@ -313,17 +235,6 @@ class AsyncRequestLimiter {
     this.active--;
     this.waiters.shift()?.();
   }
-}
-
-function provideServices<A>(
-  api: OrgArtifactServicesApi,
-  effect: Effect.Effect<A, unknown, unknown>,
-): Effect.Effect<A, unknown> {
-  return effect.pipe(
-    Effect.provide(
-      api.services.prebuiltServicesDependencies as Context.Context<never>,
-    ),
-  ) as Effect.Effect<A, unknown>;
 }
 
 export function escapeSoqlLiteral(value: string): string {

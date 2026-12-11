@@ -7,6 +7,10 @@
  */
 
 import { vi } from 'vitest';
+import type {
+  DefaultOrgInfo,
+  SalesforceVSCodeServicesApiV2,
+} from '@salesforce/vscode-services/v2';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as SubscriptionRef from 'effect/SubscriptionRef';
@@ -17,10 +21,7 @@ import {
   registerOrgArtifactFileSystem,
   startOrgChangeWatcher,
 } from '../../src/services/org-artifact-fs';
-import type {
-  OrgArtifactServicesApi,
-  ServicesApiProvider,
-} from '../../src/services/org-artifact-adapter';
+import type { ServicesApiProvider } from '../../src/services/salesforce-services-extension';
 
 function stageAccount(fileSystem: OrgArtifactFileSystem) {
   return fileSystem.stageSObject({
@@ -43,6 +44,21 @@ async function waitFor(predicate: () => boolean): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
   throw new Error('condition was not reached');
+}
+
+function orgWatcherProvider(
+  ref: SubscriptionRef.SubscriptionRef<DefaultOrgInfo>,
+) {
+  const TargetOrgRef = Context.Service<typeof ref>('TargetOrgRef');
+  const api = {
+    v2: {
+      services: {
+        TargetOrgRef,
+        prebuiltServicesDependencies: Context.make(TargetOrgRef, ref),
+      },
+    },
+  } as unknown as SalesforceVSCodeServicesApiV2;
+  return { getServicesApi: () => Effect.succeed(api) };
 }
 
 describe('OrgArtifactFileSystem', () => {
@@ -187,34 +203,19 @@ describe('OrgArtifactFileSystem', () => {
     const fileSystem = new OrgArtifactFileSystem();
     const onOrgChange = vi.fn(async () => undefined);
     stageAccount(fileSystem).commit();
-    const ref = Effect.runSync(SubscriptionRef.make({ orgId: 'first' }));
-    const api: OrgArtifactServicesApi = {
-      services: {
-        prebuiltServicesDependencies: Context.empty(),
-        MetadataDescribeService: {
-          describeCustomObject: () => Effect.succeed({}),
-        },
-        ConnectionService: {
-          getConnection: () =>
-            Effect.succeed({
-              tooling: {
-                query: async () => ({ records: [] }),
-              },
-            }),
-        },
-        TargetOrgRef: () => Effect.succeed(ref),
-      },
-    };
+    const ref = Effect.runSync(
+      SubscriptionRef.make<DefaultOrgInfo>({ username: 'first@example.com' }),
+    );
     const disposable = startOrgChangeWatcher(
       fileSystem,
-      {
-        getServicesApi: () => Effect.succeed(api),
-      },
+      orgWatcherProvider(ref),
       onOrgChange,
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    Effect.runSync(SubscriptionRef.set(ref, { orgId: 'second' }));
+    Effect.runSync(
+      SubscriptionRef.set(ref, { username: 'second@example.com' }),
+    );
     await waitFor(() => fileSystem.size === 0);
 
     expect(fileSystem.size).toBe(0);
@@ -222,39 +223,26 @@ describe('OrgArtifactFileSystem', () => {
     disposable.dispose();
   });
 
-  it('does not restart for repeated wrappers describing the same target org', async () => {
+  it('ignores updates to the same target org', async () => {
     const fileSystem = new OrgArtifactFileSystem();
     const onOrgChange = vi.fn(async () => undefined);
     const ref = Effect.runSync(
-      SubscriptionRef.make({
-        targetOrg: { orgId: '00D-first', connectionRevision: 1 },
+      SubscriptionRef.make<DefaultOrgInfo>({
+        username: 'first@example.com',
+        alias: 'first',
       }),
     );
-    const api: OrgArtifactServicesApi = {
-      services: {
-        prebuiltServicesDependencies: Context.empty(),
-        MetadataDescribeService: {
-          describeCustomObject: () => Effect.succeed({}),
-        },
-        ConnectionService: {
-          getConnection: () =>
-            Effect.succeed({
-              tooling: { query: async () => ({ records: [] }) },
-            }),
-        },
-        TargetOrgRef: () => Effect.succeed(ref),
-      },
-    };
     const disposable = startOrgChangeWatcher(
       fileSystem,
-      { getServicesApi: () => Effect.succeed(api) },
+      orgWatcherProvider(ref),
       onOrgChange,
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     Effect.runSync(
       SubscriptionRef.set(ref, {
-        targetOrg: { orgId: '00D-first', connectionRevision: 2 },
+        username: 'first@example.com',
+        alias: 'first-renamed',
       }),
     );
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -262,7 +250,7 @@ describe('OrgArtifactFileSystem', () => {
 
     Effect.runSync(
       SubscriptionRef.set(ref, {
-        targetOrg: { orgId: '00D-second', connectionRevision: 1 },
+        username: 'second@example.com',
       }),
     );
     await waitFor(() => onOrgChange.mock.calls.length === 1);

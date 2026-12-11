@@ -7,7 +7,15 @@ description: Guidelines for consuming salesforcedx-vscode-services extension API
 
 Extensions depending on `salesforcedx-vscode-services`. Examples: `salesforcedx-vscode-metadata`, `salesforcedx-vscode-org-browser`.
 
-## Getting the API
+## Apex: Services v2
+
+- Type-only imports from `@salesforce/vscode-services/v2`; use Apex's `getServicesApi()` to activate Services and require `api.v2`.
+- Use `api.v2.services` and provide its `prebuiltServicesDependencies`. See [workspace lookup](references/component-set-service.md#apex-v2) and [org lookup](references/connection-service.md#apex-v2).
+- Desktop tracing: `services.SdkLayerFor(context)` with `Layer.provide(Layer.succeedContext(services.prebuiltServicesDependencies))`. For worker spans, use `getSdkLayerConfigFromContext(context)` and set `extensionName` and `extensionVersion` from the span resource when available.
+
+## Getting the API (legacy root API)
+
+The remaining root `api.services` examples apply to legacy consumers.
 
 Use `ExtensionProviderService` from `@salesforce/effect-ext-utils`:
 
@@ -238,7 +246,9 @@ yield *
 
 ### Target Org Changes
 
-Watch org changes via `TargetOrgRef` (SubscriptionRef):
+Apex v2: subscribe with `api.v2.services.TargetOrgRef.use(SubscriptionRef.changes)` and provide the shared context. Deduplicate by org ID and username with `Stream.changesWith`; skip the initial snapshot with `Stream.drop(1)` before clearing org artifacts.
+
+Legacy root API: watch org changes via `TargetOrgRef()`:
 
 ```typescript
 const ref = yield * api.services.TargetOrgRef();

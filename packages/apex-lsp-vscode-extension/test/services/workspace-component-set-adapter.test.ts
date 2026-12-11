@@ -11,13 +11,36 @@ import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as vscode from 'vscode';
 import { MAX_SOBJECT_WIRE_BYTES } from '@salesforce/apex-lsp-shared';
-import type { OrgArtifactServicesApi } from '../../src/services/org-artifact-adapter';
+import type { SalesforceVSCodeServicesApiV2 } from '@salesforce/vscode-services/v2';
 import { WorkspaceComponentSetAdapter } from '../../src/services/workspace-component-set-adapter';
 
 const objectPath =
   '/workspace/force-app/main/default/objects/Property__c/Property__c.object-meta.xml';
 const fieldPath =
   '/workspace/force-app/main/default/objects/Property__c/fields/Address__c.field-meta.xml';
+
+function makeAdapter(
+  getComponentSetFromProjectDirectories: () => Effect.Effect<{
+    getSourceComponents: () => readonly unknown[];
+  }>,
+) {
+  const ComponentSetService = Context.Service<{
+    getComponentSetFromProjectDirectories: typeof getComponentSetFromProjectDirectories;
+  }>('ComponentSetService');
+  const api = {
+    v2: {
+      services: {
+        prebuiltServicesDependencies: Context.make(ComponentSetService, {
+          getComponentSetFromProjectDirectories,
+        }),
+        ComponentSetService,
+      },
+    },
+  } as unknown as SalesforceVSCodeServicesApiV2;
+  return new WorkspaceComponentSetAdapter({
+    getServicesApi: () => Effect.succeed(api),
+  });
+}
 
 describe('WorkspaceComponentSetAdapter', () => {
   beforeEach(() => {
@@ -99,15 +122,7 @@ describe('WorkspaceComponentSetAdapter', () => {
         getSourceComponents: () => [object, field, apexClass, trigger],
       }),
     );
-    const api = {
-      services: {
-        prebuiltServicesDependencies: Context.empty(),
-        ComponentSetService: { getComponentSetFromProjectDirectories },
-      },
-    } as unknown as OrgArtifactServicesApi;
-    const adapter = new WorkspaceComponentSetAdapter({
-      getServicesApi: () => Effect.succeed(api),
-    });
+    const adapter = makeAdapter(getComponentSetFromProjectDirectories);
 
     const resolutions = await adapter.resolve([
       { name: 'Property__c', identifierType: 'sobject' },
@@ -159,18 +174,9 @@ describe('WorkspaceComponentSetAdapter', () => {
   });
 
   it('returns undefined when the filtered ComponentSet has no matching object', async () => {
-    const api = {
-      services: {
-        prebuiltServicesDependencies: Context.empty(),
-        ComponentSetService: {
-          getComponentSetFromProjectDirectories: () =>
-            Effect.succeed({ getSourceComponents: () => [] }),
-        },
-      },
-    } as unknown as OrgArtifactServicesApi;
-    const adapter = new WorkspaceComponentSetAdapter({
-      getServicesApi: () => Effect.succeed(api),
-    });
+    const adapter = makeAdapter(() =>
+      Effect.succeed({ getSourceComponents: () => [] }),
+    );
 
     const result = await adapter.resolve([
       { name: 'Missing__c', identifierType: 'sobject' },
@@ -200,18 +206,9 @@ describe('WorkspaceComponentSetAdapter', () => {
       getChildren: () => [],
       parseXml: async () => ({}),
     };
-    const api = {
-      services: {
-        prebuiltServicesDependencies: Context.empty(),
-        ComponentSetService: {
-          getComponentSetFromProjectDirectories: () =>
-            Effect.succeed({ getSourceComponents: () => [apexClass] }),
-        },
-      },
-    } as unknown as OrgArtifactServicesApi;
-    const adapter = new WorkspaceComponentSetAdapter({
-      getServicesApi: () => Effect.succeed(api),
-    });
+    const adapter = makeAdapter(() =>
+      Effect.succeed({ getSourceComponents: () => [apexClass] }),
+    );
 
     const result = await adapter.resolve([
       { name: 'BaseHandler', identifierType: 'apex-class' },
@@ -242,18 +239,9 @@ describe('WorkspaceComponentSetAdapter', () => {
         },
       }),
     };
-    const api = {
-      services: {
-        prebuiltServicesDependencies: Context.empty(),
-        ComponentSetService: {
-          getComponentSetFromProjectDirectories: () =>
-            Effect.succeed({ getSourceComponents: () => [object] }),
-        },
-      },
-    } as unknown as OrgArtifactServicesApi;
-    const adapter = new WorkspaceComponentSetAdapter({
-      getServicesApi: () => Effect.succeed(api),
-    });
+    const adapter = makeAdapter(() =>
+      Effect.succeed({ getSourceComponents: () => [object] }),
+    );
 
     const result = await adapter.resolve([
       { name: 'TooLarge__c', identifierType: 'sobject' },
@@ -274,15 +262,7 @@ describe('WorkspaceComponentSetAdapter', () => {
     const getComponentSetFromProjectDirectories = vi.fn(() =>
       Effect.succeed({ getSourceComponents: () => [outer] }),
     );
-    const api = {
-      services: {
-        prebuiltServicesDependencies: Context.empty(),
-        ComponentSetService: { getComponentSetFromProjectDirectories },
-      },
-    } as unknown as OrgArtifactServicesApi;
-    const adapter = new WorkspaceComponentSetAdapter({
-      getServicesApi: () => Effect.succeed(api),
-    });
+    const adapter = makeAdapter(getComponentSetFromProjectDirectories);
 
     const result = await adapter.resolve([
       { name: 'Outer.Inner', identifierType: 'apex-class' },

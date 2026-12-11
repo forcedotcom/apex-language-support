@@ -7,8 +7,11 @@
  */
 
 import * as vscode from 'vscode';
-import type { SalesforceVSCodeServicesApi } from '@salesforce/vscode-services';
-import { Data, Effect, ManagedRuntime } from 'effect';
+import type {
+  SalesforceVSCodeServicesApiV2,
+  SdkLayerConfig,
+} from '@salesforce/vscode-services/v2';
+import { Effect, Layer, ManagedRuntime } from 'effect';
 import { formattedError } from '@salesforce/apex-lsp-shared';
 import { logToOutputChannel } from '../logging';
 import {
@@ -22,7 +25,7 @@ import type {
 } from './sdkSpanReplay';
 import { context, propagation, trace } from '@opentelemetry/api';
 import {
-  getSalesforceServicesExtension,
+  getServicesApi,
   SALESFORCE_SERVICES_EXTENSION_ID,
 } from '../services/salesforce-services-extension';
 
@@ -30,26 +33,23 @@ const ACTIVATION_SPAN = 'apex-language-server-extension.activate';
 
 const SALESFORCE_DX_SECTION = 'salesforcedx-vscode-salesforcedx';
 
-class ServicesExtensionNotFoundError extends Data.TaggedError(
-  'ServicesExtensionNotFoundError',
-) {}
+const makeSdkRuntime = (
+  { v2: { services } }: SalesforceVSCodeServicesApiV2,
+  config: vscode.ExtensionContext | SdkLayerConfig,
+) =>
+  ManagedRuntime.make(
+    services
+      .SdkLayerFor(config)
+      .pipe(
+        Layer.provide(
+          Layer.succeedContext(services.prebuiltServicesDependencies),
+        ),
+      ),
+  );
 
-class ServicesExtensionActivationError extends Data.TaggedError(
-  'ServicesExtensionActivationError',
-)<{ cause: unknown }> {}
-
-let extensionTracingRuntime:
-  ManagedRuntime.ManagedRuntime<never, never> | undefined;
-const collectedSpanRuntimes = new Set<
-  ManagedRuntime.ManagedRuntime<never, never>
->();
-
-let salesforceServicesApi: SalesforceVSCodeServicesApi | undefined;
-
-export function getSalesforceServicesApi():
-  SalesforceVSCodeServicesApi | undefined {
-  return salesforceServicesApi;
-}
+type SdkRuntime = ReturnType<typeof makeSdkRuntime>;
+let extensionTracingRuntime: SdkRuntime | undefined;
+const collectedSpanRuntimes = new Set<SdkRuntime>();
 
 /**
  * Get the span collector port if running (undefined otherwise).
@@ -116,23 +116,6 @@ export function injectTraceContextFromCurrentEffectSpan<
   );
 }
 
-/** Effect that resolves the services extension API, activating it if needed. */
-const getServicesApi = Effect.sync(() => getSalesforceServicesExtension()).pipe(
-  Effect.flatMap((ext) =>
-    ext
-      ? Effect.succeed(ext)
-      : Effect.fail(new ServicesExtensionNotFoundError()),
-  ),
-  Effect.flatMap((ext) =>
-    ext.isActive
-      ? Effect.sync(() => ext.exports)
-      : Effect.tryPromise({
-          try: () => ext.activate(),
-          catch: (cause) => new ServicesExtensionActivationError({ cause }),
-        }),
-  ),
-);
-
 /** Check if any tracing setting is enabled. */
 function isTracingEnabled(): boolean {
   const config = vscode.workspace.getConfiguration(SALESFORCE_DX_SECTION);
@@ -143,44 +126,20 @@ function isTracingEnabled(): boolean {
   );
 }
 
-interface SdkLayerConfig {
-  readonly extensionName: string;
-  readonly extensionVersion: string;
-  readonly [key: string]: unknown;
-}
-
-/**
- * Build SDK runtimes with the original process/worker service identity.
- * Older services-extension APIs that do not expose their layer config still
- * use the extension runtime, preserving sink coverage with reduced resource
- * separation rather than dropping collected spans.
- */
+/** Build SDK runtimes with the original process/worker service identity. */
 export function makeCollectedSpanRuntimeFactory(
-  api: SalesforceVSCodeServicesApi,
+  api: SalesforceVSCodeServicesApiV2,
   extensionContext: vscode.ExtensionContext,
-  fallbackRuntime: ManagedRuntime.ManagedRuntime<never, never>,
 ): SdkSpanRuntimeFactory {
-  const services = api.services as typeof api.services & {
-    getSdkLayerConfigFromContext?: (
-      context: vscode.ExtensionContext,
-    ) => SdkLayerConfig;
-  };
-  const baseConfig = services.getSdkLayerConfigFromContext?.(extensionContext);
-  if (!baseConfig) return () => fallbackRuntime;
+  const baseConfig =
+    api.v2.services.getSdkLayerConfigFromContext(extensionContext);
 
   return (resource: CollectedSpanResource) => {
-    const sdkLayerForConfig = services.SdkLayerFor as unknown as (
-      config: SdkLayerConfig,
-    ) => ReturnType<typeof services.SdkLayerFor>;
-    const sdkLayer = sdkLayerForConfig({
+    const runtime = makeSdkRuntime(api, {
       ...baseConfig,
       extensionName: resource.serviceName,
-      extensionVersion:
-        resource.serviceVersion ?? baseConfig.extensionVersion ?? 'unknown',
+      extensionVersion: resource.serviceVersion ?? baseConfig.extensionVersion,
     });
-    const runtime = ManagedRuntime.make(
-      sdkLayer,
-    ) as ManagedRuntime.ManagedRuntime<never, never>;
     collectedSpanRuntimes.add(runtime);
     return runtime;
   };
@@ -191,37 +150,27 @@ async function buildTracingRuntime(
   context: vscode.ExtensionContext,
 ): Promise<void> {
   await Effect.runPromise(
-    getServicesApi.pipe(
+    getServicesApi().pipe(
       Effect.flatMap((api) =>
-        Effect.tryPromise({
-          try: async () => {
-            salesforceServicesApi = api;
+        Effect.tryPromise(async () => {
+          extensionTracingRuntime = makeSdkRuntime(api, context);
+          // Eagerly build the layer (ManagedRuntime is lazy).
+          await extensionTracingRuntime.runPromise(Effect.void);
+          // Emit the activation span.
+          await extensionTracingRuntime.runPromise(
+            Effect.withSpan(ACTIVATION_SPAN)(Effect.void),
+          );
+          logToOutputChannel(
+            'Extension-host OTEL tracing initialized via salesforcedx-vscode-services',
+            'info',
+          );
 
-            const sdkLayer = api.services.SdkLayerFor(context);
-            extensionTracingRuntime = ManagedRuntime.make(sdkLayer);
-            // Eagerly build the layer (ManagedRuntime is lazy).
-            await extensionTracingRuntime.runPromise(Effect.void);
-            // Emit the activation span.
-            await extensionTracingRuntime.runPromise(
-              Effect.withSpan(ACTIVATION_SPAN)(Effect.void),
+          // Start the span collector if tracing is enabled (desktop only)
+          if (isTracingEnabled()) {
+            await startSpanCollector(
+              makeCollectedSpanRuntimeFactory(api, context),
             );
-            logToOutputChannel(
-              'Extension-host OTEL tracing initialized via salesforcedx-vscode-services',
-              'info',
-            );
-
-            // Start the span collector if tracing is enabled (desktop only)
-            if (isTracingEnabled()) {
-              await startSpanCollector(
-                makeCollectedSpanRuntimeFactory(
-                  api,
-                  context,
-                  extensionTracingRuntime,
-                ),
-              );
-            }
-          },
-          catch: (cause) => new ServicesExtensionActivationError({ cause }),
+          }
         }),
       ),
       Effect.catchTag('ServicesExtensionNotFoundError', () =>

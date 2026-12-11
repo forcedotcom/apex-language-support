@@ -8,6 +8,7 @@
 
 import * as Effect from 'effect/Effect';
 import * as vscode from 'vscode';
+import type { ComponentSetService } from '@salesforce/vscode-services/v2';
 import {
   workspaceIdentifierKey,
   type MissingArtifactPayload,
@@ -16,24 +17,21 @@ import {
 } from '@salesforce/apex-lsp-shared';
 import { isWithinSObjectWireLimit } from '@salesforce/apex-lsp-shared';
 import {
-  type OrgArtifactServicesApi,
+  getServicesApi,
   type ServicesApiProvider,
-  vscodeServicesApiProvider,
-} from './org-artifact-adapter';
+} from './salesforce-services-extension';
 
-interface SourceComponent {
-  readonly name: string;
-  readonly fullName: string;
-  readonly type: { readonly name: string };
-  readonly xml?: string;
-  readonly content?: string;
-  readonly getChildren: () => SourceComponent[];
-  readonly parseXml: () => Promise<Record<string, unknown>>;
-}
-
-interface ComponentSet {
-  readonly getSourceComponents: () => Iterable<SourceComponent>;
-}
+type ComponentSet = Effect.Success<
+  ReturnType<
+    ComponentSetService['Service']['getComponentSetFromProjectDirectories']
+  >
+>;
+type SourceComponent =
+  ReturnType<ComponentSet['getSourceComponents']> extends Iterable<
+    infer Component
+  >
+    ? Component
+    : never;
 
 export type WorkspaceComponentResolution =
   | {
@@ -48,7 +46,7 @@ export type WorkspaceComponentResolution =
 /** Services-owned lookup for all locally source-backed Apex artifacts. */
 export class WorkspaceComponentSetAdapter {
   constructor(
-    private readonly provider: ServicesApiProvider = vscodeServicesApiProvider,
+    private readonly provider: ServicesApiProvider = { getServicesApi },
   ) {}
 
   async resolve(
@@ -57,15 +55,17 @@ export class WorkspaceComponentSetAdapter {
     const requests = identifiers.flatMap(componentLookupMembers);
     if (requests.length === 0) return new Map();
 
-    const api = await Effect.runPromise(this.provider.getServicesApi());
-    const componentSet = (await Effect.runPromise(
-      provideServices(
-        api,
-        api.services.ComponentSetService.getComponentSetFromProjectDirectories({
-          metadataMembers: dedupeMembers(requests),
-        }),
+    const componentSet = await Effect.runPromise(
+      this.provider.getServicesApi().pipe(
+        Effect.flatMap(({ v2: { services } }) =>
+          services.ComponentSetService.use((service) =>
+            service.getComponentSetFromProjectDirectories({
+              metadataMembers: dedupeMembers(requests),
+            }),
+          ).pipe(Effect.provide(services.prebuiltServicesDependencies)),
+        ),
       ),
-    )) as ComponentSet;
+    );
     const components = Array.from(componentSet.getSourceComponents());
     const resolutions = new Map<string, WorkspaceComponentResolution>();
     for (const identifier of identifiers) {
@@ -414,16 +414,4 @@ function compareByName(
     left.name.localeCompare(right.name, 'en', { sensitivity: 'base' }) ||
     left.name.localeCompare(right.name, 'en')
   );
-}
-
-function provideServices<A>(
-  api: OrgArtifactServicesApi,
-  effect: Effect.Effect<A, unknown, unknown>,
-): Effect.Effect<A, unknown> {
-  return effect.pipe(
-    Effect.provide(
-      api.services
-        .prebuiltServicesDependencies as import('effect/Context').Context<never>,
-    ),
-  ) as Effect.Effect<A, unknown>;
 }

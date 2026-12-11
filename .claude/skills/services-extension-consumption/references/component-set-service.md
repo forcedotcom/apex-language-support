@@ -2,7 +2,20 @@
 
 Build Salesforce component sets from source, manifests, or URIs. Accessor pattern: call methods directly.
 
-## Methods
+## Apex v2
+
+Workspace artifact lookup: pass parser-derived metadata members (e.g. `{ type: 'ApexClass', fullName }`).
+
+```typescript
+const { ComponentSetService, prebuiltServicesDependencies } = api.v2.services;
+const componentSet =
+  yield *
+  ComponentSetService.use((service) =>
+    service.getComponentSetFromProjectDirectories({ metadataMembers }),
+  ).pipe(Effect.provide(prebuiltServicesDependencies));
+```
+
+## Legacy root API
 
 ### getComponentSetFromProjectDirectories
 

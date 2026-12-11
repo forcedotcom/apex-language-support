@@ -7,16 +7,14 @@
  */
 
 import { vi } from 'vitest';
-import type { SalesforceVSCodeServicesApi } from '@salesforce/vscode-services';
+import type { SalesforceVSCodeServicesApiV2 } from '@salesforce/vscode-services/v2';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import {
   escapeSoqlLiteral,
-  narrowServicesApi,
   OrgArtifactAdapter,
-  type OrgArtifactServicesApi,
-  type ServicesApiProvider,
 } from '../../src/services/org-artifact-adapter';
+import type { ServicesApiProvider } from '../../src/services/salesforce-services-extension';
 
 type QueryRecord = {
   Id: string;
@@ -51,13 +49,23 @@ function createHarness(
       })),
   );
   const getConnection = vi.fn(() => Effect.succeed({ tooling: { query } }));
-  const api: OrgArtifactServicesApi = {
-    services: {
-      prebuiltServicesDependencies: Context.empty(),
-      MetadataDescribeService: { describeCustomObject: describe },
-      ConnectionService: { getConnection },
+  const MetadataDescribeService = Context.Service<{
+    describeCustomObject: typeof describe;
+  }>('MetadataDescribeService');
+  const ConnectionService = Context.Service<{
+    getConnection: typeof getConnection;
+  }>('ConnectionService');
+  const api = {
+    v2: {
+      services: {
+        prebuiltServicesDependencies: Context.make(MetadataDescribeService, {
+          describeCustomObject: describe,
+        }).pipe(Context.add(ConnectionService, { getConnection })),
+        MetadataDescribeService,
+        ConnectionService,
+      },
     },
-  };
+  } as unknown as SalesforceVSCodeServicesApiV2;
   const getServicesApi = vi.fn(() =>
     options.providerFailure
       ? Effect.fail(options.providerFailure)
@@ -84,13 +92,6 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 }
 
 describe('OrgArtifactAdapter', () => {
-  it('narrows the published services API at compile time', () => {
-    const contract: (
-      api: SalesforceVSCodeServicesApi,
-    ) => OrgArtifactServicesApi = narrowServicesApi;
-    expect(contract).toBe(narrowServicesApi);
-  });
-
   it.each(['Account', 'Invoice__c'])(
     'uses describeCustomObject for %s',
     async (name) => {

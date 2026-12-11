@@ -2,7 +2,29 @@
 
 Salesforce org connections. Accessor pattern: call methods directly.
 
-## Methods
+## Apex v2
+
+Use the shared connection for Tooling API class/trigger queries. Use `MetadataDescribeService` for sObject describes.
+
+```typescript
+const {
+  ConnectionService,
+  MetadataDescribeService,
+  prebuiltServicesDependencies,
+} = api.v2.services;
+const connection =
+  yield *
+  ConnectionService.use((service) => service.getConnection()).pipe(
+    Effect.provide(prebuiltServicesDependencies),
+  );
+const describe =
+  yield *
+  MetadataDescribeService.use((service) =>
+    service.describeCustomObject(objectName),
+  ).pipe(Effect.provide(prebuiltServicesDependencies));
+```
+
+## Legacy root API
 
 ### getConnection
 
