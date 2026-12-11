@@ -81,14 +81,4 @@ export const withTracing =
   (...args: TArgs): TReturn =>
     fn(...args);
 
-/** LSP span names (for type compatibility) */
-export const LSP_SPAN_NAMES = {
-  INITIALIZE: 'lsp.initialize',
-  WORKSPACE_LOAD: 'lsp.workspace.load',
-  TEXT_DOCUMENT_HOVER: 'lsp.textDocument.hover',
-  TEXT_DOCUMENT_COMPLETION: 'lsp.textDocument.completion',
-  TEXT_DOCUMENT_DEFINITION: 'lsp.textDocument.definition',
-  TEXT_DOCUMENT_REFERENCES: 'lsp.textDocument.references',
-  TEXT_DOCUMENT_DOCUMENT_SYMBOL: 'lsp.textDocument.documentSymbol',
-  TEXT_DOCUMENT_SEMANTIC_TOKENS_FULL: 'lsp.textDocument.semanticTokens.full',
-} as const;
+export { LSP_SPAN_NAMES } from './spanNames';

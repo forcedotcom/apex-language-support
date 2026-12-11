@@ -125,7 +125,7 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       // This ensures validators are registered before first use
       Effect.runPromise(
         initializeValidators().pipe(
-          Effect.catchAll((error) =>
+          Effect.catch((error) =>
             Effect.gen(function* () {
               logger.warn(
                 () =>
@@ -197,7 +197,7 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
     const logger = this.logger;
     return Effect.gen(function* () {
       // Yield control before starting compilation
-      yield* Effect.yieldNow();
+      yield* Effect.yieldNow;
 
       const compilerService = new CompilerService();
       let result:
@@ -287,6 +287,8 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
     options: {
       readonly waitForDocumentCache?: boolean;
       readonly queuePrerequisiteEnrichment?: boolean;
+      /** Authoritative data-owner graph revision, supplied by a request worker. */
+      readonly semanticGraphRevision?: number;
     } = {},
   ): Promise<Diagnostic[]> {
     this.logger.debug(
@@ -323,22 +325,15 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       const cacheCheckTime = Date.now();
 
       // If cache miss but document exists in storage, documentOpen may be in progress
-      // Wait briefly for documentOpen to populate cache (max 500ms)
-      // TODO: Replace polling loop with event-driven approach. DocumentStateCache should
-      // expose a waitForResult(uri, version): Promise<SymbolResult> backed by an event
-      // emitter so callers can await directly instead of polling, eliminating latency
-      // waste (up to pollInterval after condition becomes true) and unnecessary CPU work.
+      // Await the exact parser snapshot from documentOpen (max 500ms). The cache
+      // signals this directly when it merges the matching version; no polling or
+      // raw-text semantic fallback is involved.
       if (options.waitForDocumentCache !== false && !cached && document) {
-        const maxWaitTime = 500; // Maximum time to wait for documentOpen
-        const pollInterval = 50; // Check every 50ms
-        const maxAttempts = Math.floor(maxWaitTime / pollInterval);
-        let attempts = 0;
-
-        while (attempts < maxAttempts && !cached) {
-          await new Promise((resolve) => setTimeout(resolve, pollInterval));
-          cached = parseCache.getSymbolResult(document.uri, document.version);
-          attempts++;
-        }
+        cached = await parseCache.waitForDiagnostics(
+          document.uri,
+          document.version,
+          500,
+        );
 
         if (cached) {
           const waitEndTime = Date.now();
@@ -371,16 +366,25 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         ) {
           this.queuePrerequisiteEnrichment(params.textDocument.uri);
         }
-        // Convert cached errors to diagnostics and enhance (with yielding)
-        const enhancedCachedDiagnostics = await Effect.runPromise(
-          this.enhanceDiagnosticsWithGraphAnalysisEffect(
-            cached.diagnostics,
-            params.textDocument.uri,
-          ),
-        );
+        // Graph analysis remains available through dependency/dependent actions
+        // and the graph surface. It is advisory rather than a source-correctness
+        // problem, so pull diagnostics contain only parser and validator results.
+        const cachedDiagnostics = cached.diagnostics;
+        if (cached.diagnosticState?.sourceVersion !== document.version) {
+          parseCache.recordDiagnosticState(
+            document.uri,
+            {
+              sourceVersion: document.version,
+              completeness: 'parser',
+              invalidationReason: 'prerequisite-pending',
+              outstandingPrerequisites: ['symbol-enrichment'],
+            },
+            cachedDiagnostics,
+          );
+        }
 
         // Check for syntax errors in cached diagnostics
-        const cachedSyntaxErrors = enhancedCachedDiagnostics.filter(
+        const cachedSyntaxErrors = cachedDiagnostics.filter(
           (diagnostic) => diagnostic.code === 'SYNTAX_ERROR',
         );
         const hasCachedSyntaxErrors = cachedSyntaxErrors.length > 0;
@@ -419,16 +423,42 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         const skipSemanticValidation = isWorkspaceLoading() || !cachedTable;
 
         if (skipSemanticValidation) {
+          parseCache.recordDiagnosticState(
+            document.uri,
+            {
+              sourceVersion: document.version,
+              completeness: isWorkspaceLoading() ? 'blocked' : 'partial',
+              invalidationReason: isWorkspaceLoading()
+                ? 'prerequisite-blocked'
+                : 'prerequisite-pending',
+              outstandingPrerequisites: [
+                isWorkspaceLoading() ? 'workspace-loading' : 'symbol-table',
+              ],
+            },
+            cachedDiagnostics,
+          );
           this.logger.debug(
             () =>
               `Skipping semantic validation for ${params.textDocument.uri}: ` +
               `workspaceLoading=${isWorkspaceLoading()}, hasTable=${!!cachedTable}, ` +
               `symbolCollectionLevel=${cachedTable?.getDetailLevel() ?? 'none'}`,
           );
-          return enhancedCachedDiagnostics;
+          return cachedDiagnostics;
         }
 
         if (cachedTable) {
+          const semanticGraphRevision =
+            options.semanticGraphRevision ??
+            this.symbolManager.getSymbolTableRevision?.();
+          const freshSemanticDiagnostics =
+            parseCache.getFreshSemanticDiagnostics(
+              document.uri,
+              document.version,
+              semanticGraphRevision,
+            );
+          if (freshSemanticDiagnostics) {
+            return freshSemanticDiagnostics;
+          }
           const settings = ApexSettingsManager.getInstance().getSettings();
           const allowArtifactLoading =
             settings.apex.findMissingArtifact.enabled ?? false;
@@ -505,14 +535,20 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
 
           // Combine all diagnostics
           const allDiagnostics = [
-            ...enhancedCachedDiagnostics,
+            ...cachedDiagnostics,
             ...immediateResults,
             ...thoroughResults,
           ];
+          parseCache.recordSemanticDiagnostics(
+            document.uri,
+            document.version,
+            semanticGraphRevision,
+            allDiagnostics,
+          );
           return allDiagnostics;
         }
 
-        return enhancedCachedDiagnostics;
+        return cachedDiagnostics;
       }
 
       // Create a symbol collector listener
@@ -584,6 +620,16 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         documentLength: document.getText().length,
         parseTree: result.parseTree,
       });
+      parseCache.recordDiagnosticState(
+        document.uri,
+        {
+          sourceVersion: document.version,
+          completeness: 'parser',
+          invalidationReason: 'prerequisite-pending',
+          outstandingPrerequisites: ['symbol-enrichment'],
+        },
+        diagnostics,
+      );
 
       // Preserve immediate parser diagnostics. Full semantic diagnostics are
       // produced after the background prerequisite triggers a refresh pull.
@@ -593,14 +639,6 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       ) {
         this.queuePrerequisiteEnrichment(params.textDocument.uri);
       }
-
-      // Enhance diagnostics with cross-file analysis using ApexSymbolManager (with yielding)
-      const enhancedDiagnostics = await Effect.runPromise(
-        this.enhanceDiagnosticsWithGraphAnalysisEffect(
-          diagnostics,
-          params.textDocument.uri,
-        ),
-      );
 
       // Run semantic validation (skip when prerequisites incomplete to avoid false positives)
       // Wrap in try-catch to ensure syntax errors are still returned even if validators fail
@@ -622,13 +660,27 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         isWorkspaceLoading() || !enrichedTable;
 
       if (skipSemanticValidationFullPath) {
+        parseCache.recordDiagnosticState(
+          document.uri,
+          {
+            sourceVersion: document.version,
+            completeness: isWorkspaceLoading() ? 'blocked' : 'partial',
+            invalidationReason: isWorkspaceLoading()
+              ? 'prerequisite-blocked'
+              : 'prerequisite-pending',
+            outstandingPrerequisites: [
+              isWorkspaceLoading() ? 'workspace-loading' : 'symbol-table',
+            ],
+          },
+          diagnostics,
+        );
         this.logger.debug(
           () =>
             `Skipping semantic validation for ${params.textDocument.uri} (full path): ` +
             `workspaceLoading=${isWorkspaceLoading()}, hasTable=${!!enrichedTable}, ` +
             `symbolCollectionLevel=${enrichedTable?.getDetailLevel() ?? 'none'}`,
         );
-        return enhancedDiagnostics;
+        return diagnostics;
       }
 
       if (enrichedTable) {
@@ -732,7 +784,15 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       }
 
       // Combine all diagnostics (syntax errors + validator diagnostics)
-      const allDiagnostics = [...enhancedDiagnostics, ...validatorDiagnostics];
+      const allDiagnostics = [...diagnostics, ...validatorDiagnostics];
+
+      parseCache.recordSemanticDiagnostics(
+        document.uri,
+        document.version,
+        options.semanticGraphRevision ??
+          this.symbolManager.getSymbolTableRevision?.(),
+        allDiagnostics,
+      );
 
       this.logger.debug(
         () =>
@@ -748,98 +808,6 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       );
       return [];
     }
-  }
-
-  /**
-   * Enhance diagnostics with cross-file analysis using ApexSymbolManager (Effect-based with yielding)
-   */
-  private enhanceDiagnosticsWithGraphAnalysisEffect(
-    diagnostics: Diagnostic[],
-    documentUri: string,
-  ): Effect.Effect<Diagnostic[], never, never> {
-    const self = this;
-    return Effect.gen(function* () {
-      try {
-        const enhancedDiagnostics = [...diagnostics];
-
-        // Get symbols from ApexSymbolManager for this file
-        const fileSymbols = yield* Effect.promise(() =>
-          self.symbolManager.findSymbolsInFile(documentUri),
-        );
-
-        if (fileSymbols.length === 0) {
-          return diagnostics; // Return original diagnostics if no graph data available
-        }
-
-        // Add cross-file dependency warnings (only for type-level symbols)
-        // Variable/Parameter symbols have no meaningful circular dependency - skip to avoid false positives
-        const batchSize = 50;
-        const typeLevelKinds = [
-          'class',
-          'interface',
-          'trigger',
-          'method',
-          'constructor',
-        ];
-        for (let i = 0; i < fileSymbols.length; i++) {
-          const symbol = fileSymbols[i];
-          if (!typeLevelKinds.includes(symbol.kind)) {
-            continue;
-          }
-          try {
-            const dependencyAnalysis = yield* Effect.promise(() =>
-              self.symbolManager.analyzeDependencies(symbol),
-            );
-
-            // Check for circular dependencies
-            if (dependencyAnalysis.circularDependencies.length > 0) {
-              const circularDepDiagnostic: Diagnostic = {
-                range: {
-                  start: { line: 0, character: 0 },
-                  end: { line: 0, character: 0 },
-                },
-                message: `Circular dependency detected for ${symbol.name}`,
-                severity: 2, // Warning
-                code: 'CIRCULAR_DEPENDENCY',
-                source: 'apex-symbol-manager',
-              };
-              enhancedDiagnostics.push(circularDepDiagnostic);
-            }
-
-            // Check for high impact symbols
-            if (dependencyAnalysis.impactScore > 0.8) {
-              const highImpactDiagnostic: Diagnostic = {
-                range: {
-                  start: { line: 0, character: 0 },
-                  end: { line: 0, character: 0 },
-                },
-                message: `High impact symbol: ${symbol.name} affects ${dependencyAnalysis.dependents.length} symbols`,
-                severity: 1, // Information
-                code: 'HIGH_IMPACT_SYMBOL',
-                source: 'apex-symbol-manager',
-              };
-              enhancedDiagnostics.push(highImpactDiagnostic);
-            }
-          } catch (error) {
-            self.logger.debug(
-              () => `Error analyzing symbol ${symbol.name}: ${error}`,
-            );
-          }
-
-          // Yield after every batchSize symbols
-          if ((i + 1) % batchSize === 0 && i + 1 < fileSymbols.length) {
-            yield* Effect.yieldNow();
-          }
-        }
-
-        return enhancedDiagnostics;
-      } catch (error) {
-        self.logger.debug(
-          () => `Error enhancing diagnostics with graph analysis: ${error}`,
-        );
-        return diagnostics; // Return original diagnostics on error
-      }
-    });
   }
 
   /**
@@ -867,7 +835,7 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
           symbolTable,
           options,
         ).pipe(
-          Effect.catchAll((error) =>
+          Effect.catch((error) =>
             Effect.gen(function* () {
               const errorMessage =
                 error instanceof Error ? error.message : String(error);

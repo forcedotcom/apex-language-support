@@ -57,7 +57,7 @@ export class ApexFoldingRangeProvider {
           );
           return null; // Return null on error
         },
-      }).pipe(Effect.catchAll(() => Effect.succeed(null)));
+      }).pipe(Effect.catch(() => Effect.succeed(null)));
 
       if (!document) {
         logger.debug(() => `Document not found in storage: ${documentUri}`);
@@ -106,7 +106,7 @@ export class ApexFoldingRangeProvider {
           return new Error(errorMessage);
         },
       }).pipe(
-        Effect.catchAll(() =>
+        Effect.catch(() =>
           // Return empty result on compilation error
           Effect.succeed({
             errors: [],

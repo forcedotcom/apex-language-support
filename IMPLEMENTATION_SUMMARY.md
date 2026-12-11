@@ -113,11 +113,11 @@ Time:        2.626 s
 1. **Coordinator tracing initialization** (already existed):
    - `coordinatorTracing.ts` initializes Node.js OTEL tracer provider
    - Registers global tracer with `trace.setGlobalTracerProvider()`
-   - Exports spans to OTLP collector URL
+    - Exports spans to the extension-owned loopback OTLP collector
 
 2. **Effect tracing layer** (new):
    - `coordinatorEffectTracing.ts` provides Effect's tracing layer
-   - `Tracer.layerGlobal` binds Effect spans to the global tracer provider
+    - `OtelTracer.layerGlobal` binds Effect spans to the global tracer provider
    - Each `Effect.withSpan()` creates an actual OTEL span when tracing is enabled
 
 3. **Workspace load instrumentation** (new):
@@ -126,7 +126,8 @@ Time:        2.626 s
    - Spans nest properly: root span → decode → ingest → compile → enrichment
 
 4. **Environment compatibility**:
-   - Node.js: Full tracing with OTEL spans exported to Tempo
+    - Node.js: Full tracing with OTEL spans exported to the extension collector,
+      then replayed through configured SDK sinks
    - Browser/Web: No-op (returns undefined), no tracing overhead
    - Tests: Mock returns Effect unchanged, tests run without tracing
 

@@ -291,8 +291,11 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     new Map();
   // Track files in cross-file resolution to skip concurrent/redundant calls (e.g. multiple LSP requests)
   private resolvingCrossFileRefs: Set<string> = new Set();
-  // Workspace session tracking for deferred resolution during batch load
-  private workspaceLoadSessionId: string | null = null;
+  // Workspace session tracking for deferred resolution during batch load.
+  // Sessions nest (W-23631139): a one-file ingest pushed by the client after a
+  // rename/create/close may begin while the initial workspace load is still
+  // running; deferred resolutions drain only when the LAST session ends.
+  private readonly workspaceLoadSessionIds: Set<string> = new Set();
   private deferredResolutions: Set<string> = new Set();
   // Cache for isStaticReference results to avoid recomputing
   private readonly isStaticCache = new WeakMap<SymbolReference, boolean>();
@@ -999,7 +1002,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
         // Yield every batchSize symbols to allow other tasks to run
         if ((i + 1) % batchSize === 0) {
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
         }
       }
 
@@ -1275,24 +1278,40 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
    * Begin a workspace load session - defers cross-file resolution for all
    * subsequent UpdateSymbolSubset write-backs until endWorkspaceLoadSession()
    * is called. Called once by the coordinator before the first ingest chunk.
+   * Sessions may overlap; the deferred set is only reset when no other session
+   * is active, so a short session cannot drop an outer session's deferrals.
    */
   beginWorkspaceLoadSession(sessionId: string): void {
     this.logger.info(
       () => `[SYMBOL-MANAGER] Begin workspace load session: ${sessionId}`,
     );
-    this.workspaceLoadSessionId = sessionId;
-    this.deferredResolutions.clear();
+    if (this.workspaceLoadSessionIds.size === 0) {
+      this.deferredResolutions.clear();
+    }
+    this.workspaceLoadSessionIds.add(sessionId);
   }
 
   /**
-   * End workspace load session and process all deferred resolutions.
-   * Returns count of files resolved.
+   * End workspace load session and process all deferred resolutions once no
+   * other session is active. Returns count of files resolved (0 while another
+   * session is still open — its end drains them).
    */
   async endWorkspaceLoadSession(sessionId: string): Promise<number> {
-    if (this.workspaceLoadSessionId !== sessionId) {
+    if (!this.workspaceLoadSessionIds.has(sessionId)) {
       this.logger.warn(
         () =>
-          `[SYMBOL-MANAGER] Workspace load session mismatch: active=${this.workspaceLoadSessionId}, end=${sessionId}`,
+          '[SYMBOL-MANAGER] Workspace load session mismatch: active=' +
+          `${[...this.workspaceLoadSessionIds].join(',') || 'none'}, end=${sessionId}`,
+      );
+      return 0;
+    }
+    this.workspaceLoadSessionIds.delete(sessionId);
+    if (this.workspaceLoadSessionIds.size > 0) {
+      this.logger.info(
+        () =>
+          `[SYMBOL-MANAGER] End workspace load session ${sessionId}: ` +
+          `${this.workspaceLoadSessionIds.size} other session(s) still active, ` +
+          'deferring resolution',
       );
       return 0;
     }
@@ -1317,8 +1336,8 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     // throws (and the batch-compile drain's catchAll swallows it), the session is
     // still closed — subsequent interactive write-backs will resolve eagerly again
     // (fallback to eager when session inactive). Without this, a failed drain leaves
-    // workspaceLoadSessionId non-null and all future write-backs skip resolution silently.
-    this.workspaceLoadSessionId = null;
+    // the session open and all future write-backs skip resolution silently. (The
+    // last session id was already removed above.)
     this.deferredResolutions.clear();
 
     await Promise.all(resolutions);
@@ -1329,7 +1348,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
    * Check if a workspace load session is currently active.
    */
   isWorkspaceLoadSessionActive(): boolean {
-    return this.workspaceLoadSessionId !== null;
+    return this.workspaceLoadSessionIds.size > 0;
   }
 
   /**
@@ -1386,6 +1405,32 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     // Clear cache entries for this file
     this.unifiedCache.invalidatePattern(normalizedUri);
     this.lastProcessedTableStateByFile.delete(normalizedUri);
+
+    // Name / FQN lookups and relationship results are cached under keys that
+    // do not contain the file URI, so the pattern above misses them: without
+    // this, findSymbolByName kept returning a deleted file's types (and
+    // ResolveDepUris / DataOwnerQuerySymbolByName kept pointing request
+    // workers at it) until the cache entry aged out (W-23631139).
+    if (symbolTable) {
+      const escape = (value: string) =>
+        value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const keys = new Set<string>();
+      for (const symbol of symbolTable.getAllSymbols()) {
+        keys.add(`symbol_name_${escape(symbol.name.toLowerCase())}$`);
+        if (symbol.fqn) {
+          keys.add(`symbol_fqn_${escape(symbol.fqn)}$`);
+        }
+      }
+      // One scan of the cache for all of the file's names / FQNs.
+      if (keys.size > 0) {
+        this.unifiedCache.invalidatePattern(`^(${[...keys].join('|')})`);
+      }
+      this.unifiedCache.invalidatePattern('^refs_(to|from)_');
+    }
+
+    // A file removed during a workspace-load session must not be resolved
+    // when the session ends (W-23631139).
+    this.deferredResolutions.delete(normalizedUri);
   }
 
   /**
@@ -2708,7 +2753,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
           // Yield after each batch (except the last) to allow other tasks to run
           if (i + batchSize < typeReferences.length) {
-            yield* Effect.yieldNow();
+            yield* Effect.yieldNow;
           }
         }
 
@@ -4235,7 +4280,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
               `[resolveInheritedMethodCalls] Resolved "${ref.name}" in ${fileUri} ` +
               `to inherited method in ${resolved.fileUri ?? 'unknown'}`,
           );
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
         }
       }
     });
@@ -4402,7 +4447,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
           // Yield after each batch (except the last) to allow other tasks to run
           if (i + batchSize < typeReferences.length) {
-            yield* Effect.yieldNow();
+            yield* Effect.yieldNow;
           }
         }
       } catch (error) {
@@ -4876,7 +4921,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
                 symbolTable,
               ),
             catch: (error) => error as Error,
-          }).pipe(Effect.catchAll(() => Effect.succeed(null)));
+          }).pipe(Effect.catch(() => Effect.succeed(null)));
           if (targetSymbol) {
             // Update resolvedSymbolId if not already set
             typeRef.resolvedSymbolId = targetSymbol.id;
@@ -5471,7 +5516,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
         const builtInQualifier = yield* Effect.tryPromise({
           try: () => self.resolveStandardLibraryType(qualifierRef),
           catch: (error) => error as Error,
-        }).pipe(Effect.catchAll(() => Effect.succeed(null)));
+        }).pipe(Effect.catch(() => Effect.succeed(null)));
         if (builtInQualifier) {
           return true;
         }

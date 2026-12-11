@@ -77,6 +77,49 @@ Coordinator (main thread)
 - Loads and serves stdlib symbol tables, resolves class FQNs, provides namespace index
 - All stdlib access from other workers routes through this worker
 
+### Data-owner compilation pool
+- The data owner owns a bounded pool of compiler-only workers for parallel
+  compilation.
+- Compiler workers do not serve general LSP or symbol-graph requests. Their
+  RPC surface contains only initialization and file-compilation operations.
+
+## Worker RPC Contracts
+
+Coordinator-to-worker calls use separate Effect RPC groups, not one broad
+message union. Keep each operation in the group for the role that owns its
+data and behavior:
+
+- `DataOwnerWorkerRpcGroup` owns workspace graph reads and writes, workspace
+  ingestion, document lifecycle operations, and data-owner-only graph queries.
+- `RequestPoolWorkerRpcGroup` owns dispatched LSP requests and request-pool
+  warmup/ping operations. It must not receive workspace graph mutations.
+- `ResourceLoaderWorkerRpcGroup` owns read-only standard-library operations.
+- `CompilationWorkerRpcGroup` owns only compiler initialization and
+  `CompileApexFile`.
+
+Define an endpoint with `Rpc.make`, reusing the tagged wire request and its
+existing success and failure schemas. Register only that role's group with
+`RpcServer.make`, and create the coordinator client from the same group with
+`RpcClient.make`. Do not add an operation to the catch-all `WorkerRpcGroup`
+as a routing shortcut, and do not widen a response to `unknown`; validate
+legacy handler results against the endpoint's declared schemas at the RPC
+boundary.
+
+## Desktop Tracing Boundary
+
+The desktop VS Code extension owns tracing sinks. When tracing is enabled, it
+starts an ephemeral loopback-only OTLP/HTTP collector and passes its URL in
+server initialization. The coordinator and Node workers export completed spans
+directly to that collector's `POST /v1/traces` endpoint; the extension replays
+the received spans through its configured Salesforce SDK sinks.
+
+Never send completed spans, OTLP export payloads, or sink configuration over
+LSP. LSP and coordinator-to-worker request payloads may carry only W3C
+`traceparent` context, so spans created in another runtime retain parentage.
+The collector, replay, exporter selection, and sink lifecycle remain
+extension/client-owned. Browser workers do not use the desktop loopback
+collector.
+
 ## GlobalTypeRegistry
 
 Defined in `apex-parser-ast/src/services/GlobalTypeRegistryService.ts`.
@@ -135,6 +178,11 @@ Effect logs (`Effect.logInfo`/`logDebug`/etc.) run under the worker's replaced `
 
 - Worker entry: `packages/apex-ls/src/worker.platform.ts`
 - Worker coordinator: `packages/apex-ls/src/server/WorkerCoordinator.ts`
+- Worker RPC definitions: `packages/apex-ls/src/workerRpcContract.ts`
+- Role RPC handler layers: `packages/apex-ls/src/{dataOwnerWorkerRpc,requestPoolWorkerRpc,resourceLoaderWorkerRpc}.ts`
+- Compiler-only RPC contract: `packages/apex-ls/src/compiler/CompilationWorkerRpc.ts`
+- Extension loopback collector: `packages/apex-lsp-vscode-extension/src/observability/spanCollectorService.ts`
+- SDK span replay: `packages/apex-lsp-vscode-extension/src/observability/sdkSpanReplay.ts`
 - Worker execArgv builder: `packages/apex-ls/src/server/WorkerExecArgvBuilder.ts`
 - Assistance mediator: `packages/apex-ls/src/server/CoordinatorAssistanceMediator.ts`
 - Symbol resolution ops: `packages/apex-parser-ast/src/symbols/ops/`

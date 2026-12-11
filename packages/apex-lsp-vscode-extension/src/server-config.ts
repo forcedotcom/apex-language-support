@@ -23,7 +23,7 @@ import {
   getWorkerServerOutputChannel,
   createSafeOutputChannel,
 } from './logging';
-import { DEBUG_CONFIG, EXTENSION_CONSTANTS } from './constants';
+import { DEBUG_CONFIG } from './constants';
 import { ServerMode } from './utils/serverUtils';
 import {
   formattedError,
@@ -34,6 +34,7 @@ import { getOrgArtifactSourceDocumentSelectors } from './services/org-artifact-f
 import type { TextDocumentFilter } from 'vscode-languageserver-protocol';
 import type { CodeLensCallbackRegistry } from '@salesforce/apex-lsp-client';
 import { createLanguageClientMiddleware } from './languageClientMiddleware';
+import type { WorkspaceFileSyncMiddleware } from './workspaceFileSync';
 
 /**
  * Determines debug options based on VS Code configuration
@@ -201,10 +202,12 @@ export const createServerOptions = (
   // In development mode, it's in the apex-ls dist directory
   // In production mode, it's copied to the extension dist directory
   // For debugging with individual files, use the compiled output instead of bundled
-  // In development mode, default to individual files for better debugging experience
-  // unless explicitly disabled
+  // The Effect v4 migration emits the individual Node build as ESM. Its
+  // extensionless imports are not resolvable by Node's ESM loader, so use the
+  // bundled CommonJS server by default. Keep individual files as an explicit
+  // opt-in for debugging environments that provide an ESM-aware loader.
   const useIndividualFiles =
-    isDevelopment && process.env.APEX_LS_DEBUG_USE_INDIVIDUAL_FILES !== 'false';
+    isDevelopment && process.env.APEX_LS_DEBUG_USE_INDIVIDUAL_FILES === 'true';
 
   logToOutputChannel(
     `APEX_LS_DEBUG_USE_INDIVIDUAL_FILES = "${process.env.APEX_LS_DEBUG_USE_INDIVIDUAL_FILES}"`,
@@ -217,7 +220,7 @@ export const createServerOptions = (
 
   let serverModule: string;
   if (useIndividualFiles && isDevelopment) {
-    // Use individual compiled files for better debugging (CommonJS version)
+    // Use individual compiled files only when explicitly requested.
     serverModule = path.join(apexLsRoot, 'out', 'node', 'server.node.js');
     logToOutputChannel(
       `Using individual files for debugging: ${serverModule}`,
@@ -312,6 +315,7 @@ export const createServerOptions = (
 export const createClientOptions = (
   initializationOptions: ApexLanguageServerSettings,
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
+  workspaceFileSync?: WorkspaceFileSyncMiddleware,
 ): LanguageClientOptions => {
   const rawChannel = getWorkerServerOutputChannel();
   // The shared selector builder returns only text-document filters for this
@@ -324,15 +328,15 @@ export const createClientOptions = (
       ...baseSelectors,
       ...getOrgArtifactSourceDocumentSelectors(),
     ],
-    synchronize: {
-      configurationSection: EXTENSION_CONSTANTS.APEX_LS_CONFIG_SECTION,
-    },
     outputChannel: rawChannel ? createSafeOutputChannel(rawChannel) : undefined,
     errorHandler: {
       error: handleClientError,
       closed: () => handleClientClosed(),
     },
-    middleware: createLanguageClientMiddleware(codeLensCallbacks),
+    middleware: createLanguageClientMiddleware(
+      codeLensCallbacks,
+      workspaceFileSync,
+    ),
     initializationOptions,
     workspaceFolder: vscode.workspace.workspaceFolders?.[0],
   };

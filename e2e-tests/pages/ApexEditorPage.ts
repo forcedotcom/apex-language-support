@@ -13,6 +13,7 @@ import {
   getModifierShortcut,
   goToLineInEditor,
 } from '../shared/utils/helpers';
+import { expandWorkspaceFolders } from '../shared/utils/fileHelpers';
 import {
   waitForLSPInitialization,
   waitForWorkspaceIngestion,
@@ -54,10 +55,21 @@ export class ApexEditorPage extends BasePage {
     // Open via quick-open (Ctrl+P style). Reused for the initial open and the
     // fallback below.
     const openViaQuickInput = async (): Promise<void> => {
-      await this.executeCommand('File: Open File');
+      await this.executeCommand(
+        this.isDesktopMode ? 'Go to File' : 'File: Open File',
+      );
       const quickInput = this.page.locator('.quick-input-widget');
       await quickInput.waitFor({ state: 'visible', timeout: 5000 });
       await this.page.keyboard.type(filename);
+      // Wait for the filtered list to show the target before confirming: Enter
+      // pressed while the list still shows stale/recent entries opens the wrong
+      // file (seen for files below the explorer viewport, e.g. later-sorted
+      // fixtures). Best-effort — fall through to Enter if no row matches.
+      await quickInput
+        .locator(`.monaco-list-row[aria-label*="${filename}"]`)
+        .first()
+        .waitFor({ state: 'visible', timeout: 5000 })
+        .catch(() => {});
       await this.page.keyboard.press('Enter');
       await quickInput
         .waitFor({ state: 'hidden', timeout: 5000 })
@@ -480,6 +492,99 @@ export class ApexEditorPage extends BasePage {
     // Wait for the rename input to be hidden (not .rename-box, which has
     // multiple matches). The input uniquely identifies the active widget.
     await renameInput.waitFor({ state: 'hidden', timeout: 5000 });
+  }
+
+  /**
+   * Focus a workspace file in the Explorer WITHOUT opening it, by keyboard
+   * type-navigation on the focused tree. Unlike clicking a row, this works for
+   * rows the virtualized tree has not rendered yet (and cannot hit a recycled
+   * row mid-scroll).
+   * @param filename - Basename under force-app/main/default/classes
+   * @param subfolder - Optional folder directly under classes/ to expand first
+   */
+  async focusExplorerFile(filename: string, subfolder?: string): Promise<void> {
+    const { expect } = await import('@playwright/test');
+    await this.executeCommand('View: Show Explorer');
+    await expandWorkspaceFolders(this.page);
+    const explorer = this.page.locator('[id="workbench.view.explorer"]');
+    const focusedRow = explorer.locator('.monaco-list-row.focused');
+    const typeTo = async (label: string): Promise<void> => {
+      const escaped = label.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      await expect(async () => {
+        // With the tree focused, typing moves focus to the first row whose
+        // label starts with the text (type navigation searches the expanded
+        // tree model, not just rendered rows).
+        await this.executeCommand('View: Show Explorer');
+        await this.page.keyboard.type(label);
+        await expect(
+          focusedRow,
+          `Explorer focus should move to ${label}`,
+        ).toHaveAttribute('aria-label', new RegExp(`${escaped}$`), {
+          timeout: 2000,
+        });
+      }).toPass({ timeout: this.defaultTimeout });
+    };
+    if (subfolder) {
+      await typeTo(subfolder);
+      if ((await focusedRow.getAttribute('aria-expanded')) === 'false') {
+        await this.page.keyboard.press('ArrowRight');
+      }
+      await expect(focusedRow).toHaveAttribute('aria-expanded', 'true');
+    }
+    await typeTo(filename);
+  }
+
+  /**
+   * Rename the file focused in the Explorer (see {@link focusExplorerFile}) —
+   * a real workspace file operation: VS Code fires onDidRenameFiles, so the
+   * language client sends workspace/didRenameFiles. Presses F2 on the focused
+   * row and submits the inline input: the keyboard path a user takes, on web
+   * (memfs) and desktop alike.
+   * @param newName - New basename including extension (e.g. "Foo.cls")
+   */
+  async renameFocusedExplorerFile(newName: string): Promise<void> {
+    const { expect } = await import('@playwright/test');
+    const explorer = this.page.locator('[id="workbench.view.explorer"]');
+    const renameInput = explorer.locator('.monaco-inputbox input');
+    await expect(async () => {
+      if (!(await renameInput.first().isVisible())) {
+        await this.page.keyboard.press('F2');
+      }
+      await renameInput.first().waitFor({ state: 'visible', timeout: 2000 });
+    }).toPass({ timeout: this.defaultTimeout });
+    await renameInput.first().fill(newName);
+    await this.page.keyboard.press('Enter');
+    await renameInput.first().waitFor({ state: 'hidden', timeout: 5000 });
+    await expect(
+      explorer.getByText(newName, { exact: true }).first(),
+      `Explorer should list the renamed file ${newName}`,
+    ).toBeVisible({ timeout: this.defaultTimeout });
+  }
+
+  /** Close every editor ("View: Close All Editors"). */
+  async closeAllEditors(): Promise<void> {
+    await this.executeCommand('View: Close All Editors');
+    await this.page
+      .locator('.tab')
+      .first()
+      .waitFor({ state: 'detached', timeout: this.defaultTimeout });
+  }
+
+  /**
+   * Close the active editor discarding unsaved edits, without the save prompt
+   * ("View: Revert and Close Editor") — the keyboard-free equivalent of
+   * closing a dirty editor and choosing "Don't Save" (the native save dialog on
+   * desktop is not automatable).
+   */
+  async revertAndCloseActiveEditor(): Promise<void> {
+    const activeTab = this.page.locator('.tab.active');
+    const label = (await activeTab.getAttribute('aria-label')) ?? '';
+    await this.executeCommand('View: Revert and Close Editor');
+    const fileName = label.split(',')[0].trim();
+    await this.page
+      .locator(`.tab[aria-label^="${fileName}"]`)
+      .first()
+      .waitFor({ state: 'detached', timeout: this.defaultTimeout });
   }
 
   /**

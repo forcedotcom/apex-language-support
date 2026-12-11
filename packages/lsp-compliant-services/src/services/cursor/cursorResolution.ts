@@ -20,8 +20,10 @@
 import {
   CompilerService,
   FullSymbolCollectorListener,
+  SymbolKind,
   SymbolTable,
   findOccurrencesInFile,
+  isExplicitTypeReferenceContext,
   type ApexSymbol,
   type ISymbolManager,
   type SymbolReference,
@@ -158,6 +160,21 @@ const referenceOwnerIds = (reference: CursorReference): Set<string> => {
   return ownerIds;
 };
 
+// Resolved on first use, not at module load, so importing this module never
+// depends on the parser package's exports being available yet.
+let nonTypeKinds: ReadonlySet<unknown> | undefined;
+/** Symbol kinds that can never be the target of a type-context reference. */
+const getNonTypeKinds = (): ReadonlySet<unknown> =>
+  (nonTypeKinds ??= new Set<SymbolKind>([
+    SymbolKind.Field,
+    SymbolKind.Property,
+    SymbolKind.Variable,
+    SymbolKind.Parameter,
+    SymbolKind.Method,
+    SymbolKind.EnumValue,
+    SymbolKind.Block,
+  ]));
+
 async function resolveReferenceSymbol(
   svc: SymbolManagerHost,
   reference: CursorReference,
@@ -188,6 +205,16 @@ async function resolveReferenceSymbol(
       (candidate) =>
         candidate.fqn?.toLowerCase() === qualifiedName.toLowerCase() ||
         namespaceText(candidate).toLowerCase() === qualifier.toLowerCase(),
+    );
+  }
+
+  // The name index is case-insensitive and spans every kind, so a type token
+  // (`List<PropT>`) whose declaring type is not loaded would otherwise match a
+  // same-named member (`propT`). Where the parser established that the token
+  // names a type, a member or local is never its target (W-25227672).
+  if (isExplicitTypeReferenceContext(reference.context)) {
+    candidates = candidates.filter(
+      (candidate) => !getNonTypeKinds().has(candidate.kind),
     );
   }
 

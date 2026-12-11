@@ -24,9 +24,10 @@ import {
   QuerySymbolSubset,
   UpdateSymbolSubset,
   InstallSObjectArtifacts,
+  type WorkerRole,
+  type LoggerInterface,
 } from '@salesforce/apex-lsp-shared';
 import { Effect, Exit, Scope } from 'effect';
-import type { LoggerInterface } from '@salesforce/apex-lsp-shared';
 import type { WorkerTopology } from '../../src/server/WorkerCoordinator';
 type DispatcherResult = ReturnType<typeof makeWorkerDispatcher>;
 import type {
@@ -38,6 +39,8 @@ import type {
 } from '@salesforce/apex-lsp-compliant-services';
 
 const WORKER_ENTRY = path.resolve(__dirname, '../../dist/worker.platform.js');
+const workerLayerFactory = (role: WorkerRole) =>
+  makeNodeWorkerLayer(WORKER_ENTRY, { workerData: { role } });
 
 function createSpyLogger(): LoggerInterface & { messages: string[] } {
   const messages: string[] = [];
@@ -75,7 +78,7 @@ describe('WorkerCoordinator', () => {
     describe('without resource loader', () => {
       let topology: WorkerTopology;
       let logger: ReturnType<typeof createSpyLogger>;
-      let scope: Scope.CloseableScope;
+      let scope: Scope.Closeable;
 
       beforeAll(async () => {
         logger = createSpyLogger();
@@ -85,8 +88,9 @@ describe('WorkerCoordinator', () => {
             poolSize: 1,
             enableResourceLoader: false,
             logger,
+            workerLayerFactory,
           });
-        }).pipe(Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+        });
         topology = await Effect.runPromise(
           Effect.provideService(program, Scope.Scope, scope),
         );
@@ -97,15 +101,15 @@ describe('WorkerCoordinator', () => {
       }, 30_000);
 
       it('spawns data-owner + enrichment pool, ping round-trips on both', async () => {
-        const ping = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
-            new PingWorker({ echo: 'data-owner-ping' }),
+        const dataOwnerResult = await Effect.runPromise(
+          topology.dataOwner.QuerySymbolSubset(
+            new QuerySymbolSubset({ uris: [] }),
           ),
         );
-        expect(ping.echo).toBe('data-owner-ping');
+        expect(dataOwnerResult.entries).toEqual({});
 
         const poolPing = await Effect.runPromise(
-          topology.requestPool.executeEffect(
+          topology.requestPool.PingWorker(
             new PingWorker({ echo: 'pool-ping' }),
           ),
         );
@@ -121,7 +125,7 @@ describe('WorkerCoordinator', () => {
 
       it('data-owner handles QuerySymbolSubset with mock data', async () => {
         const result = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
+          topology.dataOwner.QuerySymbolSubset(
             new QuerySymbolSubset({ uris: ['file:///a.cls', 'file:///b.cls'] }),
           ),
         );
@@ -136,7 +140,7 @@ describe('WorkerCoordinator', () => {
 
       it('returns metadata without symbol entries when requested', async () => {
         const result = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
+          topology.dataOwner.QuerySymbolSubset(
             new QuerySymbolSubset({
               uris: ['file:///a.cls'],
               includeEntries: false,
@@ -151,7 +155,7 @@ describe('WorkerCoordinator', () => {
 
       it('data-owner handles UpdateSymbolSubset and rejects when document not found', async () => {
         const result = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
+          topology.dataOwner.UpdateSymbolSubset(
             new UpdateSymbolSubset({
               uri: 'file:///test.cls',
               documentVersion: 1,
@@ -181,7 +185,7 @@ describe('WorkerCoordinator', () => {
       it('installs sObject artifacts without requiring a source document', async () => {
         const ownerUri = 'apex-sobject://graph/property__c';
         const result = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
+          topology.dataOwner.InstallSObjectArtifacts(
             new InstallSObjectArtifacts({
               artifacts: [
                 {
@@ -204,7 +208,7 @@ describe('WorkerCoordinator', () => {
         expect(result.installed).toBe(1);
 
         const subset = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
+          topology.dataOwner.QuerySymbolSubset(
             new QuerySymbolSubset({ uris: [ownerUri] }),
           ),
         );
@@ -222,7 +226,7 @@ describe('WorkerCoordinator', () => {
 
       it('data-owner rejects UpdateSymbolSubset when detail level is not higher', async () => {
         const result1 = await Effect.runPromise(
-          topology.dataOwner.executeEffect(
+          topology.dataOwner.UpdateSymbolSubset(
             new UpdateSymbolSubset({
               uri: 'file:///test.cls',
               documentVersion: 1,
@@ -258,7 +262,7 @@ describe('WorkerCoordinator', () => {
     describe('with resource loader', () => {
       let topology: WorkerTopology;
       let logger: ReturnType<typeof createSpyLogger>;
-      let scope: Scope.CloseableScope;
+      let scope: Scope.Closeable;
 
       beforeAll(async () => {
         logger = createSpyLogger();
@@ -268,8 +272,9 @@ describe('WorkerCoordinator', () => {
             poolSize: 1,
             enableResourceLoader: true,
             logger,
+            workerLayerFactory,
           });
-        }).pipe(Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+        });
         topology = await Effect.runPromise(
           Effect.provideService(program, Scope.Scope, scope),
         );
@@ -282,12 +287,10 @@ describe('WorkerCoordinator', () => {
       it('spawns optional resource-loader when enabled', async () => {
         expect(topology.resourceLoader).not.toBeNull();
 
-        const ping = await Effect.runPromise(
-          topology.resourceLoader!.executeEffect(
-            new PingWorker({ echo: 'loader-ping' }),
-          ),
+        const namespaces = await Effect.runPromise(
+          topology.resourceLoader!.ResourceLoaderGetStandardNamespaces({}),
         );
-        expect(ping.echo).toBe('loader-ping');
+        expect(namespaces.namespaces).toBeDefined();
 
         expect(logger.messages).toContainEqual(
           expect.stringContaining('Resource loader initialized'),
@@ -309,7 +312,7 @@ describe('WorkerCoordinator', () => {
 
   describe('makeWorkerDispatcher (step 5 + step 6)', () => {
     let topology: WorkerTopology;
-    let scope: Scope.CloseableScope;
+    let scope: Scope.Closeable;
 
     beforeAll(async () => {
       const logger = createSpyLogger();
@@ -319,8 +322,9 @@ describe('WorkerCoordinator', () => {
           poolSize: 1,
           enableResourceLoader: false,
           logger,
+          workerLayerFactory,
         });
-      }).pipe(Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+      });
       topology = await Effect.runPromise(
         Effect.provideService(program, Scope.Scope, scope),
       );
@@ -349,12 +353,12 @@ describe('WorkerCoordinator', () => {
       const logger = createSpyLogger();
       const dispatcher = makeWorkerDispatcher(topology, logger);
 
-      const ping = await Effect.runPromise(
-        topology.dataOwner.executeEffect(
-          new PingWorker({ echo: 'dispatcher-test' }),
+      const queryResult = await Effect.runPromise(
+        topology.dataOwner.QuerySymbolSubset(
+          new QuerySymbolSubset({ uris: [] }),
         ),
       );
-      expect(ping.echo).toBe('dispatcher-test');
+      expect(queryResult.entries).toEqual({});
       expect(dispatcher.isAvailable()).toBe(true);
     });
 
@@ -414,6 +418,7 @@ describe('WorkerCoordinator', () => {
           poolSize: 1,
           enableResourceLoader: false,
           logger,
+          workerLayerFactory,
         });
 
         const dispatcher = makeWorkerDispatcher(topology, logger);
@@ -437,7 +442,7 @@ describe('WorkerCoordinator', () => {
         );
 
         expect(result.processedCount).toBe(2);
-      }).pipe(Effect.scoped, Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+      }).pipe(Effect.scoped);
 
       await Effect.runPromise(program);
     }, 120_000);
@@ -675,6 +680,181 @@ describe('WorkerCoordinator', () => {
 
       // Store resolved first, then the compile was sent.
       expect(order).toEqual(['store', 'compile']);
+    });
+
+    it('skips the compile when the data owner declines a stale store (W-23631139)', async () => {
+      class DecliningTransport extends MockWorkerTransport {
+        send<R>(
+          handle: WorkerHandle,
+          request: R,
+        ): Effect.Effect<unknown, TransportSendError> {
+          this.sendCalls.push({ role: handle.role, request });
+          return Effect.succeed({ accepted: false });
+        }
+      }
+      const transport = new DecliningTransport();
+      const dispatcher = makeTransportDispatcher(
+        {
+          transport,
+          dataOwner: { _tag: 'WorkerHandle', role: 'dataOwner' },
+          requestPool: { _tag: 'PoolHandle', role: 'lspRequest', size: 2 },
+          resourceLoader: null,
+          compilationPoolSize: 2,
+          compilationConcurrency: 1,
+        },
+        createSpyLogger(),
+      );
+
+      const result = await dispatcher.dispatch('documentChange', {
+        document: {
+          uri: 'file:///Test.cls',
+          languageId: 'apex',
+          version: 4,
+          getText: () => 'public class Test {}',
+        },
+        sessionEpoch: 2,
+      } as never);
+
+      expect(result).toEqual({ accepted: false });
+      expect(
+        transport.sendCalls.map((call) => call.request as never),
+      ).toMatchObject([{ _tag: 'DispatchDocumentChange', sessionEpoch: 2 }]);
+    });
+
+    it('makeTransportDispatcher forwards the close sessionEpoch (W-23631139)', async () => {
+      const transport = new MockWorkerTransport();
+      const dispatcher = makeTransportDispatcher(
+        {
+          transport,
+          dataOwner: { _tag: 'WorkerHandle', role: 'dataOwner' },
+          requestPool: { _tag: 'PoolHandle', role: 'lspRequest', size: 2 },
+          resourceLoader: null,
+          compilationPoolSize: 2,
+          compilationConcurrency: 1,
+        },
+        createSpyLogger(),
+      );
+
+      await dispatcher.dispatch('documentClose', {
+        document: { uri: 'file:///Test.cls' },
+        sessionEpoch: 5,
+      } as never);
+
+      expect(
+        transport.sendCalls.map((call) => call.request as never),
+      ).toMatchObject([
+        {
+          _tag: 'DispatchDocumentClose',
+          uri: 'file:///Test.cls',
+          sessionEpoch: 5,
+        },
+      ]);
+    });
+
+    describe('workspace file operations (W-23631139)', () => {
+      class FileOpTransport extends MockWorkerTransport {
+        constructor(private readonly evictedUris: string[]) {
+          super();
+        }
+        send<R>(
+          handle: WorkerHandle,
+          request: R,
+        ): Effect.Effect<unknown, TransportSendError> {
+          this.sendCalls.push({ role: handle.role, request });
+          return Effect.succeed({
+            evictedUris: this.evictedUris,
+            admittedUris: [],
+          });
+        }
+      }
+      const topologyFor = (transport: MockWorkerTransport) => ({
+        transport,
+        dataOwner: {
+          _tag: 'WorkerHandle' as const,
+          role: 'dataOwner' as const,
+        },
+        requestPool: {
+          _tag: 'PoolHandle' as const,
+          role: 'lspRequest' as const,
+          size: 2,
+        },
+        resourceLoader: null,
+        compilationPoolSize: 2,
+        compilationConcurrency: 1,
+      });
+
+      it('routes file operations to the data owner', () => {
+        const dispatcher = makeTransportDispatcher(
+          topologyFor(new MockWorkerTransport()),
+          createSpyLogger(),
+        );
+        for (const type of [
+          'filesDeleted',
+          'filesRenamed',
+          'filesCreated',
+        ] as const) {
+          expect(dispatcher.dispatchesToDataOwner?.(type)).toBe(true);
+          expect(dispatcher.dispatchesToPool?.(type)).toBe(false);
+        }
+      });
+
+      it('sends DispatchFilesDeleted, then relays EvictFiles with the evicted list to the pool', async () => {
+        const transport = new FileOpTransport([
+          'file:///ws/dir',
+          'file:///ws/dir/A.cls',
+        ]);
+        const dispatcher = makeTransportDispatcher(
+          topologyFor(transport),
+          createSpyLogger(),
+        );
+
+        const result = await dispatcher.dispatch('filesDeleted', {
+          files: [{ uri: 'file:///ws/dir' }],
+        });
+
+        expect(result).toEqual({
+          evictedUris: ['file:///ws/dir', 'file:///ws/dir/A.cls'],
+          admittedUris: [],
+        });
+        expect(transport.sendCalls).toMatchObject([
+          {
+            role: 'dataOwner',
+            request: { _tag: 'DispatchFilesDeleted', uris: ['file:///ws/dir'] },
+          },
+        ]);
+        // No pool broadcast on the transport: one eviction per pool slot.
+        expect(transport.poolDispatchCalls).toHaveLength(2);
+        expect(transport.poolDispatchCalls[0].request).toMatchObject({
+          _tag: 'EvictFiles',
+          uris: ['file:///ws/dir', 'file:///ws/dir/A.cls'],
+        });
+      });
+
+      it('carries rename pairs and skips the pool relay when nothing was evicted', async () => {
+        const transport = new FileOpTransport([]);
+        const dispatcher = makeTransportDispatcher(
+          topologyFor(transport),
+          createSpyLogger(),
+        );
+
+        await dispatcher.dispatch('filesRenamed', {
+          files: [{ oldUri: 'file:///ws/A.cls', newUri: 'file:///ws/a.cls' }],
+        });
+        await dispatcher.dispatch('filesCreated', {
+          files: [{ uri: 'file:///ws/N.cls' }],
+        });
+
+        expect(
+          transport.sendCalls.map((call) => call.request as never),
+        ).toMatchObject([
+          {
+            _tag: 'DispatchFilesRenamed',
+            files: [{ oldUri: 'file:///ws/A.cls', newUri: 'file:///ws/a.cls' }],
+          },
+          { _tag: 'DispatchFilesCreated', uris: ['file:///ws/N.cls'] },
+        ]);
+        expect(transport.poolDispatchCalls).toHaveLength(0);
+      });
     });
 
     it('does not compile when the authoritative document store fails', async () => {

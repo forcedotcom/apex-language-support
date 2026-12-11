@@ -58,7 +58,7 @@ telemetry/
 webpack-stats.json
 .wireit
 .sfdx
-test-workspace
+/e2e-tests/test-workspace/.vscode/
 /packages/apex-lsp-testbed/test-artifacts
 /test-artifacts
 
@@ -88,6 +88,7 @@ packages/apex-lsp-vscode-extension/server-bundle/
 /.windsurf
 
 # E2E Testing artifacts
+.e2e-artifacts/
 e2e-tests/test-results/
 e2e-tests/playwright-report/
 e2e-tests/.playwright/

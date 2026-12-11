@@ -366,7 +366,7 @@ export class ChannelNotFoundError extends Schema.TaggedError<ChannelNotFoundErro
 yield* Activity.make({
     name: "GetChannelMembers",
     success: ChannelMembersResult,
-    error: Schema.Union(DatabaseError, ChannelNotFoundError),
+    error: Schema.Union([DatabaseError, ChannelNotFoundError]),
     execute: Effect.gen(function* () {
         // ...
     }),

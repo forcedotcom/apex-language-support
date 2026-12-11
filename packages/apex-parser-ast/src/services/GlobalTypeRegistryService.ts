@@ -83,10 +83,10 @@ export interface GlobalTypeRegistryService {
 /**
  * Effect Context.Tag for GlobalTypeRegistry
  */
-export class GlobalTypeRegistry extends Context.Tag('GlobalTypeRegistry')<
+export class GlobalTypeRegistry extends Context.Service<
   GlobalTypeRegistry,
   GlobalTypeRegistryService
->() {}
+>()('GlobalTypeRegistry') {}
 
 /**
  * Implementation of GlobalTypeRegistry

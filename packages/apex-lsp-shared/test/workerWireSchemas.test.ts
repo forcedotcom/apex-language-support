@@ -22,6 +22,10 @@ import {
   DispatchDocumentChange,
   DispatchDocumentSave,
   DispatchDocumentClose,
+  DispatchFilesDeleted,
+  DispatchFilesRenamed,
+  DispatchFilesCreated,
+  EvictFiles,
   DispatchHover,
   DispatchDefinition,
   DispatchReferences,
@@ -293,6 +297,57 @@ describe('workerWireSchemas', () => {
       const encoded = Schema.encodeSync(DispatchDocumentClose)(req);
       const decoded = Schema.decodeSync(DispatchDocumentClose)(encoded);
       expect(decoded.uri).toBe('file:///MyClass.cls');
+      expect(decoded.sessionEpoch).toBeUndefined();
+    });
+
+    it('round-trips the session epoch (W-23631139)', () => {
+      const req = new DispatchDocumentClose({
+        uri: 'file:///MyClass.cls',
+        sessionEpoch: 3,
+      });
+      const decoded = Schema.decodeSync(DispatchDocumentClose)(
+        Schema.encodeSync(DispatchDocumentClose)(req),
+      );
+      expect(decoded.sessionEpoch).toBe(3);
+    });
+  });
+
+  describe('document mutation session epoch (W-23631139)', () => {
+    it('round-trips sessionEpoch on open, change and save', () => {
+      const open = new DispatchDocumentOpen({
+        uri: 'file:///A.cls',
+        languageId: 'apex',
+        version: 1,
+        content: 'x',
+        sessionEpoch: 1,
+      });
+      const change = new DispatchDocumentChange({
+        uri: 'file:///A.cls',
+        version: 2,
+        content: 'y',
+        sessionEpoch: 1,
+      });
+      const save = new DispatchDocumentSave({
+        uri: 'file:///A.cls',
+        version: 2,
+        content: 'y',
+        sessionEpoch: 1,
+      });
+      expect(
+        Schema.decodeSync(DispatchDocumentOpen)(
+          Schema.encodeSync(DispatchDocumentOpen)(open),
+        ).sessionEpoch,
+      ).toBe(1);
+      expect(
+        Schema.decodeSync(DispatchDocumentChange)(
+          Schema.encodeSync(DispatchDocumentChange)(change),
+        ).sessionEpoch,
+      ).toBe(1);
+      expect(
+        Schema.decodeSync(DispatchDocumentSave)(
+          Schema.encodeSync(DispatchDocumentSave)(save),
+        ).sessionEpoch,
+      ).toBe(1);
     });
   });
 
@@ -347,6 +402,25 @@ describe('workerWireSchemas', () => {
       const decoded = Schema.decodeSync(DispatchRename)(encoded);
       expect(decoded.newName).toBe('renamedSymbol');
       expect(decoded.textDocument.uri).toBe('file:///MyClass.cls');
+      expect(decoded.workspaceEditCapabilities).toBeUndefined();
+    });
+
+    it('should round-trip the client workspaceEdit capabilities (W-23631139)', () => {
+      const req = new DispatchRename({
+        textDocument: { uri: 'file:///MyClass.cls' },
+        position: { line: 0, character: 15 },
+        newName: 'Renamed',
+        workspaceEditCapabilities: {
+          documentChanges: true,
+          resourceOperations: ['create', 'rename'],
+        },
+      });
+      const encoded = Schema.encodeSync(DispatchRename)(req);
+      const decoded = Schema.decodeSync(DispatchRename)(encoded);
+      expect(decoded.workspaceEditCapabilities).toEqual({
+        documentChanges: true,
+        resourceOperations: ['create', 'rename'],
+      });
     });
   });
 
@@ -446,6 +520,59 @@ describe('workerWireSchemas', () => {
       const decoded = Schema.decodeSync(WorkerAssistanceRequest)(encoded);
       expect(decoded.correlationId).toBe('abc-123');
       expect(decoded.method).toBe('apex/findMissingArtifact');
+    });
+  });
+
+  describe('workspace file operations (W-23631139)', () => {
+    it('round-trips DispatchFilesDeleted', () => {
+      const req = new DispatchFilesDeleted({
+        uris: ['file:///ws/A.cls', 'file:///ws/dir'],
+      });
+      const decoded = Schema.decodeSync(DispatchFilesDeleted)(
+        Schema.encodeSync(DispatchFilesDeleted)(req),
+      );
+      expect(decoded._tag).toBe('DispatchFilesDeleted');
+      expect(decoded.uris).toEqual(['file:///ws/A.cls', 'file:///ws/dir']);
+    });
+
+    it('round-trips DispatchFilesRenamed with {oldUri,newUri} pairs', () => {
+      const req = new DispatchFilesRenamed({
+        files: [{ oldUri: 'file:///ws/Foo.cls', newUri: 'file:///ws/foo.cls' }],
+      });
+      const decoded = Schema.decodeSync(DispatchFilesRenamed)(
+        Schema.encodeSync(DispatchFilesRenamed)(req),
+      );
+      expect(decoded.files).toEqual([
+        { oldUri: 'file:///ws/Foo.cls', newUri: 'file:///ws/foo.cls' },
+      ]);
+    });
+
+    it('round-trips DispatchFilesCreated and EvictFiles', () => {
+      const created = Schema.decodeSync(DispatchFilesCreated)(
+        Schema.encodeSync(DispatchFilesCreated)(
+          new DispatchFilesCreated({ uris: ['file:///ws/A.cls'] }),
+        ),
+      );
+      expect(created.uris).toEqual(['file:///ws/A.cls']);
+      const evict = Schema.decodeSync(EvictFiles)(
+        Schema.encodeSync(EvictFiles)(
+          new EvictFiles({ uris: ['file:///ws/A.cls'] }),
+        ),
+      );
+      expect(evict.uris).toEqual(['file:///ws/A.cls']);
+    });
+
+    it('routes file operations to the data owner and eviction to the request pool', () => {
+      for (const tag of [
+        'DispatchFilesDeleted',
+        'DispatchFilesRenamed',
+        'DispatchFilesCreated',
+      ] as const) {
+        expect(isAllowedTag('dataOwner', tag)).toBe(true);
+        expect(isAllowedTag('lspRequest', tag)).toBe(false);
+      }
+      expect(isAllowedTag('lspRequest', 'EvictFiles')).toBe(true);
+      expect(isAllowedTag('dataOwner', 'EvictFiles')).toBe(false);
     });
   });
 

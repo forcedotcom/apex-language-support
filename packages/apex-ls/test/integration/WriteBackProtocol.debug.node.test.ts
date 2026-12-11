@@ -22,6 +22,7 @@ import {
   setLogLevel,
   enableConsoleLogging,
 } from '@salesforce/apex-lsp-shared';
+import type { WorkerRole } from '@salesforce/apex-lsp-shared';
 import { Effect } from 'effect';
 
 const WORKER_ENTRY = path.resolve(__dirname, '../../dist/worker.platform.js');
@@ -33,6 +34,10 @@ const SAMPLE_APEX_CLASS = `public class TestClass {
 }`;
 
 const TEST_URI = 'file:///test/TestClass.cls';
+const workerLayerFactory = (role: WorkerRole) =>
+  makeNodeWorkerLayer(WORKER_ENTRY, {
+    workerData: { role },
+  });
 
 describe('WriteBackProtocol Debug Test', () => {
   beforeAll(() => {
@@ -47,9 +52,10 @@ describe('WriteBackProtocol Debug Test', () => {
         enableResourceLoader: false,
         logger: getLogger(),
         logLevel: 'error',
+        workerLayerFactory,
       });
 
-      yield* topology.dataOwner.executeEffect(
+      yield* topology.dataOwner.DispatchDocumentOpen(
         new DispatchDocumentOpen({
           uri: TEST_URI,
           languageId: 'apex',
@@ -70,7 +76,7 @@ describe('WriteBackProtocol Debug Test', () => {
         fileUri: TEST_URI,
       };
 
-      const updateResult = yield* topology.dataOwner.executeEffect(
+      const updateResult = yield* topology.dataOwner.UpdateSymbolSubset(
         new UpdateSymbolSubset({
           uri: TEST_URI,
           documentVersion: 1,
@@ -82,7 +88,7 @@ describe('WriteBackProtocol Debug Test', () => {
 
       expect(updateResult).toBeDefined();
       return updateResult;
-    }).pipe(Effect.scoped, Effect.provide(makeNodeWorkerLayer(WORKER_ENTRY)));
+    }).pipe(Effect.scoped);
 
     await Effect.runPromise(program);
   }, 120_000);

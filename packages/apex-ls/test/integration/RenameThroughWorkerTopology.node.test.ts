@@ -44,6 +44,7 @@ import {
   enableConsoleLogging,
   setLogLevel,
   LoggerInterface,
+  LSPConfigurationManager,
   type WorkerRole,
 } from '@salesforce/apex-lsp-shared';
 import { Effect, Exit, Scope } from 'effect';
@@ -125,7 +126,7 @@ async function startSharedServer(
   logger: LoggerInterface,
   sources: Record<string, string>,
 ): Promise<{
-  scope: Scope.CloseableScope;
+  scope: Scope.Closeable;
   dispatcher: ReturnType<typeof makeWorkerDispatcher>;
 }> {
   const scope = Effect.runSync(Scope.make());
@@ -177,7 +178,7 @@ async function startSharedServer(
 
 describe('rename through the worker topology (Phase 0 no-op)', () => {
   let logger: LoggerInterface;
-  let activeSharedScope: Scope.CloseableScope | undefined;
+  let activeSharedScope: Scope.Closeable | undefined;
 
   beforeAll(() => {
     enableConsoleLogging();
@@ -211,15 +212,15 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
     it('routes rename to the request pool and settles with null (Phase 0)', async () => {
       const program = Effect.gen(function* () {
         const canDispatch = dispatcher.canDispatch('rename');
-        // Dispatch rename on the TYPE name `RenameTarget` — an unsupported rename
-        // kind (renameType is TBD), so every resolver returns null. We're proving
-        // the request crosses the worker boundary and settles, not the edit. (A
-        // method/field cursor now produces a real WorkspaceEdit, so this uses a
-        // type cursor to keep asserting the null-settles path.)
+        // Dispatch rename on the `public` modifier keyword — no rename kind
+        // claims it, so every resolver returns null. We're proving the request
+        // crosses the worker boundary and settles, not the edit. (Method, field
+        // and type cursors now produce real WorkspaceEdits, so this uses a
+        // keyword cursor to keep asserting the null-settles path.)
         const result = yield* Effect.promise(() =>
           dispatcher.dispatch('rename', {
             textDocument: { uri: UTIL_URI },
-            position: { line: 0, character: 18 }, // on `RenameTarget`
+            position: { line: 0, character: 2 }, // on `public`
             newName: 'Renamed',
           }),
         );
@@ -232,11 +233,108 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
         `[rename-topology] canDispatch=${canDispatch} result=${JSON.stringify(result)}`,
       );
 
-      // The pipe is live (rename is pool-dispatchable) and a type cursor (not yet
-      // a supported rename kind) returns null across the boundary — no throw, no
-      // hang.
+      // The pipe is live (rename is pool-dispatchable) and a cursor no rename kind
+      // services returns null across the boundary — no throw, no hang.
       expect(canDispatch).toBe(true);
       expect(result).toBeNull();
+    }, 120_000);
+
+    it('renames a top-level type with RenameFile ops when the client supports them (W-23631144)', async () => {
+      const manager = LSPConfigurationManager.getInstance();
+      const previous = manager.getClientCapabilities();
+      manager.setClientCapabilities({
+        workspace: {
+          workspaceEdit: {
+            documentChanges: true,
+            resourceOperations: ['rename'],
+          },
+        },
+      });
+      try {
+        const result = (await dispatcher.dispatch('rename', {
+          textDocument: { uri: LOCAL_URI },
+          position: { line: 0, character: 15 }, // on `RenameLocal`
+          newName: 'Renamed',
+        })) as {
+          documentChanges?: Array<Record<string, unknown>>;
+          changes?: unknown;
+        } | null;
+
+        expect(result?.changes).toBeUndefined();
+        const renames = (result?.documentChanges ?? []).filter(
+          (c) => c.kind === 'rename',
+        );
+        expect(renames).toEqual([
+          {
+            kind: 'rename',
+            oldUri: LOCAL_URI,
+            newUri: 'file:///test/Renamed.cls',
+          },
+          {
+            kind: 'rename',
+            oldUri: `${LOCAL_URI}-meta.xml`,
+            newUri: 'file:///test/Renamed.cls-meta.xml',
+          },
+        ]);
+        const textEdits = (result?.documentChanges ?? []).filter(
+          (c) => 'edits' in c,
+        );
+        expect(textEdits).toHaveLength(1);
+      } finally {
+        manager.setClientCapabilities(previous);
+      }
+    }, 120_000);
+
+    it('skips the file rename for a case-only type rename (W-23631144)', async () => {
+      const manager = LSPConfigurationManager.getInstance();
+      const previous = manager.getClientCapabilities();
+      manager.setClientCapabilities({
+        workspace: {
+          workspaceEdit: {
+            documentChanges: true,
+            resourceOperations: ['rename'],
+          },
+        },
+      });
+      try {
+        const result = (await dispatcher.dispatch('rename', {
+          textDocument: { uri: LOCAL_URI },
+          position: { line: 0, character: 15 }, // on `RenameLocal`
+          newName: 'renamelocal',
+        })) as {
+          documentChanges?: unknown;
+          changes?: Record<string, Array<{ newText: string }>>;
+        } | null;
+
+        // Same file on a case-insensitive FS: text edits only, no RenameFile.
+        expect(result?.documentChanges).toBeUndefined();
+        expect(Object.keys(result?.changes ?? {})).toEqual([LOCAL_URI]);
+        expect(result?.changes?.[LOCAL_URI][0].newText).toBe('renamelocal');
+      } finally {
+        manager.setClientCapabilities(previous);
+      }
+    }, 120_000);
+
+    it('falls back to text-edits-only when the client lacks RenameFile support (W-23631144)', async () => {
+      const manager = LSPConfigurationManager.getInstance();
+      const previous = manager.getClientCapabilities();
+      manager.setClientCapabilities({ workspace: {} });
+      try {
+        const result = (await dispatcher.dispatch('rename', {
+          textDocument: { uri: LOCAL_URI },
+          position: { line: 0, character: 15 },
+          newName: 'Renamed',
+        })) as {
+          documentChanges?: unknown;
+          changes?: Record<string, Array<{ newText: string }>>;
+        } | null;
+
+        expect(result?.documentChanges).toBeUndefined();
+        expect(Object.keys(result?.changes ?? {})).toEqual([LOCAL_URI]);
+        expect(result?.changes?.[LOCAL_URI][0].newText).toBe('Renamed');
+      } finally {
+        manager.setClientCapabilities(previous);
+      }
     }, 120_000);
 
     it('renames a local to a WorkspaceEdit, leaving a sibling-scope local untouched (W-23631077)', async () => {
@@ -375,16 +473,13 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
 
     it('returns null from prepareRename for a non-local cursor (W-23631080)', async () => {
       const program = Effect.gen(function* () {
-        // Cursor on the TYPE name `RenameLocal` (line 0, char 15). A type is not a
-        // local, field, or method, so it falls through the whole dispatch chain
-        // (local → field → method) and prepareRename returns null. (Before
-        // W-23631152 this used the method name `compute`, but a method cursor now
-        // resolves via resolvePrepareRenameForMethod, so the class name is the
-        // stable "no kind services this cursor" probe — renameType is Group 6.)
+        // Cursor on the `public` modifier keyword (line 0, char 2). No rename kind
+        // (local, field, method, type) services it, so it falls through the whole
+        // dispatch chain and prepareRename returns null.
         const result = yield* Effect.promise(() =>
           dispatcher.dispatch('prepareRename', {
             textDocument: { uri: LOCAL_URI },
-            position: { line: 0, character: 15 },
+            position: { line: 0, character: 2 },
           }),
         );
 
@@ -1016,6 +1111,77 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       expect(otherEdits).toBeUndefined();
     }, 120_000);
 
+    it('still edits a consumer that was opened then closed before the rename (W-23631139)', async () => {
+      // Reproduction: open the consumer, close it ("Close All Editors"), then
+      // rename from the declaring file. didClose used to delete the consumer's
+      // stored document on the data owner, so stored-document discovery
+      // (FindOccurrenceCandidates) no longer saw it: the declaration was
+      // renamed and the consumer left referencing the old name. A close now
+      // keeps a workspace file's stored text.
+      const program = Effect.gen(function* () {
+        const topology = yield* initializeTopology({
+          poolSize: 1,
+          enableResourceLoader: true,
+          logger,
+          logLevel: LOG_LEVEL,
+          compilationPoolSize: COMPILATION_POOL_SIZE,
+          compilationConcurrency: 1,
+          workerLayerFactory,
+        });
+        const dispatcher = makeWorkerDispatcher(
+          topology,
+          logger,
+          // Only the declaring file is still open in the editor.
+          (uri) => (uri === ACCOUNT_URI ? ACCOUNT_SRC : undefined),
+        );
+        wireProductionMediator(topology, dispatcher, logger);
+        yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+        for (const uri of [ACCOUNT_URI, CALLER_URI]) {
+          yield* Effect.promise(() =>
+            dispatcher.dispatch('documentOpen', {
+              document: {
+                uri,
+                languageId: 'apex',
+                version: 1,
+                getText: () => FIELD_SOURCES[uri],
+              },
+              textDocument: { uri },
+              text: FIELD_SOURCES[uri],
+            }),
+          );
+        }
+        yield* Effect.promise(() =>
+          dispatcher.dispatch('documentClose', {
+            document: { uri: CALLER_URI },
+            textDocument: { uri: CALLER_URI },
+          } as never),
+        );
+
+        const result = yield* Effect.promise(() =>
+          dispatcher.dispatch('rename', {
+            textDocument: { uri: ACCOUNT_URI },
+            position: { line: 1, character: 23 }, // on Account.total decl
+            newName: 'amount',
+            content: ACCOUNT_SRC,
+          }),
+        );
+        return { result };
+      }).pipe(Effect.scoped);
+
+      const { result } = await Effect.runPromise(program);
+      const edit = result as {
+        changes?: Record<string, Array<{ range: any; newText: string }>>;
+        error?: unknown;
+      } | null;
+      expect(edit?.error).toBeUndefined();
+      expect(edit!.changes![ACCOUNT_URI]?.length).toBeGreaterThan(0);
+      // The closed consumer is still edited: both `acct.total` usages.
+      const callerEdits = edit!.changes![CALLER_URI];
+      expect(callerEdits).toHaveLength(2);
+      callerEdits.forEach((e) => expect(e.newText).toBe('amount'));
+    }, 120_000);
+
     it('renames despite an unrelated unparseable file that never mentions the field (W-23631084 review)', async () => {
       // renameField now scans EVERY stored doc (no raw-text prefilter). The
       // phase-2 "broken candidate → decline" guard is narrowed by a LEXER check:
@@ -1157,14 +1323,14 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       } | null;
       expect(errorResult?.changes).toBeUndefined();
       expect(errorResult?.error).toBeDefined();
-      // Nit (W-23631084 review): assert this is the ACTIVE-LOAD guard, not any
-      // error — key off its signal (-32600 + the active-load message) so a
-      // regression or different decline path fails loudly.
+      // The data owner rejects the incomplete workspace candidate set. The
+      // Effect RPC failure boundary preserves the safe InvalidRequest outcome
+      // but not the internal tagged-error message, so assert the user-visible
+      // no-partial-edit guarantee rather than a serialized implementation tag.
       expect(errorResult?.error?.code).toBe(-32600);
       expect(errorResult?.error?.message).toMatch(
-        /workspace load session still active/i,
+        /workspace document set could not be retrieved/i,
       );
-      expect(errorResult?.error?.message).toMatch(/incomplete/i);
     }, 120_000);
 
     it('declines rename when another file has an unprovable non-local receiver (W-23631086 #1)', async () => {
@@ -1913,6 +2079,615 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       expect(result).not.toHaveProperty('changes');
       const errResult = result as { error: { code: number; message: string } };
       expect(errResult.error.message).toContain('Cannot safely rename');
+    }, 120_000);
+  });
+
+  describe('renameType reference classification (W-23631144)', () => {
+    const SOURCES_TYPES: Record<string, string> = {
+      'file:///t/Hue.cls': 'public enum Hue { RED, BLUE }',
+      'file:///t/HueUser.cls':
+        'public class HueUser {\n  public Boolean isRed(Hue c) {\n    return c == Hue.RED;\n  }\n}',
+      'file:///t/Konst.cls':
+        "public class Konst {\n  public static Integer CONST = 1;\n  public static String NAME = 'x';\n}",
+      'file:///t/KonstUser.cls':
+        'public class KonstUser {\n  Integer a = Konst.CONST;\n  Integer b = Konst.NAME.length();\n}',
+      'file:///t/MySvc.cls': 'public class MySvc {\n  public void run() {}\n}',
+      'file:///t/MySvcUser.cls':
+        'public class MySvcUser {\n  void m() {\n    MySvc mySvc = new MySvc();\n    mySvc.run();\n  }\n}',
+      'file:///t/Holder.cls':
+        'public class Holder {\n  public class Inner {\n    public Inner() {}\n  }\n}',
+      'file:///t/HolderUser.cls':
+        'public class HolderUser {\n  Holder.Inner x = new Holder.Inner();\n}',
+      'file:///t/Base.cls': 'public virtual class Base {}',
+      'file:///t/Mid.cls': 'public virtual class Mid extends Base {}',
+      'file:///t/Leaf.cls': 'public class Leaf extends Mid {}',
+      // A genuine duplicate: two files declare the same top-level type.
+      'file:///t/StaleOld.cls':
+        'public class StaleNew {\n  public StaleNew() {}\n}',
+      'file:///t/StaleNew.cls':
+        'public class StaleNew {\n  public StaleNew() {}\n}',
+      'file:///t/StaleUser.cls':
+        'public class StaleUser {\n  StaleNew s = new StaleNew();\n}',
+      'file:///t/FooT.cls': 'public class FooT {}',
+      'file:///t/ClientT.cls':
+        'public class ClientT {\n  public class Helper {}\n  FooT x;\n}',
+      // New-name validation fixtures (W-23631147).
+      'file:///t/PlainT.cls': 'public class PlainT {}',
+      'file:///t/TakenName.cls': 'public class TakenName {}',
+      'file:///t/BoomException.cls':
+        'public class BoomException extends Exception {}',
+      'file:///t/BaseException.cls':
+        'public virtual class BaseException extends Exception {}',
+      'file:///t/KidException.cls':
+        'public class KidException extends BaseException {}',
+      'file:///t/CaseT.cls': 'public class CaseT extends Unknown {}',
+      'file:///t/OuterT.cls': 'public class OuterT {\n  public class Bar {}\n}',
+      'file:///t/Elsewhere.cls': 'public class Elsewhere {\n  Integer Quux;\n}',
+      'file:///t/QuuxSrc.cls': 'public class QuuxSrc {}',
+      // Property types (W-19688623, salesforcedx-vscode#6555): the plain
+      // properties (`propT`, `propSelf`) are spelled like the type
+      // case-insensitively on purpose; the List/Map properties are not.
+      'file:///t/PropT.cls': 'public class PropT {}',
+      'file:///t/PropTUser.cls': [
+        'public class PropTUser {',
+        '  public PropT propT { get; set; }',
+        '  public List<PropT> propTs { get; set; }',
+        '  public Map<PropT, String> m { get; set; }',
+        '  public Map<String, PropT> r { get; set; }',
+        '  public PropTUser() {',
+        '    this.propT = new PropT();',
+        '  }',
+        '}',
+      ].join('\n'),
+      'file:///t/PropSelf.cls': [
+        'public class PropSelf {',
+        '  public PropSelf propSelf { get; set; }',
+        '  public List<PropSelf> items { get; set; }',
+        '  public Map<PropSelf, String> m { get; set; }',
+        '  public Map<String, PropSelf> r { get; set; }',
+        '}',
+      ].join('\n'),
+      // Cold-state fixtures (W-25227672): each is used by exactly one test, so
+      // the declaring file is never in the request worker's graph before the
+      // consumer-cursor request, in any order. The property is spelled like the
+      // type case-insensitively on purpose.
+      'file:///t/ColdT.cls': 'public class ColdT {}',
+      'file:///t/ColdTUser.cls': [
+        'public class ColdTUser {',
+        '  public ColdT coldT { get; set; }',
+        '  public List<ColdT> coldTs { get; set; }',
+        '}',
+      ].join('\n'),
+      'file:///t/ColdP.cls': 'public class ColdP {}',
+      'file:///t/ColdPUser.cls': [
+        'public class ColdPUser {',
+        '  public ColdP coldP { get; set; }',
+        '  public List<ColdP> coldPs { get; set; }',
+        '}',
+      ].join('\n'),
+      // The #6555 repro: nested `Foo` used as property types, a constructor
+      // call and a local by a sibling inner class (W-25227671).
+      'file:///t/RenameBugDemo.cls': [
+        'public class RenameBugDemo {',
+        '  public class Foo {',
+        '    public Foo() {}',
+        '  }',
+        '  public class Baz {',
+        '    public Foo foo { get; set; }',
+        '    public List<Foo> foos { get; set; }',
+        '    public Map<Foo, String> byKey { get; set; }',
+        '    public Map<String, Foo> byName { get; set; }',
+        '    public Baz() {',
+        '      Foo local = new Foo();',
+        '      this.foo = local;',
+        '    }',
+        '  }',
+        '}',
+      ].join('\n'),
+      'file:///t/RenameBugDemoUser.cls': [
+        'public class RenameBugDemoUser {',
+        '  RenameBugDemo.Foo f = new RenameBugDemo.Foo();',
+        '}',
+      ].join('\n'),
+      // Nested-rename declines (W-25227671): a same-named inner type that an
+      // inheriting file could mean, and two same-named types in one outer.
+      'file:///t/NestOuter.cls':
+        'public virtual class NestOuter {\n  public class Thing {}\n}',
+      'file:///t/NestChild.cls':
+        'public class NestChild extends NestOuter {\n  Thing t;\n}',
+      'file:///t/NestDup.cls': [
+        'public class NestDup {',
+        '  public class Gizmo {}',
+        '  public class Holder2 { public class Gizmo {} }',
+        '}',
+      ].join('\n'),
+      'file:///t/NestBase.cls':
+        'public virtual class NestBase {\n  public class Bolt {}\n}',
+      'file:///t/NestSub.cls': [
+        'public class NestSub {',
+        '  public class Bolt {}',
+        '  public class Kid extends NestBase { Bolt b; }',
+        '}',
+      ].join('\n'),
+      'file:///t/NestSyn.cls':
+        'public class NestSyn {\n  public class Widget {}\n}',
+      'file:///t/NestSynUser.cls':
+        'public class NestSynUser {\n  NestSyn.Widget w = ;\n}',
+    };
+    let dispatcher: ReturnType<typeof makeWorkerDispatcher>;
+
+    beforeAll(async () => {
+      const fixture = await startSharedServer(logger, SOURCES_TYPES);
+      activeSharedScope = fixture.scope;
+      dispatcher = fixture.dispatcher;
+    }, 120_000);
+
+    afterAll(async () => {
+      if (activeSharedScope) {
+        await Effect.runPromise(Scope.close(activeSharedScope, Exit.void));
+        activeSharedScope = undefined;
+      }
+      clearRawWorkers();
+    }, 30_000);
+
+    type Result = {
+      error?: { code: number; message: string };
+      changes?: Record<
+        string,
+        Array<{
+          range: {
+            start: { line: number; character: number };
+            end: { line: number; character: number };
+          };
+          newText: string;
+        }>
+      >;
+    } | null;
+
+    const rename = (
+      uri: string,
+      line: number,
+      character: number,
+      newName: string,
+    ) =>
+      dispatcher.dispatch('rename', {
+        textDocument: { uri },
+        position: { line, character },
+        newName,
+      }) as Promise<Result>;
+
+    /** `line:col-endCol` of every edit for a uri, in position order. */
+    const editsFor = (result: Result, uri: string): string[] =>
+      (result?.changes?.[uri] ?? [])
+        .map(
+          (e) =>
+            `${e.range.start.line}:${e.range.start.character}-${e.range.end.character}`,
+        )
+        .sort((a, b) => {
+          const [al, ac] = a.split(/[:-]/).map(Number);
+          const [bl, bc] = b.split(/[:-]/).map(Number);
+          return al - bl || ac - bc;
+        });
+
+    it('renames an enum including its `Hue.RED` qualifier', async () => {
+      const result = await rename('file:///t/Hue.cls', 0, 13, 'Tint');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/Hue.cls')).toEqual(['0:12-15']);
+      expect(editsFor(result, 'file:///t/HueUser.cls')).toEqual([
+        '1:23-26',
+        '2:16-19',
+      ]);
+    }, 120_000);
+
+    it('renames a class used as a static qualifier without overlapping edits', async () => {
+      const result = await rename('file:///t/Konst.cls', 0, 14, 'Konst2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/KonstUser.cls')).toEqual([
+        '1:14-19',
+        '2:14-19',
+      ]);
+    }, 120_000);
+
+    it('leaves a same-named local variable and its usages untouched', async () => {
+      const result = await rename('file:///t/MySvc.cls', 0, 14, 'MySvc2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/MySvcUser.cls')).toEqual([
+        '2:4-9',
+        '2:22-27',
+      ]);
+    }, 120_000);
+
+    it('renames both `Holder` qualifiers of `Holder.Inner`', async () => {
+      const result = await rename('file:///t/Holder.cls', 0, 14, 'Holder2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/HolderUser.cls')).toEqual([
+        '1:2-8',
+        '1:23-29',
+      ]);
+    }, 120_000);
+
+    it('renames a class that extends a user class and is extended by one', async () => {
+      const result = await rename('file:///t/Mid.cls', 0, 22, 'Mid2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/Leaf.cls')).toEqual(['0:26-29']);
+      expect(editsFor(result, 'file:///t/Mid.cls')).toEqual(['0:21-24']);
+    }, 120_000);
+
+    // W-19688623 / salesforcedx-vscode#6555: property type references.
+    it('renames property, List<> and Map<> key/value property types in a second file', async () => {
+      const result = await rename('file:///t/PropT.cls', 0, 14, 'PropT2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/PropT.cls')).toEqual(['0:13-18']);
+      expect(editsFor(result, 'file:///t/PropTUser.cls')).toEqual([
+        '1:9-14',
+        '2:14-19',
+        '3:13-18',
+        '4:21-26',
+        '6:21-26',
+      ]);
+    }, 120_000);
+
+    it('renames property types declared in the declaring file itself', async () => {
+      const result = await rename('file:///t/PropSelf.cls', 0, 14, 'PropSelf2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/PropSelf.cls')).toEqual([
+        '0:13-21',
+        '1:9-17',
+        '2:14-22',
+        '3:13-21',
+        '4:21-29',
+      ]);
+    }, 120_000);
+
+    it('renames the type from a property type token in a second file', async () => {
+      const result = await rename('file:///t/PropTUser.cls', 2, 16, 'PropT3');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/PropT.cls')).toEqual(['0:13-18']);
+      expect(editsFor(result, 'file:///t/PropTUser.cls')).toEqual([
+        '1:9-14',
+        '2:14-19',
+        '3:13-18',
+        '4:21-26',
+        '6:21-26',
+      ]);
+    }, 120_000);
+
+    it.each([
+      ['a plain property type (property spelled like the type)', 1, 11],
+      ['a Map<> key property type (property `m`)', 3, 15],
+      ['a Map<> value property type (property `r`)', 4, 23],
+    ])(
+      'renames the type from the cursor on %s',
+      async (_label, line, character) => {
+        const result = await rename(
+          'file:///t/PropTUser.cls',
+          line,
+          character,
+          'PropT4',
+        );
+        expect(result?.error).toBeUndefined();
+        expect(editsFor(result, 'file:///t/PropTUser.cls')).toEqual([
+          '1:9-14',
+          '2:14-19',
+          '3:13-18',
+          '4:21-26',
+          '6:21-26',
+        ]);
+        expect(editsFor(result, 'file:///t/PropT.cls')).toEqual(['0:13-18']);
+      },
+      120_000,
+    );
+
+    // W-25227672: a consumer-file type cursor whose declaring file was never
+    // loaded by the request worker renames the TYPE, not the same-named
+    // property (`coldT`), which a case-insensitive name lookup also matches.
+    it('renames the type, not a same-named property, from a cold consumer cursor', async () => {
+      const result = await rename('file:///t/ColdTUser.cls', 2, 16, 'ColdT2');
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/ColdT.cls')).toEqual(['0:13-18']);
+      expect(editsFor(result, 'file:///t/ColdTUser.cls')).toEqual([
+        '1:9-14',
+        '2:14-19',
+      ]);
+    }, 120_000);
+
+    it('prepareRename offers the type, not a same-named property, from a cold consumer cursor', async () => {
+      const result = (await dispatcher.dispatch('prepareRename', {
+        textDocument: { uri: 'file:///t/ColdPUser.cls' },
+        position: { line: 2, character: 16 },
+      })) as {
+        range: {
+          start: { line: number; character: number };
+          end: { line: number; character: number };
+        };
+        placeholder: string;
+      } | null;
+      expect(result).toEqual({
+        range: {
+          start: { line: 2, character: 14 },
+          end: { line: 2, character: 19 },
+        },
+        placeholder: 'ColdP',
+      });
+    }, 120_000);
+
+    // The W-19688623 / salesforcedx-vscode#6555 repro is a NESTED class
+    // (W-25227671): the inner type, its constructor and every use in the sibling
+    // inner class `Baz` and in another file are renamed; the same-spelled
+    // property `foo` is not.
+    const NESTED_DEMO_EDITS = [
+      '1:15-18', // class Foo
+      '2:11-14', // constructor Foo()
+      '5:11-14', // Foo foo
+      '6:16-19', // List<Foo>
+      '7:15-18', // Map<Foo, String>
+      '8:23-26', // Map<String, Foo>
+      '10:6-9', // Foo local
+      '10:22-25', // new Foo()
+    ];
+    const NESTED_USER_EDITS = ['1:16-19', '1:42-45'];
+
+    it.each([
+      ['the nested class name', 1, 15],
+      ['its constructor', 2, 12],
+      ['a sibling-class property type', 5, 12],
+      ['a sibling-class `new Foo()`', 10, 23],
+    ])(
+      'renames a nested class and its sibling-class references from %s',
+      async (_label, line, character) => {
+        const result = await rename(
+          'file:///t/RenameBugDemo.cls',
+          line,
+          character,
+          'Foo2',
+        );
+        expect(result?.error).toBeUndefined();
+        expect(editsFor(result, 'file:///t/RenameBugDemo.cls')).toEqual(
+          NESTED_DEMO_EDITS,
+        );
+        expect(editsFor(result, 'file:///t/RenameBugDemoUser.cls')).toEqual(
+          NESTED_USER_EDITS,
+        );
+        expect(
+          Object.values(result?.changes ?? {})
+            .flat()
+            .every((e) => e.newText === 'Foo2'),
+        ).toBe(true);
+      },
+      120_000,
+    );
+
+    it('renames a nested class from an `Outer.Inner` use in another file', async () => {
+      const result = await rename(
+        'file:///t/RenameBugDemoUser.cls',
+        1,
+        43,
+        'Foo3',
+      );
+      expect(result?.error).toBeUndefined();
+      expect(editsFor(result, 'file:///t/RenameBugDemo.cls')).toEqual(
+        NESTED_DEMO_EDITS,
+      );
+      expect(editsFor(result, 'file:///t/RenameBugDemoUser.cls')).toEqual(
+        NESTED_USER_EDITS,
+      );
+    }, 120_000);
+
+    it('emits no RenameFile ops for a nested class even when the client supports them', async () => {
+      const manager = LSPConfigurationManager.getInstance();
+      const previous = manager.getClientCapabilities();
+      manager.setClientCapabilities({
+        workspace: {
+          workspaceEdit: {
+            documentChanges: true,
+            resourceOperations: ['rename'],
+          },
+        },
+      });
+      try {
+        const result = await rename(
+          'file:///t/RenameBugDemo.cls',
+          1,
+          15,
+          'Foo2',
+        );
+        expect(result?.error).toBeUndefined();
+        expect(result).not.toHaveProperty('documentChanges');
+        expect(editsFor(result, 'file:///t/RenameBugDemo.cls')).toEqual(
+          NESTED_DEMO_EDITS,
+        );
+      } finally {
+        manager.setClientCapabilities(previous);
+      }
+    }, 120_000);
+
+    it.each([
+      ['its outer type', 'RenameBugDemo'],
+      ['a sibling inner type', 'Baz'],
+    ])(
+      'declines renaming a nested class onto the name of %s',
+      async (_label, newName) => {
+        const result = await rename(
+          'file:///t/RenameBugDemo.cls',
+          1,
+          15,
+          newName,
+        );
+        expect(result?.error?.code).toBe(-32600);
+        expect(result?.error?.message).toContain('already declares');
+        expect(result).not.toHaveProperty('changes');
+      },
+      120_000,
+    );
+
+    it('declines a nested rename when an inheriting file uses the bare name', async () => {
+      const result = await rename('file:///t/NestOuter.cls', 1, 16, 'Thing2');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('reached through inheritance');
+      expect(result).not.toHaveProperty('changes');
+    }, 120_000);
+
+    it('declines a nested rename when the outer declares two same-named types', async () => {
+      const result = await rename('file:///t/NestDup.cls', 1, 16, 'Gizmo2');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('more than one type named');
+      expect(result).not.toHaveProperty('changes');
+    }, 120_000);
+
+    it('declines a nested rename when a sibling inherits a same-named inner type', async () => {
+      // Inside `Kid`, `Bolt` could be NestBase.Bolt (inherited) or NestSub.Bolt.
+      const result = await rename('file:///t/NestSub.cls', 1, 16, 'Bolt2');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('could inherit');
+      expect(result).not.toHaveProperty('changes');
+    }, 120_000);
+
+    it('declines a nested rename when a file mentioning it has syntax errors', async () => {
+      const result = await rename('file:///t/NestSyn.cls', 1, 16, 'Widget2');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('did not parse cleanly');
+      expect(result).not.toHaveProperty('changes');
+    }, 120_000);
+
+    // Standard SObject names (`Account`, …) are NOT covered: the codebase has no
+    // static list of them (SObjectRegistry recognizes custom suffixes only), and
+    // inventing one would be unowned semantic state. Only loaded symbols and the
+    // standard Apex library are checked.
+    it.each(['Database', 'Schema'])(
+      'declines a rename onto the standard library type name %s',
+      async (name) => {
+        const result = await rename('file:///t/Konst.cls', 0, 14, name);
+        expect(result?.error?.code).toBe(-32600);
+        expect(result?.error?.message).toContain('standard library');
+      },
+      120_000,
+    );
+
+    it('declines a rename onto a name a referencing file already declares', async () => {
+      const result = await rename('file:///t/FooT.cls', 0, 14, 'Helper');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('already declares');
+    }, 120_000);
+
+    it('declines a rename onto an existing type name, case-insensitively', async () => {
+      const result = await rename('file:///t/PlainT.cls', 0, 14, 'takenname');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('already exists');
+      expect(result).not.toHaveProperty('changes');
+      expect(result).not.toHaveProperty('documentChanges');
+    }, 120_000);
+
+    it.each([
+      [
+        'a non-Exception class to an *Exception name',
+        'PlainT',
+        'PlainException',
+        "cannot end in 'Exception'",
+      ],
+      [
+        'an Exception subclass to a name without the suffix',
+        'BoomException',
+        'Boom',
+        "must end in 'Exception'",
+      ],
+      [
+        'a cross-file Exception subclass to a name without the suffix',
+        'KidException',
+        'Kid',
+        "must end in 'Exception'",
+      ],
+    ])(
+      'rejects renaming %s',
+      async (_label, file, newName, message) => {
+        const result = await rename(`file:///t/${file}.cls`, 0, 14, newName);
+        expect(result?.error?.code).toBe(-32602);
+        expect(result?.error?.message).toContain(message);
+      },
+      120_000,
+    );
+
+    it.each([
+      ['an Exception subclass', 'BoomException', 'KaboomException'],
+      ['a cross-file Exception subclass', 'KidException', 'KidTwoException'],
+    ])(
+      'allows renaming %s to another *Exception name',
+      async (_label, file, newName) => {
+        const result = await rename(`file:///t/${file}.cls`, 0, 14, newName);
+        expect(result?.error).toBeUndefined();
+        expect(result?.changes).toBeDefined();
+      },
+      120_000,
+    );
+
+    it('declines a rename onto a nested type declared in the declaring file', async () => {
+      const result = await rename('file:///t/OuterT.cls', 0, 14, 'Bar');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('already declares');
+    }, 120_000);
+
+    it('skips new-name validation for a case-only rename', async () => {
+      // CaseT extends an unresolvable class, which would otherwise decline the
+      // Exception-rule check; changing only the case cannot affect that rule.
+      const result = await rename('file:///t/CaseT.cls', 0, 14, 'caset');
+      expect(result?.error).toBeUndefined();
+      expect(result?.changes).toBeDefined();
+    }, 120_000);
+
+    it('does not check the new name against files the rename does not edit', async () => {
+      // Elsewhere declares a field named `Quux` but never mentions QuuxSrc.
+      const result = await rename('file:///t/QuuxSrc.cls', 0, 14, 'Quux');
+      expect(result?.error).toBeUndefined();
+      expect(result?.changes).toBeDefined();
+    }, 120_000);
+
+    it('declines when another file also declares the same top-level type', async () => {
+      // StaleOld.cls and StaleNew.cls both declare `StaleNew`: a real duplicate
+      // (the server evicts a moved file's old URI, so a lingering copy is not
+      // expected to occur). It must decline, naming the other file.
+      const result = await rename('file:///t/StaleNew.cls', 1, 10, 'StaleNext');
+      expect(result?.error?.code).toBe(-32600);
+      expect(result?.error?.message).toContain('also declares');
+      expect(result?.error?.message).toContain('file:///t/StaleOld.cls');
+      expect(result).not.toHaveProperty('changes');
+      expect(result).not.toHaveProperty('documentChanges');
+    }, 120_000);
+
+    const prepare = (uri: string, line: number, character: number) =>
+      dispatcher.dispatch('prepareRename', {
+        textDocument: { uri },
+        position: { line, character },
+      }) as Promise<{
+        range: {
+          start: { line: number; character: number };
+          end: { line: number; character: number };
+        };
+        placeholder: string;
+      } | null>;
+
+    it('prepareRename works from a parameter-type usage', async () => {
+      const info = await prepare('file:///t/HueUser.cls', 1, 24);
+      expect(info?.placeholder).toBe('Hue');
+      expect(info?.range.start).toEqual({ line: 1, character: 23 });
+      expect(info?.range.end).toEqual({ line: 1, character: 26 });
+    }, 120_000);
+
+    it('prepareRename works on a nested class used by a sibling inner class', async () => {
+      const info = await prepare('file:///t/RenameBugDemo.cls', 5, 12);
+      expect(info?.placeholder).toBe('Foo');
+      expect(info?.range.start).toEqual({ line: 5, character: 11 });
+      expect(info?.range.end).toEqual({ line: 5, character: 14 });
+    }, 120_000);
+
+    it('prepareRename works from an `extends` clause', async () => {
+      const info = await prepare('file:///t/Mid.cls', 0, 35);
+      expect(info?.placeholder).toBe('Base');
+    }, 120_000);
+
+    it('prepareRename works from a static-access qualifier and spans only the name', async () => {
+      const info = await prepare('file:///t/KonstUser.cls', 1, 16);
+      expect(info?.placeholder).toBe('Konst');
+      expect(info?.range.start).toEqual({ line: 1, character: 14 });
+      expect(info?.range.end).toEqual({ line: 1, character: 19 });
     }, 120_000);
   });
 

@@ -483,7 +483,7 @@ export class MemberAccessCompletionStrategy implements CompletionStrategy {
           }
         }
         if ((i + 1) % 50 === 0) {
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
         }
       }
 
@@ -517,7 +517,7 @@ export class MemberAccessCompletionStrategy implements CompletionStrategy {
             }
           }
         }
-        yield* Effect.yieldNow();
+        yield* Effect.yieldNow;
 
         currentType = superType;
         depth++;
@@ -547,7 +547,7 @@ export class MemberAccessCompletionStrategy implements CompletionStrategy {
               }
             }
           }
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
         }
       }
 

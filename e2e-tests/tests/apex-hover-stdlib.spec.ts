@@ -7,6 +7,29 @@
  */
 
 import { test, expect } from '../fixtures/apexFixtures';
+import {
+  captureOutputChannelDetails,
+  readOutputChannelText,
+} from '../shared/pages/outputChannel';
+
+const WORKER_OUTPUT_CHANNEL = 'Apex Language Server Extension (Worker/Server)';
+
+const printHoverDiagnostics = async (page: import('@playwright/test').Page) => {
+  if (process.env.E2E_APEX_DIAGNOSTICS !== '1') return;
+
+  console.log(
+    `[APEX E2E DIAGNOSTICS: worker]\n${await readOutputChannelText(page, WORKER_OUTPUT_CHANNEL)}`,
+  );
+  await captureOutputChannelDetails(
+    page,
+    WORKER_OUTPUT_CHANNEL,
+    'hover-stdlib-worker-output.png',
+  );
+
+  if (process.env.PWDEBUG === '1') {
+    await page.waitForTimeout(30_000);
+  }
+};
 
 /**
  * E2E tests for Apex Hover on standard library types (e.g. `String`).
@@ -21,6 +44,10 @@ import { test, expect } from '../fixtures/apexFixtures';
  * @group stdlib
  */
 test.describe('Apex Hover - Standard Library Types', () => {
+  // Web tests rebuild the shared memfs fixture before each case. Run this
+  // suite serially so concurrent workers do not race while replacing force-app.
+  test.describe.configure({ mode: 'serial' });
+
   /**
    * `String` as qualifier of a static method call: `String.isBlank(instanceId)`.
    * ApexClassExample.cls line 21: `        if (String.isBlank(instanceId)) {`
@@ -28,12 +55,19 @@ test.describe('Apex Hover - Standard Library Types', () => {
    */
   test('should show hover for String as method-call qualifier', async ({
     hoverHelper,
+    page,
   }) => {
-    const content = await hoverHelper.hoverAtWithResolution(
-      21,
-      15,
-      /class\s+(System\.)?String/,
-    );
+    let content: string;
+    try {
+      content = await hoverHelper.hoverAtWithResolution(
+        21,
+        15,
+        /class\s+(System\.)?String/,
+      );
+    } catch (error) {
+      await printHoverDiagnostics(page);
+      throw error;
+    }
     expect(content).toBeTruthy();
     expect(content.length).toBeGreaterThan(0);
     // Must render the stdlib class signature, not just mention the word

@@ -85,10 +85,9 @@ export const makeDocumentOpenBatcher = (
     // State
     const pending = yield* Ref.make<PendingItem[]>([]);
     const isFlushing = yield* Ref.make<boolean>(false);
-    const timerFiber = yield* Ref.make<Fiber.RuntimeFiber<
-      unknown,
-      unknown
-    > | null>(null);
+    const timerFiber = yield* Ref.make<Fiber.Fiber<unknown, unknown> | null>(
+      null,
+    );
 
     /** flushBatch: drains the pending queue and resolves each deferred. */
     const flushBatch = Effect.gen(function* () {
@@ -195,7 +194,7 @@ export const makeDocumentOpenBatcher = (
       const timerEffect = Effect.sleep(Duration.millis(cfg.batchWindowMs)).pipe(
         Effect.flatMap(() =>
           flushBatch.pipe(
-            Effect.catchAll((e) =>
+            Effect.catch((e) =>
               Effect.sync(() => {
                 logger.error &&
                   logger.error(
@@ -207,7 +206,7 @@ export const makeDocumentOpenBatcher = (
         ),
       );
 
-      const fiber = yield* Effect.forkDaemon(timerEffect);
+      const fiber = yield* Effect.forkDetach(timerEffect);
       yield* Ref.set(timerFiber, fiber);
     });
 
@@ -228,7 +227,7 @@ export const makeDocumentOpenBatcher = (
         if (flushing) {
           const diags = yield* Effect.promise(() =>
             documentProcessingService.processDocumentOpenInternal(ev),
-          ).pipe(Effect.catchAll((e) => Effect.fail(e as Error)));
+          ).pipe(Effect.catch((e) => Effect.fail(e as Error)));
           return diags;
         }
 
@@ -267,7 +266,7 @@ export const makeDocumentOpenBatcher = (
         yield* Fiber.interrupt(tf).pipe(Effect.asVoid);
         yield* Ref.set(timerFiber, null);
       }
-      yield* flushBatch.pipe(Effect.catchAll(() => Effect.void));
+      yield* flushBatch.pipe(Effect.catch(() => Effect.void));
     });
 
     return { service, shutdown };

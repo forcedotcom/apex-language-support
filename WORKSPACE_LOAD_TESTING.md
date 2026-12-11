@@ -41,16 +41,14 @@ Key settings:
 
 ### 3. Enable Tracing (if not already enabled)
 
-The distributed tracing should already be enabled on this branch based on commits:
-- `04f0020d4` - "implement distributed tracing infrastructure for coordinator and workers"
-- `5ba25d5dd` - "add deeper worker enrichment instrumentation"
-
-Check if tracing is active:
+Enable file, console, or local tracing in the Salesforce services settings. For
+file tracing, verify the sink directory exists:
 ```bash
 ls -la ~/.sf/vscode-spans/
 ```
 
-You should see `.jsonl` trace files being written.
+After a traced operation, the extension-owned collector replays coordinator and
+worker spans through the configured SDK sink.
 
 ## Testing Workflow
 
@@ -82,9 +80,8 @@ Check the trace directory:
 ls -lh ~/.sf/vscode-spans/
 ```
 
-You should see files like:
-- `extension-<timestamp>.jsonl` - Extension/coordinator traces
-- `worker-<id>-<timestamp>.jsonl` - Worker process traces
+You should see one or more SDK sink files containing spans with resource service
+names for the extension, coordinator, and worker roles.
 
 ### Step 5: Analyze Traces
 

@@ -314,7 +314,7 @@ export class ApexSymbolIndexingService {
 
       if (task._tag === 'SymbolProcessingTask') {
         // Yield control before starting symbol processing
-        yield* Effect.yieldNow();
+        yield* Effect.yieldNow;
 
         // Delegate to the symbol manager to do the actual work
         self.logger.debug(
@@ -379,7 +379,7 @@ export class ApexSymbolIndexingService {
       self.taskRegistry.updateTaskStatus(task.id, 'COMPLETED');
       self.logger.debug(() => `Task ${task.id} executed successfully`);
     }).pipe(
-      Effect.catchAll((error) => {
+      Effect.catch((error) => {
         self.taskRegistry.updateTaskStatus(
           task.id,
           'FAILED',

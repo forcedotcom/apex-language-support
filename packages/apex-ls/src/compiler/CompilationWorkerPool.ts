@@ -6,10 +6,8 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import * as Worker from '@effect/platform/Worker';
-import { Context, Deferred, Duration, Effect } from 'effect';
+import { Context, Duration, Effect } from 'effect';
 import type {
-  CompilationWorkerRequest,
   CompileApexFile,
   CompileApexFileSuccess,
 } from '@salesforce/apex-lsp-shared';
@@ -32,51 +30,38 @@ type AdmissionWaiter = {
 };
 
 export const CompilationWorkerPool =
-  Context.GenericTag<CompilationWorkerPoolService>(
+  Context.Service<CompilationWorkerPoolService>(
     '@salesforce/apex-ls/CompilationWorkerPool',
   );
-
-export function makeSerializedWorkerPoolReadiness(expectedWorkers: number) {
-  return Effect.gen(function* () {
-    const ready = yield* Deferred.make<void>();
-    const expected = Math.max(1, expectedWorkers);
-    let initialized = 0;
-
-    const onCreate = (_worker?: unknown) =>
-      Effect.suspend(() => {
-        initialized += 1;
-        return initialized >= expected
-          ? Deferred.succeed(ready, undefined).pipe(Effect.asVoid)
-          : Effect.void;
-      });
-
-    const awaitReady = Deferred.await(ready);
-
-    return { onCreate, awaitReady, initialized: () => initialized } as const;
-  });
-}
 
 export function withCompilationWorkerStartupTimeout<A, E, R>(
   startup: Effect.Effect<A, E, R>,
   initializedWorkers: () => number,
   expectedWorkers: number,
-  timeout: Duration.DurationInput = '30 seconds',
+  timeout: Duration.Input = '30 seconds',
 ): Effect.Effect<A, E | Error, R> {
   return startup.pipe(
-    Effect.disconnect,
-    Effect.timeoutFail({
-      duration: timeout,
-      onTimeout: () =>
+    Effect.timeout(timeout),
+    Effect.catchTag('TimeoutError', () =>
+      Effect.fail(
         new Error(
           'Compilation worker pool startup timed out: ' +
             `${initializedWorkers()}/${expectedWorkers} workers initialized`,
         ),
-    }),
+      ),
+    ),
   );
 }
 
-export function fromSerializedWorkerPool(
-  pool: Worker.SerializedWorkerPool<CompilationWorkerRequest>,
+/** Worker transport boundary used by compilation admission control. */
+export interface CompilationWorkerExecutor {
+  readonly executeEffect: (
+    request: CompileApexFile,
+  ) => Effect.Effect<CompileApexFileSuccess, unknown>;
+}
+
+export function fromCompilationWorkerExecutor(
+  pool: CompilationWorkerExecutor,
   size: number,
   concurrency: number,
 ): CompilationWorkerPoolService {
@@ -109,7 +94,7 @@ export function fromSerializedWorkerPool(
   };
 
   const acquirePermit = (priority: CompilationPriority) =>
-    Effect.async<AdmissionWaiter>((resume) => {
+    Effect.callback<AdmissionWaiter>((resume) => {
       const waiter: AdmissionWaiter = { state: 'queued', resume };
       if (availablePermits > 0) {
         availablePermits -= 1;
@@ -141,7 +126,7 @@ export function fromSerializedWorkerPool(
             Effect.sync(() => {
               waiter.state = 'acquired';
             }).pipe(
-              Effect.zipRight(
+              Effect.andThen(
                 Effect.annotateCurrentSpan({
                   'compilation.priority': priority,
                   'compilation.admission_wait_ms':
@@ -182,6 +167,25 @@ export function fromSerializedWorkerPool(
     available: true,
     execute,
   };
+}
+
+/** Adapter from the compiler-only Effect RPC client to the admission policy. */
+export function fromCompilationWorkerRpcClient(
+  client: {
+    readonly CompileApexFile: (
+      request: CompileApexFile,
+    ) => Effect.Effect<CompileApexFileSuccess, unknown>;
+  },
+  size: number,
+  concurrency: number,
+): CompilationWorkerPoolService {
+  return fromCompilationWorkerExecutor(
+    {
+      executeEffect: (request) => client.CompileApexFile(request),
+    },
+    size,
+    concurrency,
+  );
 }
 
 export const unavailableCompilationWorkerPool: CompilationWorkerPoolService = {

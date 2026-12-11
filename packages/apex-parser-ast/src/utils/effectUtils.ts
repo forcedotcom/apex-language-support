@@ -31,7 +31,7 @@ import { Effect } from 'effect';
  * });
  * ```
  */
-export const yieldToEventLoop = Effect.async<void>((resume) => {
+export const yieldToEventLoop = Effect.callback<void>((resume) => {
   if (typeof setImmediate !== 'undefined') {
     setImmediate(() => resume(Effect.void));
   } else {

@@ -286,7 +286,7 @@ export class DocumentProcessingService {
         // Update storage wrapped in Effect with error handling
         yield* Effect.promise(() =>
           storage.setDocument(event.document.uri, event.document),
-        ).pipe(Effect.catchAll(() => Effect.void));
+        ).pipe(Effect.catch(() => Effect.void));
 
         if (compileResult) {
           // Extract diagnostics - handle both CompilationResult and CompilationResultWithComments

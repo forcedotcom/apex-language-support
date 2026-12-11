@@ -36,7 +36,6 @@ import {
   registerConfigurationChangeListener,
   sendInitialConfiguration,
 } from './configuration';
-import { EXTENSION_CONSTANTS } from './constants';
 import { handleFindMissingArtifact } from './missing-artifact-handler';
 import {
   createSafeOutputChannel,
@@ -69,6 +68,10 @@ import {
   WorkspaceStateLive,
 } from './workspace-load-handler';
 import { createLanguageClientMiddleware } from './languageClientMiddleware';
+import {
+  createWorkspaceFileSync,
+  type WorkspaceFileSyncMiddleware,
+} from './workspaceFileSync';
 
 export { detectEnvironment };
 
@@ -78,7 +81,11 @@ export interface ClientState {
   readonly configurationListener?: vscode.Disposable;
   readonly featureStateListener?: vscode.Disposable;
   readonly apexLibResources?: readonly vscode.Disposable[];
-  readonly workspaceLoadScope?: Scope.CloseableScope;
+  readonly workspaceLoadScope?: Scope.Closeable;
+}
+
+interface StartedClientState extends ClientState {
+  readonly serverMode: ServerMode;
 }
 
 type CleanupStage = readonly [
@@ -88,6 +95,23 @@ type CleanupStage = readonly [
 
 let clientState: ClientState | undefined;
 let lifecycleQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Core of the client that is starting (set once its transport is running, so
+ * file operations during the initial workspace load are not lost) until
+ * {@link clientState} takes over.
+ */
+let startingCore: ApexClientCore | undefined;
+
+/**
+ * Workspace file sync (W-23631139), shared by the web and desktop clients: on
+ * rename / create / close, push the affected Apex files' on-disk text. Late
+ * bound to whichever client core is current.
+ */
+const workspaceFileSyncMiddleware: WorkspaceFileSyncMiddleware =
+  createWorkspaceFileSync({
+    getCore: () => clientState?.core ?? startingCore,
+  }).middleware;
 
 const sharedWorkspaceLoadLayer = Layer.mergeAll(
   WorkspaceLoaderServiceLive,
@@ -197,7 +221,7 @@ export async function createClientState(
   environment: 'desktop' | 'web',
   registerHandlers: (
     core: ApexClientCore,
-    workspaceLoadScope: Scope.CloseableScope,
+    workspaceLoadScope: Scope.Closeable,
   ) => void | Promise<void>,
 ): Promise<ClientState> {
   const sdk =
@@ -283,7 +307,7 @@ export const completeClientStart = async (
 
 const runWorkspaceLoad = async (
   core: ApexClientCore,
-  scope: Scope.CloseableScope,
+  scope: Scope.Closeable,
   params?: RequestWorkspaceLoadParams,
 ): Promise<void> => {
   await Effect.runPromise(
@@ -302,7 +326,7 @@ const runWorkspaceLoad = async (
 
 const registerCoreHandlers = async (
   core: ApexClientCore,
-  workspaceLoadScope: Scope.CloseableScope,
+  workspaceLoadScope: Scope.Closeable,
   context: vscode.ExtensionContext,
 ): Promise<void> => {
   core.onFindMissingArtifact(async (params: FindMissingArtifactParams) => {
@@ -416,15 +440,17 @@ const startConfiguredClient = async (
   rawClient: BaseLanguageClient,
   environment: 'desktop' | 'web',
   context: vscode.ExtensionContext,
-): Promise<ClientState> => {
+  serverMode: ServerMode,
+): Promise<StartedClientState> => {
   const state = await createClientState(
     rawClient,
     environment,
     (core, workspaceLoadScope) =>
       registerCoreHandlers(core, workspaceLoadScope, context),
   );
+  startingCore = state.core;
   observeRawClient(rawClient);
-  return state;
+  return { ...state, serverMode };
 };
 
 export const createWebClientOptions = (
@@ -432,10 +458,10 @@ export const createWebClientOptions = (
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
 ): LanguageClientOptions => ({
   documentSelector: createWebDocumentSelector(initializationOptions),
-  synchronize: {
-    configurationSection: EXTENSION_CONSTANTS.APEX_LS_CONFIG_SECTION,
-  },
-  middleware: createLanguageClientMiddleware(codeLensCallbacks),
+  middleware: createLanguageClientMiddleware(
+    codeLensCallbacks,
+    workspaceFileSyncMiddleware,
+  ),
   initializationOptions,
   outputChannel: (() => {
     const channel = getWorkerServerOutputChannel();
@@ -446,15 +472,16 @@ export const createWebClientOptions = (
 const createWebLanguageClient = async (
   context: vscode.ExtensionContext,
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
-): Promise<ClientState> => {
+): Promise<StartedClientState> => {
   const [{ default: Worker }, { LanguageClient }] = await Promise.all([
     import('web-worker'),
     import('vscode-languageclient/browser'),
   ]);
+  const serverMode = determineServerMode(context);
   const initializationOptions = await createEnhancedInitializationOptions(
     context,
     'web',
-    determineServerMode(context),
+    serverMode,
   );
   const options = createWebClientOptions(
     initializationOptions,
@@ -471,13 +498,13 @@ const createWebLanguageClient = async (
     options,
     new Worker(workerUri.toString(), { type: 'classic' }),
   );
-  return startConfiguredClient(rawClient, 'web', context);
+  return startConfiguredClient(rawClient, 'web', context, serverMode);
 };
 
 const createDesktopLanguageClient = async (
   context: vscode.ExtensionContext,
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
-): Promise<ClientState> => {
+): Promise<StartedClientState> => {
   const [serverConfig, { LanguageClient }] = await Promise.all([
     import('./server-config'),
     import('vscode-languageclient/lib/node/main'),
@@ -490,9 +517,15 @@ const createDesktopLanguageClient = async (
     serverConfig.createClientOptions(
       await createEnhancedInitializationOptions(context, 'desktop', serverMode),
       codeLensCallbacks,
+      workspaceFileSyncMiddleware,
     ),
   );
-  const state = await startConfiguredClient(rawClient, 'desktop', context);
+  const state = await startConfiguredClient(
+    rawClient,
+    'desktop',
+    context,
+    serverMode,
+  );
   logDesktopServerStartStatus(rawClient);
   return state;
 };
@@ -515,9 +548,14 @@ export const createAndStartClient = async (
         registerConfigurationChangeListener(
           candidateState.core,
           candidateState.rawClient,
+          candidateState.serverMode,
         ),
       initializeApexLib: () => initializeApexLib(candidateState.core, context),
-      sendConfiguration: () => sendInitialConfiguration(candidateState.core),
+      sendConfiguration: () =>
+        sendInitialConfiguration(
+          candidateState.core,
+          candidateState.serverMode,
+        ),
       loadWorkspace: () =>
         runWorkspaceLoad(
           candidateState.core,
@@ -534,6 +572,7 @@ export const createAndStartClient = async (
     updateApexServerStatusError();
     throw error;
   } finally {
+    startingCore = undefined;
     setStartingFlag(false);
   }
 };

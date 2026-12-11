@@ -20,6 +20,7 @@ import {
   setDataOwnerCompileDispatcher,
   setCrossFileEnrichmentDispatcher,
   getCrossFileEnrichmentDispatcher,
+  setBatchSessionEpochResolver,
 } from '../../src/server/WorkspaceBatchHandler';
 import { SendWorkspaceBatchParams } from '@salesforce/apex-lsp-shared';
 import { Effect } from 'effect';
@@ -100,7 +101,7 @@ describe('WorkspaceBatchHandler', () => {
   });
 
   afterEach(async () => {
-    // Wait for any async operations (like Effect.forkDaemon) to complete
+    // Wait for any async operations (like Effect.forkDetach) to complete
     // This ensures daemon fibers have time to finish before next test
     await new Promise((resolve) => setTimeout(resolve, 100));
   });
@@ -413,6 +414,48 @@ describe('WorkspaceBatchHandler', () => {
         languageId: 'apex',
         version: 1,
       });
+    });
+
+    it('stamps ingest and compile entries with the coordinator session epoch (W-23631139)', async () => {
+      const dispatcher = vi.fn().mockResolvedValue({ processedCount: 1 });
+      setBatchIngestionDispatcher(dispatcher);
+      const compile = vi.fn().mockResolvedValue({
+        compiledCount: 1,
+        errorCount: 0,
+        elapsedMs: 1,
+      });
+      setDataOwnerCompileDispatcher(compile);
+      const epochs: Record<string, number> = { 'file:///Closed.cls': 3 };
+      setBatchSessionEpochResolver((uri) => epochs[uri] ?? 0);
+      try {
+        const files = [
+          { uri: 'file:///Closed.cls', version: 1, content: 'class Closed {}' },
+        ];
+        await handleWorkspaceBatchRequest({
+          sessionId: TEST_SESSION_ID,
+          batchIndex: 0,
+          totalBatches: 1,
+          isLastBatch: true,
+          compressedData: makeCompressedBatch(files),
+          fileMetadata: [{ uri: 'file:///Closed.cls', version: 1 }],
+        });
+        await handleProcessWorkspaceBatchesRequest({
+          sessionId: TEST_SESSION_ID,
+          totalBatches: 1,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 200));
+
+        expect(dispatcher.mock.calls[0][1][0]).toMatchObject({
+          uri: 'file:///Closed.cls',
+          sessionEpoch: 3,
+        });
+        expect(compile.mock.calls[0][0].entries[0]).toMatchObject({
+          uri: 'file:///Closed.cls',
+          sessionEpoch: 3,
+        });
+      } finally {
+        setBatchSessionEpochResolver(null);
+      }
     });
 
     it('does not fall back to local processing when no dispatcher is set', async () => {

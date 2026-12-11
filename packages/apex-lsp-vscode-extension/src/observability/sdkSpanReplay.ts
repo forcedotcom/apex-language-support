@@ -362,16 +362,19 @@ export class SdkSpanReplay {
         attributes: decodeAttributes(link.attributes),
       }));
 
-    const effect = Effect.tracerWith((tracer) =>
-      Effect.sync(() => {
-        const replayed = tracer.span(
-          span.name!,
-          Option.fromNullable(parent),
-          Context.empty(),
+    const effect = Effect.gen(function* () {
+      const tracer = yield* Effect.tracer;
+      return yield* Effect.sync(() => {
+        const replayed = tracer.span({
+          name: span.name!,
+          parent: Option.fromNullishOr(parent),
+          annotations: Context.empty(),
           links,
-          toNanos(span.startTimeUnixNano),
-          toSpanKind(span.kind),
-        );
+          startTime: toNanos(span.startTimeUnixNano),
+          kind: toSpanKind(span.kind),
+          root: parent === undefined,
+          sampled: true,
+        });
 
         for (const [key, value] of Object.entries(
           decodeAttributes(span.attributes),
@@ -407,8 +410,8 @@ export class SdkSpanReplay {
           spanId: replayed.spanId,
           sampled: replayed.sampled,
         });
-      }),
-    );
+      });
+    });
     return runtime.runPromise(effect);
   }
 

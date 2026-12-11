@@ -1609,7 +1609,7 @@ describe('LSPQueueManager - New Effect-TS Implementation', () => {
           textDocument: { uri: 'test' },
           position: { line: 0, character: 0 },
         }),
-      ).rejects.toMatchObject({ _tag: 'TimeoutException' });
+      ).rejects.toMatchObject({ _tag: 'TimeoutError' });
     });
 
     it('should handle errors during request submission', async () => {
