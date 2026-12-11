@@ -525,6 +525,7 @@ export const LSP_REQUEST_TYPES = [
   'filesDeleted',
   'filesRenamed',
   'filesCreated',
+  'uriSchemeEvicted',
 ] as const;
 
 export type LSPRequestType = (typeof LSP_REQUEST_TYPES)[number];
@@ -663,6 +664,18 @@ export class DispatchFilesCreated extends Schema.TaggedClass<DispatchFilesCreate
   'DispatchFilesCreated',
   {
     uris: Schema.Array(Schema.String),
+    traceContext: Schema.optional(Schema.String),
+  },
+) {
+  static readonly success = WireFileOperationResult;
+  static readonly failure = DispatchError;
+}
+
+/** Evict artifacts supplied by the current default-org metadata catalog. */
+export class DispatchUriSchemeEvicted extends Schema.TaggedClass<DispatchUriSchemeEvicted>()(
+  'DispatchUriSchemeEvicted',
+  {
+    scheme: Schema.String,
     traceContext: Schema.optional(Schema.String),
   },
 ) {
@@ -1394,6 +1407,7 @@ export const DataOwnerTags = [
   'DispatchFilesDeleted',
   'DispatchFilesRenamed',
   'DispatchFilesCreated',
+  'DispatchUriSchemeEvicted',
   'CompileDocument',
 ] as const;
 export type DataOwnerTag = (typeof DataOwnerTags)[number];
@@ -1486,6 +1500,7 @@ export type DataOwnerRequest =
   | DispatchFilesDeleted
   | DispatchFilesRenamed
   | DispatchFilesCreated
+  | DispatchUriSchemeEvicted
   | CompileDocument;
 
 /** Request types the coordinator may send to an LSP-request pool worker */

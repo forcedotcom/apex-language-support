@@ -75,6 +75,10 @@ const LSP_REQUEST_POLICY: Record<LSPRequestType, LspRequestPolicy> = {
   filesDeleted: { priority: Priority.Immediate, enrichmentRequirement: 'none' },
   filesRenamed: { priority: Priority.Immediate, enrichmentRequirement: 'none' },
   filesCreated: { priority: Priority.Immediate, enrichmentRequirement: 'none' },
+  uriSchemeEvicted: {
+    priority: Priority.Immediate,
+    enrichmentRequirement: 'none',
+  },
 };
 
 export function getLspRequestPolicy(

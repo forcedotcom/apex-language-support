@@ -15,7 +15,10 @@ import {
   type SemanticTokensClientCapabilities,
   type SemanticTokensOptions,
 } from 'vscode-languageserver-protocol';
-import { APEX_DEBUGGER_COMMANDS } from '../commands/ApexDebuggerCommands';
+import {
+  APEX_DEBUGGER_COMMANDS,
+  APEX_LANGUAGE_SERVER_COMMANDS,
+} from '../commands/ApexDebuggerCommands';
 import { SEMANTIC_TOKEN_LEGEND } from '../semanticTokenLegend';
 
 const SEMANTIC_TOKENS_PROVIDER: SemanticTokensOptions = {
@@ -256,7 +259,10 @@ export const PRODUCTION_WEB_CAPABILITIES: ExtendedServerCapabilities = {
   documentOnTypeFormattingProvider: undefined,
   selectionRangeProvider: undefined,
   executeCommandProvider: {
-    commands: Object.values(APEX_DEBUGGER_COMMANDS),
+    commands: [
+      ...Object.values(APEX_DEBUGGER_COMMANDS),
+      ...Object.values(APEX_LANGUAGE_SERVER_COMMANDS),
+    ],
   },
   callHierarchyProvider: undefined,
   linkedEditingRangeProvider: undefined,
@@ -308,7 +314,10 @@ export const PRODUCTION_DESKTOP_CAPABILITIES: ExtendedServerCapabilities = {
     resolveProvider: false,
   },
   executeCommandProvider: {
-    commands: Object.values(APEX_DEBUGGER_COMMANDS),
+    commands: [
+      ...Object.values(APEX_DEBUGGER_COMMANDS),
+      ...Object.values(APEX_LANGUAGE_SERVER_COMMANDS),
+    ],
   },
   semanticTokensProvider: SEMANTIC_TOKENS_PROVIDER,
   workspace: {
@@ -356,7 +365,10 @@ export const DEVELOPMENT_CAPABILITIES: ExtendedServerCapabilities = {
     workDoneProgress: true,
   },
   executeCommandProvider: {
-    commands: Object.values(APEX_DEBUGGER_COMMANDS),
+    commands: [
+      ...Object.values(APEX_DEBUGGER_COMMANDS),
+      ...Object.values(APEX_LANGUAGE_SERVER_COMMANDS),
+    ],
   },
   experimental: {
     findMissingArtifactProvider: {

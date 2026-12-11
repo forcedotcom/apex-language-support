@@ -441,7 +441,6 @@ describe('handleFindMissingArtifact', () => {
     expect(vscode.window.showTextDocument).not.toHaveBeenCalled();
   });
 
-
   it('keeps an untyped ambiguous identifier on the Apex-class branch', async () => {
     const harness = createDependencies((request) => ({
       kind: 'not-found',

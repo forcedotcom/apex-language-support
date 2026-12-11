@@ -127,6 +127,46 @@ describe('FileLifecycleService (W-23631139)', () => {
     );
   });
 
+  it('evicts catalog source documents and catalog-backed sObjects only', async () => {
+    const catalogSource = 'sf-org-metadata:/orgs/00D/ApexClass/Remote.cls';
+    const catalogSObject = 'apex-sobject://graph/remote__c';
+    const workspaceSource = 'file:///ws/Local.cls';
+    const store = makeStore([catalogSource, workspaceSource]);
+    const service = new FileLifecycleService({
+      symbolManager: {
+        removeFile,
+        getAllFileUris: () => [catalogSObject, workspaceSource],
+        getSymbolTableForFile: vi.fn(async (uri: string) =>
+          uri === catalogSObject
+            ? {
+                getRoots: () => [
+                  {
+                    definitionTarget: {
+                      uri: 'sf-org-metadata:/orgs/00D/CustomObject/Remote__c.object',
+                    },
+                  },
+                ],
+              }
+            : { getRoots: () => [] },
+        ),
+      } as never,
+      storageManager: { getStorage: () => store.storage as never },
+      lifecycle,
+      onEvicted,
+    });
+
+    await expect(service.evictUriScheme('sf-org-metadata')).resolves.toEqual({
+      evictedUris: [catalogSObject, catalogSource],
+      admittedUris: [],
+    });
+    expect(store.docs.has(catalogSource)).toBe(false);
+    expect(store.docs.has(workspaceSource)).toBe(true);
+    expect(removeFile).toHaveBeenCalledWith(catalogSource);
+    expect(removeFile).toHaveBeenCalledWith(catalogSObject);
+    expect(removeFile).not.toHaveBeenCalledWith(workspaceSource);
+    expect(onEvicted).toHaveBeenCalledWith(catalogSObject);
+  });
+
   it('survives graph removal errors', async () => {
     removeFile.mockRejectedValue(new Error('boom'));
     const { store, service } = make(['file:///ws/A.cls']);

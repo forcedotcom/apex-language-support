@@ -38,6 +38,7 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
     "commands": [
       "apex.debugger.lineBreakpoints",
       "apex.debugger.exceptionBreakpoints",
+      "apex.languageServer.evictUriScheme",
     ],
   },
   "experimental": {
@@ -178,6 +179,7 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
     "commands": [
       "apex.debugger.lineBreakpoints",
       "apex.debugger.exceptionBreakpoints",
+      "apex.languageServer.evictUriScheme",
     ],
   },
   "experimental": {
@@ -1908,6 +1910,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
         "commands": [
           "apex.debugger.lineBreakpoints",
           "apex.debugger.exceptionBreakpoints",
+          "apex.languageServer.evictUriScheme",
         ],
       },
       "experimental": {
@@ -2300,6 +2303,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
         "commands": [
           "apex.debugger.lineBreakpoints",
           "apex.debugger.exceptionBreakpoints",
+          "apex.languageServer.evictUriScheme",
         ],
       },
       "experimental": {
@@ -3308,6 +3312,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
           "commands": [
             "apex.debugger.lineBreakpoints",
             "apex.debugger.exceptionBreakpoints",
+            "apex.languageServer.evictUriScheme",
           ],
         },
         "experimental": {
@@ -3445,6 +3450,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
           "commands": [
             "apex.debugger.lineBreakpoints",
             "apex.debugger.exceptionBreakpoints",
+            "apex.languageServer.evictUriScheme",
           ],
         },
         "experimental": {
@@ -3565,6 +3571,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
           "commands": [
             "apex.debugger.lineBreakpoints",
             "apex.debugger.exceptionBreakpoints",
+            "apex.languageServer.evictUriScheme",
           ],
         },
         "publishDiagnostics": false,
@@ -3681,6 +3688,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
         "commands": [
           "apex.debugger.lineBreakpoints",
           "apex.debugger.exceptionBreakpoints",
+          "apex.languageServer.evictUriScheme",
         ],
       },
       "experimental": {
@@ -3818,6 +3826,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
         "commands": [
           "apex.debugger.lineBreakpoints",
           "apex.debugger.exceptionBreakpoints",
+          "apex.languageServer.evictUriScheme",
         ],
       },
       "experimental": {
@@ -4024,6 +4033,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
       "commands": [
         "apex.debugger.lineBreakpoints",
         "apex.debugger.exceptionBreakpoints",
+        "apex.languageServer.evictUriScheme",
       ],
     },
     "experimental": {
@@ -4161,6 +4171,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
       "commands": [
         "apex.debugger.lineBreakpoints",
         "apex.debugger.exceptionBreakpoints",
+        "apex.languageServer.evictUriScheme",
       ],
     },
     "experimental": {
@@ -4281,6 +4292,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
       "commands": [
         "apex.debugger.lineBreakpoints",
         "apex.debugger.exceptionBreakpoints",
+        "apex.languageServer.evictUriScheme",
       ],
     },
     "publishDiagnostics": false,
@@ -4398,6 +4410,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
     "commands": [
       "apex.debugger.lineBreakpoints",
       "apex.debugger.exceptionBreakpoints",
+      "apex.languageServer.evictUriScheme",
     ],
   },
   "experimental": {
@@ -4538,6 +4551,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
     "commands": [
       "apex.debugger.lineBreakpoints",
       "apex.debugger.exceptionBreakpoints",
+      "apex.languageServer.evictUriScheme",
     ],
   },
   "experimental": {

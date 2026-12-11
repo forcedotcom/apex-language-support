@@ -61,6 +61,7 @@ import {
   DispatchDocumentSave,
   DispatchDocumentClose,
   DispatchFilesCreated,
+  DispatchUriSchemeEvicted,
   DispatchFilesDeleted,
   DispatchFilesRenamed,
   EvictFiles,
@@ -941,6 +942,7 @@ const DISPATCH_ROUTING: Record<LSPRequestType, DispatchTarget> = {
   filesDeleted: 'dataOwner',
   filesRenamed: 'dataOwner',
   filesCreated: 'dataOwner',
+  uriSchemeEvicted: 'dataOwner',
   // LSP protocol operations
   // File-scoped symbol readers run on the request pool (each loads the file's
   // subset) so the coordinator holds no symbols.
@@ -1032,6 +1034,7 @@ const FILE_OPERATION_TYPES: ReadonlySet<LSPRequestType> = new Set([
   'filesDeleted',
   'filesRenamed',
   'filesCreated',
+  'uriSchemeEvicted',
 ]);
 
 /**
@@ -1649,6 +1652,8 @@ function executeDataOwnerRpc(
       return client.DispatchFilesRenamed(request);
     case 'DispatchFilesCreated':
       return client.DispatchFilesCreated(request);
+    case 'DispatchUriSchemeEvicted':
+      return client.DispatchUriSchemeEvicted(request);
     default:
       return Effect.die(
         new Error(`Unsupported data-owner RPC request: ${request._tag}`),
@@ -1836,6 +1841,10 @@ function buildDataOwnerMessage(
           (params as { files?: Array<{ oldUri: string; newUri: string }> })
             .files ?? []
         ).map(({ oldUri, newUri }) => ({ oldUri, newUri })),
+      });
+    case 'uriSchemeEvicted':
+      return new DispatchUriSchemeEvicted({
+        scheme: (params as { readonly scheme: string }).scheme,
       });
     default:
       throw new Error(`No data-owner mapping for request type: ${type}`);

@@ -72,6 +72,8 @@ import {
   type LspSpanAttributes,
   type GraphDataParams,
   APEX_DEBUGGER_COMMANDS,
+  APEX_LANGUAGE_SERVER_COMMANDS,
+  getEvictableUriScheme,
   getDebuggerCommandUri,
   negotiateSemanticTokensProvider,
 } from '@salesforce/apex-lsp-shared';
@@ -84,6 +86,7 @@ import {
   dispatchProcessOnDeleteDocument,
   dispatchProcessOnRenameFiles,
   dispatchProcessOnCreateFiles,
+  dispatchUriSchemeEvicted,
   ApexStorageManager,
   ApexStorage,
   dispatchProcessOnResolve,
@@ -1314,9 +1317,14 @@ export class LCSAdapter {
                 params.command === APEX_DEBUGGER_COMMANDS.lineBreakpoints ||
                 params.command === APEX_DEBUGGER_COMMANDS.exceptionBreakpoints
                   ? this.processDebuggerCommand(params)
-                  : Promise.reject(
-                      new Error(`Unknown command: ${params.command}`),
-                    ),
+                  : params.command ===
+                      APEX_LANGUAGE_SERVER_COMMANDS.evictUriScheme
+                    ? dispatchUriSchemeEvicted(
+                        getEvictableUriScheme(params.arguments),
+                      )
+                    : Promise.reject(
+                        new Error(`Unknown command: ${params.command}`),
+                      ),
               {
                 'lsp.method': 'workspace/executeCommand',
                 'command.name': params.command,
