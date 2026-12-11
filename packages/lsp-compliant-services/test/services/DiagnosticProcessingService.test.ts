@@ -269,6 +269,30 @@ describe('DiagnosticProcessingService', () => {
       expect(errors.length).toBe(0);
     });
 
+    it('does not add graph-analysis findings to document diagnostics', async () => {
+      const uri = 'file:///GraphOnly.cls';
+      mockStorage.getDocument.mockResolvedValue(
+        TextDocument.create(uri, 'apex', 1, 'public class GraphOnly {}'),
+      );
+      const analyzeDependencies = vi.spyOn(
+        symbolManager,
+        'analyzeDependencies',
+      );
+
+      const diagnostics = await service.processDiagnostic({
+        textDocument: { uri },
+      });
+
+      expect(analyzeDependencies).not.toHaveBeenCalled();
+      expect(diagnostics).not.toContainEqual(
+        expect.objectContaining({
+          code: expect.stringMatching(
+            /^(CIRCULAR_DEPENDENCY|HIGH_IMPACT_SYMBOL)$/,
+          ),
+        }),
+      );
+    });
+
     it('should handle compilation errors gracefully', async () => {
       // Use real fixture with syntax errors
       const fixturesDir = join(__dirname, '../fixtures/classes');

@@ -872,12 +872,18 @@ export function loadSymbolDataForEnrichment(
   content?: string,
   options: EnrichmentLoadOptions = {},
 ): Effect.Effect<
-  { version: number; detailLevel: string; localDetailLevel?: string },
+  {
+    version: number;
+    detailLevel: string;
+    graphRevision?: number;
+    localDetailLevel?: string;
+  },
   never,
   never
 > {
   let version = -1;
   let detailLevel = 'public-api';
+  let graphRevision: number | undefined;
   let reusedLocalTables = 0;
   let ingestedTables = 0;
   const materializeCrossFileReferences =
@@ -937,10 +943,12 @@ export function loadSymbolDataForEnrichment(
       entries: Record<string, unknown>;
       versions: Record<string, number>;
       detailLevels: Record<string, string>;
+      graphRevisions?: Record<string, number>;
     };
 
     version = response?.versions?.[uri] ?? -1;
     detailLevel = response?.detailLevels?.[uri] ?? 'public-api';
+    graphRevision = response?.graphRevisions?.[uri];
 
     if (content !== undefined) {
       // Keep local prerequisite/cache keys aligned with the data owner's
@@ -1141,6 +1149,7 @@ export function loadSymbolDataForEnrichment(
     return {
       version,
       detailLevel,
+      ...(graphRevision === undefined ? {} : { graphRevision }),
       ...(localDetailLevel === undefined ? {} : { localDetailLevel }),
     };
   }).pipe(
@@ -1166,6 +1175,7 @@ export function loadSymbolDataForEnrichment(
         return {
           version,
           detailLevel,
+          ...(graphRevision === undefined ? {} : { graphRevision }),
           ...(localDetailLevel === undefined ? {} : { localDetailLevel }),
         };
       }),
@@ -3378,11 +3388,12 @@ const requestHandlers = {
         // DiagnosticProcessingService owns validator-oriented compilation.
         // Store live text and load the local graph here, but do not run the
         // shared cursor compiler and duplicate that compute.
-        const { version, detailLevel } = yield* loadSymbolDataForEnrichment(
-          svc,
-          req.textDocument.uri,
-          req.content,
-        );
+        const { version, detailLevel, graphRevision } =
+          yield* loadSymbolDataForEnrichment(
+            svc,
+            req.textDocument.uri,
+            req.content,
+          );
 
         // The request worker owns the locally enriched table; this asynchronous
         // follow-up commits it to the data owner before the coordinator asks the
@@ -3448,6 +3459,7 @@ const requestHandlers = {
               // It runs the background semantic step above and asks the
               // coordinator to refresh only after the data owner accepts it.
               queuePrerequisiteEnrichment: false,
+              semanticGraphRevision: graphRevision,
             },
           ),
         );
@@ -3875,6 +3887,7 @@ export const workerHandlers = {
               string,
               'public-api' | 'protected' | 'private' | 'full'
             > = {};
+            const graphRevisions: Record<string, number> = {};
             const includeEntries = req.includeEntries !== false;
 
             const serializeSt = (
@@ -3911,9 +3924,10 @@ export const workerHandlers = {
                 level === 'full'
                   ? level
                   : 'public-api';
+              graphRevisions[uri] = sm.getSymbolTableRevision?.() ?? 0;
             }
 
-            return { entries, versions, detailLevels };
+            return { entries, versions, detailLevels, graphRevisions };
           }),
         ),
       ),
