@@ -32,7 +32,7 @@ import {
   targetSymbolForCursor,
   declarationLocationForCursor,
   resolveCursorSymbol,
-  exactCursorReference,
+  resolveCursorSymbolAndReference,
   fieldDeclarationRangeFromParse,
   fieldRenameDeclarationDecision,
   type OccurrenceRange,
@@ -93,7 +93,11 @@ export async function resolvePrepareRenameForField(
     // USER-OWNED Apex source is renamable. A stdlib (`apexlib://`) or generated-
     // SObject (`apex-sobject://`) member must not be advertised as renamable, or
     // F2 would open the rename box on something we cannot (and must not) edit.
-    const symbol = await resolveCursorSymbol(svc, uri, parserPosition);
+    const { symbol, reference } = await resolveCursorSymbolAndReference(
+      svc,
+      uri,
+      parserPosition,
+    );
     if (!symbol?.name) return null;
     const kind = typeof symbol.kind === 'string' ? symbol.kind : undefined;
     if (kind !== 'field' && kind !== 'property') return null;
@@ -101,23 +105,11 @@ export async function resolvePrepareRenameForField(
       return null;
     }
 
-    // Prefer the usage token under the cursor; exactCursorReference narrows to it.
-    const references = await svc.symbolManager.getReferencesAtPosition(
-      uri,
-      parserPosition,
-    );
-    const selected = exactCursorReference(references ?? [], parserPosition);
-    let cursorRange = selected.reference?.location?.identifierRange;
-
-    // Else the cursor is on the declaration identifier itself.
-    if (!cursorRange) {
-      const declaration = await svc.symbolManager.getSymbolAtPosition(
-        uri,
-        parserPosition,
-        'precise',
-      );
-      cursorRange = declaration?.location?.identifierRange;
-    }
+    // The usage token under the cursor when there is one; otherwise the cursor
+    // is on the declaration identifier itself.
+    const cursorRange = reference
+      ? reference.location?.identifierRange
+      : symbol.location?.identifierRange;
 
     // Half-open containment (W-23631087 review, P2): parser identifier ranges are
     // [start, end), so a cursor AT endColumn sits one past the identifier and must
@@ -617,6 +609,17 @@ export async function resolveFieldRename(
     // this request kind would need to be added upstream (the pool-side dispatch
     // pattern documented in the worker-pool-cancellation memory: debounce before
     // dispatch). Not inventing it here.
+    // Resolve the declaration BEFORE the scan so the declaring file's parsed
+    // table can be retained from Stage 6 instead of recompiling it afterwards
+    // (it reads only the pool symbol graph; Stage 6 never mutates `svc`).
+    const declaration = await declarationLocationForCursor(
+      svc,
+      uri,
+      req.position,
+    );
+    // Only the declaring file's table is kept (not every candidate's) to bound
+    // memory; Stage 5 can hand back every stored document.
+    let declaringFileTable: InstanceType<typeof SymbolTable> | undefined;
     const allOccurrences: Array<{ uri: string; range: OccurrenceRange }> = [];
     let totalSkipped = 0;
     const unsafeOccurrences: Array<{ uri: string; reason: string }> = [];
@@ -686,6 +689,9 @@ export async function resolveFieldRename(
           continue;
         }
         const table: InstanceType<typeof SymbolTable> = compiled.result;
+        if (declaration && candidate.uri === declaration.uri) {
+          declaringFileTable = table;
+        }
 
         const { occurrences, skipped, unsafe } = findFieldOccurrences(
           table,
@@ -746,11 +752,6 @@ export async function resolveFieldRename(
     // otherwise a field used only via implicit-this in its own file would
     // rename the usages but leave the declaration untouched. Deduped by the
     // position set in Stage 7.
-    const declaration = await declarationLocationForCursor(
-      svc,
-      uri,
-      req.position,
-    );
     const declDecision = fieldRenameDeclarationDecision(
       declaration !== null,
       allOccurrences.length,
@@ -776,33 +777,17 @@ export async function resolveFieldRename(
       // content, parse failure, or no match) FAIL CLOSED — emitting the graph
       // range risks renaming the type token (`Integer`) instead of the field
       // (W-23631087 review, P1). Never fall back to the suspect range.
-      const declContent =
-        declaration.uri === uri && typeof req.content === 'string'
-          ? req.content
-          : candidates.find((c) => c.uri === declaration.uri)?.content;
-      let declRange: OccurrenceRange | null = null;
-      if (declContent) {
-        try {
-          const declTable = new SymbolTable();
-          const declCompiled = new CompilerService().compile(
-            declContent,
-            declaration.uri,
-            new FullSymbolCollectorListener(declTable),
-            { collectReferences: true, resolveReferences: true },
-          );
-          const parsedDeclTable =
-            declCompiled?.result instanceof SymbolTable
-              ? declCompiled.result
-              : declTable;
-          declRange = fieldDeclarationRangeFromParse(
-            parsedDeclTable as never,
+      // The Stage 6 table for the declaring file IS the standalone parse of the
+      // same content with the same options; it is absent only when that file was
+      // not a candidate (not loaded) — or it failed to parse, which already
+      // declined above. Either way FAIL CLOSED to a decline below.
+      const declRange: OccurrenceRange | null = declaringFileTable
+        ? fieldDeclarationRangeFromParse(
+            declaringFileTable as never,
             target.name,
             declaringType,
-          );
-        } catch {
-          declRange = null;
-        }
-      }
+          )
+        : null;
       if (!declRange) {
         const message =
           `Cannot safely rename '${target.name}': its declaration could not be ` +

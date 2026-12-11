@@ -181,7 +181,126 @@ const RM_CONFLICT_SRC = `public class RmConflict {
     public void gamma(String a) { }
 }`;
 
+// Case 11 (W-24133328): conflict detection must compare parameter TYPES, not
+// their raw spelling. RmSigChild.whisper(String) collides with the ancestor
+// RmSigBase.shout(System.String); RmSigParent.origin(String) collides with the
+// descendant RmSigKid.target(System.String); murmur(Integer)→shout is a legal
+// overload (different signature).
+const RM_SIGBASE_URI = 'file:///test/RmSigBase.cls';
+const RM_SIGBASE_SRC = `public virtual class RmSigBase {
+    public void shout(System.String s) { }
+}`;
+const RM_SIGCHILD_URI = 'file:///test/RmSigChild.cls';
+const RM_SIGCHILD_SRC = `public class RmSigChild extends RmSigBase {
+    public void whisper(String s) { }
+    public void murmur(Integer n) { }
+}`;
+const RM_SIGPARENT_URI = 'file:///test/RmSigParent.cls';
+const RM_SIGPARENT_SRC = `public virtual class RmSigParent {
+    public void origin(String s) { }
+}`;
+const RM_SIGKID_URI = 'file:///test/RmSigKid.cls';
+const RM_SIGKID_SRC = `public class RmSigKid extends RmSigParent {
+    public void target(System.String s) { }
+}`;
+
+// W-24093717 fixtures: cross-file caller cursors and arity-distinguished overloads.
+const SHAPE_URI = 'file:///test/Shape.cls';
+const SHAPE_SRC = `public virtual class Shape {
+    public virtual Double area() { return 0; }
+    public virtual Double area(Integer scale) { return 0; }
+}`;
+const CIRCLE_URI = 'file:///test/Circle.cls';
+const CIRCLE_SRC = `public class Circle extends Shape {
+    public override Double area() { return 3.14; }
+    public override Double area(Integer scale) { return 3.14 * scale; }
+}`;
+const SHAPECLIENT_URI = 'file:///test/ShapeClient.cls';
+const SHAPECLIENT_SRC = `public class ShapeClient {
+    public Double total(Shape s, Circle c) {
+        return s.area() + c.area() + s.area(2);
+    }
+}`;
+const OVERLOADED_URI = 'file:///test/Overloaded.cls';
+const OVERLOADED_SRC = `public class Overloaded {
+    public Integer calc(Integer a) { return a; }
+    public Integer calc(Integer a, Integer b) { return a + b; }
+    public void caller() { calc(1, 2); calc(5); }
+}`;
+
+// W-24093717: an unrelated same-named method, and statics that hide a base static.
+const UNRELATED_URI = 'file:///test/UnrelatedArea.cls';
+const UNRELATED_SRC = `public class UnrelatedArea {
+    public Double area() { return 1; }
+    public Double useIt() { return area(); }
+}`;
+const BASESTATICS_URI = 'file:///test/BaseStatics.cls';
+const BASESTATICS_SRC = `public virtual class BaseStatics {
+    public static String label() { return 'base'; }
+}`;
+const HIDINGSTATICS_URI = 'file:///test/HidingStatics.cls';
+const HIDINGSTATICS_SRC = `public class HidingStatics extends BaseStatics {
+    public static String label() { return 'hiding'; }
+    public String show() { return label(); }
+}`;
+const STATICCLIENT_URI = 'file:///test/StaticClient.cls';
+const STATICCLIENT_SRC = `public class StaticClient {
+    public String run() { return BaseStatics.label() + HidingStatics.label(); }
+}`;
+
+// W-24093717: overrides declared with a differently spelled parameter type.
+const BV_BASE1_URI = 'file:///test/BvBase1.cls';
+const BV_BASE1_SRC = `public virtual class BvBase1 {
+    public virtual Double bvArea(Integer s) { return 0; }
+}`;
+const BV_KID1_URI = 'file:///test/BvKid1.cls';
+const BV_KID1_SRC = `public class BvKid1 extends BvBase1 {
+    public override Double bvArea(System.Integer s) { return 1; }
+}`;
+const BV_USE1_URI = 'file:///test/BvUse1.cls';
+const BV_USE1_SRC = `public class BvUse1 {
+    public Double run(BvBase1 b) { return b.bvArea(1); }
+}`;
+const BV_BASE6_URI = 'file:///test/BvBase6.cls';
+const BV_BASE6_SRC = `public virtual class BvBase6 {
+    public virtual Double dep(String[] xs) { return 0; }
+}`;
+const BV_KID6_URI = 'file:///test/BvKid6.cls';
+const BV_KID6_SRC = `public class BvKid6 extends BvBase6 {
+    public override Double dep(List<String> xs) { return 1; }
+}`;
+
+/** LSP position `offset` characters into the `nth` occurrence of `needle`. */
+const posOf = (
+  src: string,
+  needle: string,
+  nth = 0,
+  offset = 0,
+): { line: number; character: number } => {
+  let from = -1;
+  for (let i = 0; i <= nth; i++) from = src.indexOf(needle, from + 1);
+  if (from < 0) throw new Error(`'${needle}' #${nth} not found`);
+  const before = src.slice(0, from);
+  return {
+    line: before.split('\n').length - 1,
+    character: from - (before.lastIndexOf('\n') + 1) + offset,
+  };
+};
+
 const SOURCES: Record<string, string> = {
+  [UNRELATED_URI]: UNRELATED_SRC,
+  [BASESTATICS_URI]: BASESTATICS_SRC,
+  [HIDINGSTATICS_URI]: HIDINGSTATICS_SRC,
+  [STATICCLIENT_URI]: STATICCLIENT_SRC,
+  [BV_BASE1_URI]: BV_BASE1_SRC,
+  [BV_KID1_URI]: BV_KID1_SRC,
+  [BV_USE1_URI]: BV_USE1_SRC,
+  [BV_BASE6_URI]: BV_BASE6_SRC,
+  [BV_KID6_URI]: BV_KID6_SRC,
+  [SHAPE_URI]: SHAPE_SRC,
+  [CIRCLE_URI]: CIRCLE_SRC,
+  [SHAPECLIENT_URI]: SHAPECLIENT_SRC,
+  [OVERLOADED_URI]: OVERLOADED_SRC,
   [RM_BASE_URI]: RM_BASE_SRC,
   [RM_CHILD_URI]: RM_CHILD_SRC,
   [RM_IGREETER_URI]: RM_IGREETER_SRC,
@@ -200,6 +319,10 @@ const SOURCES: Record<string, string> = {
   [RM_STATHIDEBASE_URI]: RM_STATHIDEBASE_SRC,
   [RM_STATHIDECHILD_URI]: RM_STATHIDECHILD_SRC,
   [RM_CONFLICT_URI]: RM_CONFLICT_SRC,
+  [RM_SIGBASE_URI]: RM_SIGBASE_SRC,
+  [RM_SIGCHILD_URI]: RM_SIGCHILD_SRC,
+  [RM_SIGPARENT_URI]: RM_SIGPARENT_SRC,
+  [RM_SIGKID_URI]: RM_SIGKID_SRC,
 };
 
 const WORKSPACE_ENTRIES = Object.entries(SOURCES).map(([uri, content]) => ({
@@ -381,6 +504,193 @@ describe('renameMethod through the worker topology (W-23631132, slice 4)', () =>
     expect(result!.placeholder).toBe('compute');
   }, 120_000);
 
+  it('renames a method from a CROSS-FILE caller (W-24093717)', async () => {
+    // Cursor on `area` of `s.area()` in ShapeClient; the declaring files are
+    // not the cursor file.
+    const result = await rename(
+      SHAPECLIENT_URI,
+      posOf(SHAPECLIENT_SRC, 's.area()', 0, 3),
+      'size',
+    );
+    logger.debug(`[rename-method:xfile-caller] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [SHAPE_URI, CIRCLE_URI, SHAPECLIENT_URI].sort(),
+    );
+    // area() declarations only (line 1); the area(Integer) decls on line 2 stay.
+    expect(changes[SHAPE_URI].map((e) => e.range.start.line)).toEqual([1]);
+    expect(changes[CIRCLE_URI].map((e) => e.range.start.line)).toEqual([1]);
+    // s.area() and c.area() only; s.area(2) is the 1-arg overload.
+    const client = changes[SHAPECLIENT_URI];
+    expect(
+      client.map((e) => e.range.start.character).sort((a, b) => a - b),
+    ).toEqual([
+      posOf(SHAPECLIENT_SRC, 's.area()', 0, 2).character,
+      posOf(SHAPECLIENT_SRC, 'c.area()', 0, 2).character,
+    ]);
+    Object.values(changes)
+      .flat()
+      .forEach((e) => expect(e.newText).toBe('size'));
+  }, 120_000);
+
+  it('prepareRename on a cross-file caller (W-24093717)', async () => {
+    const at = posOf(SHAPECLIENT_SRC, 's.area()', 0, 3);
+    const result = await prepareRename(SHAPECLIENT_URI, at);
+    expect(result).not.toBeNull();
+    expect(result!.placeholder).toBe('area');
+    expect(result!.range.start.line).toBe(2);
+    expect(result!.range.start.character).toBeLessThanOrEqual(at.character);
+    expect(result!.range.end.character).toBeGreaterThan(at.character);
+  }, 120_000);
+
+  it('renames the overload under a CALLER cursor, not the first same-named one (W-24093717)', async () => {
+    const result = await rename(
+      OVERLOADED_URI,
+      posOf(OVERLOADED_SRC, 'calc(1, 2)', 0, 1),
+      'sum',
+    );
+    logger.debug(`[rename-method:caller-overload] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    const edits = result!.changes![OVERLOADED_URI];
+    // 2-arg decl (line 2) + the calc(1, 2) call (line 3); nothing on line 1
+    // (the 1-arg decl) and not calc(5).
+    expect(
+      [...edits]
+        .sort((a, b) => a.range.start.line - b.range.start.line)
+        .map((e) => e.range.start),
+    ).toEqual([
+      posOf(OVERLOADED_SRC, 'calc(Integer a, Integer b)', 0, 0),
+      posOf(OVERLOADED_SRC, 'calc(1, 2)', 0, 0),
+    ]);
+    expect(Object.keys(result!.changes!)).toEqual([OVERLOADED_URI]);
+  }, 120_000);
+
+  it('renames an override declared with a differently spelled parameter type (W-24093717)', async () => {
+    // BvBase1.area(Integer) is overridden by BvKid1.area(System.Integer); the
+    // caller b.bvArea(1) is an untyped same-arity call that must stay provable.
+    const result = await rename(
+      BV_BASE1_URI,
+      posOf(BV_BASE1_SRC, 'bvArea', 0, 1),
+      'extent',
+    );
+    logger.debug(
+      `[rename-method:spelling-qualified] ${JSON.stringify(result)}`,
+    );
+
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [BV_BASE1_URI, BV_KID1_URI, BV_USE1_URI].sort(),
+    );
+    expect(changes[BV_BASE1_URI].map((e) => e.range.start.line)).toEqual([1]);
+    expect(changes[BV_KID1_URI].map((e) => e.range.start.line)).toEqual([1]);
+    expect(changes[BV_USE1_URI].map((e) => e.range.start.line)).toEqual([1]);
+  }, 120_000);
+
+  it('renames an array/List-spelled override declaration (W-24093717)', async () => {
+    const result = await rename(
+      BV_BASE6_URI,
+      posOf(BV_BASE6_SRC, 'dep', 0, 1),
+      'depth',
+    );
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [BV_BASE6_URI, BV_KID6_URI].sort(),
+    );
+    expect(changes[BV_KID6_URI].map((e) => e.range.start.line)).toEqual([1]);
+  }, 120_000);
+
+  it('renames an unrelated method sharing an overloaded name (W-24093717)', async () => {
+    // `area` is also declared by Shape/Circle and called as `s.area()` from
+    // ShapeClient; the data owner proves those receivers bind elsewhere.
+    const result = await rename(
+      UNRELATED_URI,
+      posOf(UNRELATED_SRC, 'area', 0, 1),
+      'extent',
+    );
+    logger.debug(`[rename-method:unrelated] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    expect(Object.keys(result!.changes!)).toEqual([UNRELATED_URI]);
+    expect(
+      result!.changes![UNRELATED_URI].map((e) => e.range.start.line).sort(),
+    ).toEqual([1, 2]);
+  }, 120_000);
+
+  it('renames a base static hidden by a subclass, leaving the hider alone (W-24093717)', async () => {
+    const result = await rename(
+      BASESTATICS_URI,
+      posOf(BASESTATICS_SRC, 'label', 0, 1),
+      'tag',
+    );
+    logger.debug(`[rename-method:static-base] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [BASESTATICS_URI, STATICCLIENT_URI].sort(),
+    );
+    expect(changes[BASESTATICS_URI].map((e) => e.range.start.line)).toEqual([
+      1,
+    ]);
+    // Only `BaseStatics.label()`; `HidingStatics.label()` binds the hider's own.
+    expect(changes[STATICCLIENT_URI].map((e) => e.range.start)).toEqual([
+      posOf(STATICCLIENT_SRC, 'BaseStatics.label()', 0, 'BaseStatics.'.length),
+    ]);
+  }, 120_000);
+
+  it('renames the hiding static and its callers only (W-24093717)', async () => {
+    const result = await rename(
+      HIDINGSTATICS_URI,
+      posOf(HIDINGSTATICS_SRC, 'label', 0, 1),
+      'tag',
+    );
+    logger.debug(`[rename-method:static-hiding-own] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [HIDINGSTATICS_URI, STATICCLIENT_URI].sort(),
+    );
+    // Declaration (line 1) + the bare `label()` call in show() (line 2).
+    expect(
+      changes[HIDINGSTATICS_URI].map((e) => e.range.start.line).sort(),
+    ).toEqual([1, 2]);
+    expect(changes[STATICCLIENT_URI].map((e) => e.range.start)).toEqual([
+      posOf(
+        STATICCLIENT_SRC,
+        'HidingStatics.label()',
+        0,
+        'HidingStatics.'.length,
+      ),
+    ]);
+  }, 120_000);
+
+  it('renames a static from a CALLER cursor in another file (W-24093717)', async () => {
+    const result = await rename(
+      STATICCLIENT_URI,
+      posOf(
+        STATICCLIENT_SRC,
+        'BaseStatics.label()',
+        0,
+        'BaseStatics.'.length + 1,
+      ),
+      'tag',
+    );
+    logger.debug(`[rename-method:static-caller] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [BASESTATICS_URI, STATICCLIENT_URI].sort(),
+    );
+    expect(changes[STATICCLIENT_URI]).toHaveLength(1);
+  }, 120_000);
+
   it('renames a base method AND its cross-file override declaration', async () => {
     // Cursor on RmBase.run declaration (LSP line 1, char 25 — inside `run`).
     const result = await rename(
@@ -479,11 +789,13 @@ describe('renameMethod through the worker topology (W-23631132, slice 4)', () =>
       .forEach((e) => expect(e.newText).toBe('count'));
   }, 120_000);
 
-  it('declines a static rename when a subclass HIDES it with its own static (re-review 5.2)', async () => {
+  it('renames a static whose subclass HIDES it, leaving the hider untouched (W-24093717)', async () => {
     // Cursor on RmStatHideBase.score (LSP line 1, char 28). RmStatHideChild
-    // redeclares a same-name static (method hiding — a DISTINCT method), so its
-    // `score()` call cannot be proven unrelated standalone → fail closed (decline)
-    // rather than rename a call that binds to the child's own static.
+    // redeclares a same-name static (method hiding: a DISTINCT method), so its
+    // `score()` declaration and call are NOT occurrences. Before W-24093717 the
+    // pool could not prove that from a standalone parse and declined; the data
+    // owner now reports the hider as unrelated, so the rename succeeds and edits
+    // only the base declaration.
     const result = await rename(
       RM_STATHIDEBASE_URI,
       { line: 1, character: 28 },
@@ -491,10 +803,10 @@ describe('renameMethod through the worker topology (W-23631132, slice 4)', () =>
     );
     logger.debug(`[rename-method:static-hiding] ${JSON.stringify(result)}`);
 
-    expect(result).not.toBeNull();
-    expect(result).toHaveProperty('error');
-    expect(result).not.toHaveProperty('changes');
-    expect(result!.error!.code).toBe(-32600);
+    expect(result?.error).toBeUndefined();
+    expect(Object.keys(result!.changes!)).toEqual([RM_STATHIDEBASE_URI]);
+    expect(result!.changes![RM_STATHIDEBASE_URI]).toHaveLength(1);
+    expect(result!.changes![RM_STATHIDEBASE_URI][0].newText).toBe('points');
   }, 120_000);
 
   it('renames only the 0-arg overload, leaving m(Integer x) untouched', async () => {
@@ -650,5 +962,55 @@ describe('renameMethod through the worker topology (W-23631132, slice 4)', () =>
     expect(result).not.toHaveProperty('changes');
     expect(result!.error!.code).toBe(-32602);
     expect(result!.error!.message.length).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('declines a rename onto an ANCESTOR method whose param type is spelled differently (W-24133328)', async () => {
+    // RmSigChild.whisper(String) (LSP line 1, char 18) → shout, which the
+    // ancestor RmSigBase declares as shout(System.String): the same signature.
+    const result = await rename(
+      RM_SIGCHILD_URI,
+      { line: 1, character: 18 },
+      'shout',
+    );
+    logger.debug(`[rename-method:sig-ancestor] ${JSON.stringify(result)}`);
+
+    expect(result).not.toBeNull();
+    expect(result).toHaveProperty('error');
+    expect(result).not.toHaveProperty('changes');
+    expect(result!.error!.code).toBe(-32600);
+    expect(result!.error!.message).toMatch(/already exists/i);
+    expect(result!.error!.message).toMatch(/ancestor/i);
+  }, 120_000);
+
+  it('declines a rename onto a DESCENDANT method whose param type is spelled differently (W-24133328)', async () => {
+    // RmSigParent.origin(String) (LSP line 1, char 18) → target, which the
+    // descendant RmSigKid declares as target(System.String).
+    const result = await rename(
+      RM_SIGPARENT_URI,
+      { line: 1, character: 18 },
+      'target',
+    );
+    logger.debug(`[rename-method:sig-descendant] ${JSON.stringify(result)}`);
+
+    expect(result).not.toBeNull();
+    expect(result).toHaveProperty('error');
+    expect(result).not.toHaveProperty('changes');
+    expect(result!.error!.code).toBe(-32600);
+    expect(result!.error!.message).toMatch(/already exists/i);
+    expect(result!.error!.message).toMatch(/descendant/i);
+  }, 120_000);
+
+  it('allows a rename onto an ancestor name with a different signature (W-24133328)', async () => {
+    // RmSigChild.murmur(Integer) (LSP line 2, char 18) → shout: the ancestor's
+    // shout takes a String, so this is a legal overload.
+    const result = await rename(
+      RM_SIGCHILD_URI,
+      { line: 2, character: 18 },
+      'shout',
+    );
+    logger.debug(`[rename-method:sig-overload-ok] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    expect(result?.changes).toBeDefined();
   }, 120_000);
 });

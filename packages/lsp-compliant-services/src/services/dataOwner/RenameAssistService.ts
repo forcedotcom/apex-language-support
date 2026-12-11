@@ -14,6 +14,7 @@ import {
 } from '@salesforce/apex-lsp-shared';
 import {
   doesSignatureMatch,
+  haveEquivalentParameterTypes,
   inTypeSymbolGroup,
   SymbolKind,
   SymbolVisibility,
@@ -22,6 +23,9 @@ import {
 } from '@salesforce/apex-lsp-parser-ast';
 import type { ApexStorageManager } from '../../storage/ApexStorageManager';
 import { getTypeMembersFullDetail, walkTypeFamily } from './typeFamily';
+
+/** Past this many types declaring a method name, skip the unrelated-type proof. */
+const UNRELATED_DECLARER_CAP = 200;
 
 /**
  * Data-owner side of rename validation and edit-target discovery, computed on
@@ -126,7 +130,13 @@ export class RenameAssistService {
       // `foo(Integer)`→`bar` does NOT collide with an existing `bar(String)`
       // (a legal overload), but DOES collide with an existing `bar(Integer)`.
       // Fields/properties (and a signature-absent method request) keep the
-      // name-only match.
+      // name-only match. A parse-time TypeInfo comparison against the renamed
+      // method (haveEquivalentParameterTypes) is ORed with the string match so
+      // differently spelled but equal types (String vs System.String) still
+      // collide; the helper is a superset of the string match, so this never
+      // weakens the check. Absent currentName → renamedMethod undefined →
+      // string-only matching as before.
+      let renamedMethod: ApexSymbol | undefined;
       const hasMemberNamed = (
         type: ApexSymbol,
         name: string,
@@ -143,7 +153,11 @@ export class RenameAssistService {
               req.memberKind === 'method' &&
               req.signature &&
               m.kind === SymbolKind.Method &&
-              !doesSignatureMatch(m, name, [...req.signature])
+              !doesSignatureMatch(m, name, [...req.signature]) &&
+              !(
+                renamedMethod !== undefined &&
+                haveEquivalentParameterTypes(renamedMethod, m)
+              )
             ) {
               // Same-named method but a DIFFERENT signature → legal overload,
               // not a conflict.
@@ -192,6 +206,9 @@ export class RenameAssistService {
               'confirmed and the descendant conflict gate cannot be ' +
               'trusted.',
           });
+        }
+        if (req.memberKind === 'method') {
+          renamedMethod = renamedMember;
         }
         const verifiedPrivate = isPrivate(renamedMember);
         if (verifiedPrivate !== req.isRenamedMemberPrivate) {
@@ -330,8 +347,14 @@ export class RenameAssistService {
         });
       }
 
-      const { SymbolKind, inTypeSymbolGroup, doesSignatureMatch } =
-        yield* Effect.promise(() => import('@salesforce/apex-lsp-parser-ast'));
+      const {
+        SymbolKind,
+        inTypeSymbolGroup,
+        doesSignatureMatch,
+        compareOverrideParameterTypes,
+      } = yield* Effect.promise(
+        () => import('@salesforce/apex-lsp-parser-ast'),
+      );
 
       const definingType = yield* Effect.promise(() =>
         svc.symbolManager.findSymbolByFQN(req.definingTypeFqn),
@@ -363,15 +386,78 @@ export class RenameAssistService {
           membersCache.set(type, members);
           return members;
         });
-      const declaresTargetSig = (members: ApexSymbol[]): boolean =>
-        members.some(
+      // The renamed method itself, read from the defining type, so override
+      // sites can be matched by parse-time parameter TypeInfo rather than by
+      // spelling alone (`area(Integer)` vs `area(System.Integer)`). The raw
+      // strings come from this same declaration; when it cannot be found the
+      // raw-string match below is the whole story (previous behavior).
+      const definingMembers = yield* membersOf(definingType);
+      const targetMethod = req.signature
+        ? definingMembers.find(
+            (m) =>
+              m.kind === SymbolKind.Method &&
+              doesSignatureMatch(m, req.methodName, [...req.signature!]),
+          )
+        : undefined;
+      const rawParamsOf = (m: ApexSymbol): string[] =>
+        (
+          (
+            m as {
+              parameters?: Array<{
+                type?: { name?: string; originalTypeString?: string };
+              }>;
+            }
+          ).parameters ?? []
+        ).map((p) => p.type?.originalTypeString ?? p.type?.name ?? '');
+      const sameTargetSig = (m: ApexSymbol): boolean =>
+        req.signature
+          ? doesSignatureMatch(m, req.methodName, [...req.signature]) ||
+            (targetMethod !== undefined &&
+              compareOverrideParameterTypes(targetMethod, m) === 'same')
+          : true;
+      /**
+       * The member of a type that declares the renamed signature (raw match, or
+       * equal parse-time parameter types), plus whether an unmatched same-name,
+       * same-arity member is UNCERTAIN (same leaf types under differing explicit
+       * qualifiers) and so cannot be proven to be, or not be, the same override.
+       */
+      const matchTargetSig = (
+        members: ApexSymbol[],
+      ): { site?: ApexSymbol; uncertain: boolean } => {
+        const named = members.filter(
           (m) =>
             m.kind === SymbolKind.Method &&
-            m.name.toLowerCase() === methodNameLower &&
-            (req.signature
-              ? doesSignatureMatch(m, req.methodName, [...req.signature])
-              : true),
+            m.name.toLowerCase() === methodNameLower,
         );
+        const site = named.find(sameTargetSig);
+        if (site) return { site, uncertain: false };
+        const uncertain =
+          targetMethod !== undefined &&
+          named.some(
+            (m) =>
+              compareOverrideParameterTypes(targetMethod, m) === 'uncertain',
+          );
+        return { uncertain };
+      };
+      /** matchTargetSig for a type, failing the query when it is uncertain. */
+      const siteOf = (type: ApexSymbol) =>
+        Effect.gen(function* () {
+          const match = matchTargetSig(yield* membersOf(type));
+          if (match.uncertain) {
+            const where =
+              type.fqn ||
+              (yield* Effect.promise(() =>
+                svc.symbolManager.constructFQN(type),
+              ));
+            return yield* Effect.fail({
+              _tag: 'ResolveMethodRenameFamilyError' as const,
+              message:
+                `override signature of '${req.methodName}' in ${where} cannot ` +
+                'be verified against the renamed method',
+            });
+          }
+          return match.site;
+        });
 
       // The occurrence family: types whose calls to this method must be
       // renamed. Instance methods fan out over the whole cone; ancestors
@@ -393,7 +479,7 @@ export class RenameAssistService {
         // signature INTRODUCES the method, so that introducer's full subtype
         // cone contains every override incl. siblings. Expand from each.
         for (const intro of [definingType, ...ancestors]) {
-          if (!declaresTargetSig(yield* membersOf(intro))) continue;
+          if (!(yield* siteOf(intro))) continue;
           const subs = yield* Effect.promise(() =>
             svc.symbolManager.findSubtypes(intro),
           );
@@ -407,40 +493,53 @@ export class RenameAssistService {
         // But a subclass that REDECLARES a same-name static is method
         // HIDING — a DISTINCT method whose declaration and calls must NOT be
         // renamed — so exclude any descendant that declares its own matching
-        // method; that file then fail-closes in the pool (unsafe → decline)
-        // if it references the name, rather than being mis-renamed. Statics
+        // method, and report it in `unrelatedTypeFqns` so the pool skips calls
+        // on those types (they are neither renamed nor declined) rather than
+        // mis-renaming them (past the declarer cap the field is omitted and the
+        // pool keeps its conservative decline). Statics
         // have no override sites: only the declaring type declares this
-        // method, so the overrideSites gate below (declaresTargetSig)
+        // method, so the overrideSites gate below (siteOf)
         // naturally yields just `definingType`. Ancestors are irrelevant —
         // they cannot see a subtype's static.
         const { descendants } = yield* walkTypeFamily(svc, definingType);
+        const hiders: ApexSymbol[] = [];
         for (const d of descendants) {
-          if (!declaresTargetSig(yield* membersOf(d))) family.push(d);
+          if (yield* siteOf(d)) hiders.push(d);
+        }
+        // A subtype of a hider inherits the HIDER's static, not the target's,
+        // so it leaves the family along with the hider itself.
+        const excluded = new Set<ApexSymbol>(hiders);
+        for (const hider of hiders) {
+          const subs = yield* Effect.promise(() =>
+            svc.symbolManager.findSubtypes(hider),
+          );
+          for (const sub of subs) {
+            const known = descendants.find((d) => d.id === sub.id);
+            if (known) excluded.add(known);
+          }
+        }
+        for (const d of descendants) {
+          if (!excluded.has(d)) family.push(d);
         }
       }
 
       const familyFqns: string[] = [];
-      const overrideSites: Array<{ typeFqn: string; fileUri: string }> = [];
+      const overrideSites: Array<{
+        typeFqn: string;
+        fileUri: string;
+        signature: string[];
+      }> = [];
       const seen = new Set<string>();
-      // Distinct overload signatures (by param-type list) among family
-      // methods named the target at the target arity. ≥2 ⇒ an UNTYPED call
-      // at that arity cannot be attributed to the target overload (review
-      // P1) — the pool must then decline it in every file.
-      const overloadSigsAtArity = new Set<string>();
-      const sigKeyOf = (m: ApexSymbol): string =>
-        (
-          (
-            m as {
-              parameters?: Array<{
-                type?: { name?: string; originalTypeString?: string };
-              }>;
-            }
-          ).parameters ?? []
-        )
-          .map((p) =>
-            (p.type?.originalTypeString ?? p.type?.name ?? '').toLowerCase(),
-          )
-          .join(',');
+      // Distinct overload signatures among family methods named the target at
+      // the target arity, counted as EQUIVALENCE CLASSES (raw match or equal
+      // parse-time parameter types) so `Integer` and `System.Integer` do not
+      // split one override chain. >=2 classes => an UNTYPED call at that arity
+      // cannot be attributed to the target overload (review P1) — the pool must
+      // then decline it in every file.
+      const overloadClasses: ApexSymbol[] = [];
+      const inSameClass = (a: ApexSymbol, b: ApexSymbol): boolean =>
+        doesSignatureMatch(a, b.name, rawParamsOf(b)) ||
+        compareOverrideParameterTypes(a, b) === 'same';
 
       for (const type of family) {
         const typeFqn =
@@ -462,17 +561,89 @@ export class RenameAssistService {
           const arity = ((m as { parameters?: unknown[] }).parameters ?? [])
             .length;
           if (targetArity === undefined || arity === targetArity) {
-            overloadSigsAtArity.add(sigKeyOf(m));
+            if (!overloadClasses.some((rep) => inSameClass(rep, m))) {
+              overloadClasses.push(m);
+            }
           }
         }
 
         // Does this type DECLARE a signature-matching method to rename?
-        if (declaresTargetSig(members) && type.fileUri) {
-          overrideSites.push({ typeFqn, fileUri: type.fileUri });
+        const declared = (yield* siteOf(type)) ?? undefined;
+        if (declared && type.fileUri) {
+          overrideSites.push({
+            typeFqn,
+            fileUri: type.fileUri,
+            signature: rawParamsOf(declared),
+          });
         }
       }
 
-      const targetArityAmbiguous = overloadSigsAtArity.size >= 2;
+      const targetArityAmbiguous = overloadClasses.length >= 2;
+
+      // Types that PROVABLY bind a same-named method outside the family, so the
+      // pool can skip (not decline) a call whose receiver is one of them. A
+      // candidate is a type that declares the name, or descends from one that
+      // does; those outside the family are unrelated. For INSTANCE methods the
+      // supertypes of every family member are also removed: the family is
+      // closed under the introducer-subtype walk (any type inheriting the
+      // target is already in it; any type a family member overrides is a
+      // supertype of the family), so an unrelated type is never a supertype
+      // such as an interface co-implemented by a family descendant, whose
+      // dispatch still reaches the family. Capped: a very common method name
+      // would fan out over the whole workspace, so past the cap the field is
+      // omitted and the pool keeps its conservative decline.
+      const fqnOf = (type: ApexSymbol) =>
+        Effect.gen(function* () {
+          return (
+            type.fqn ||
+            (yield* Effect.promise(() => svc.symbolManager.constructFQN(type)))
+          );
+        });
+      let unrelatedTypeFqns: string[] | undefined;
+      const sameNamed = (yield* Effect.promise(() =>
+        svc.symbolManager.findSymbolByName(req.methodName),
+      )).filter((m) => m.kind === SymbolKind.Method);
+      const declarers = new Map<string, ApexSymbol>();
+      for (const m of sameNamed) {
+        const owner = yield* Effect.promise(() =>
+          svc.symbolManager.getContainingType(m),
+        );
+        if (owner && inTypeSymbolGroup(owner)) declarers.set(owner.id, owner);
+      }
+      if (declarers.size > UNRELATED_DECLARER_CAP) {
+        getLogger().info(
+          () =>
+            `[RENAME] ResolveMethodRenameFamily: ${declarers.size} types ` +
+            `declare '${req.methodName}' (> ${UNRELATED_DECLARER_CAP}); ` +
+            'omitting unrelatedTypeFqns',
+        );
+      } else {
+        const candidates = new Map<string, ApexSymbol>(declarers);
+        for (const declarer of declarers.values()) {
+          const subs = yield* Effect.promise(() =>
+            svc.symbolManager.findSubtypes(declarer),
+          );
+          for (const sub of subs) {
+            if (inTypeSymbolGroup(sub)) candidates.set(sub.id, sub);
+          }
+        }
+        for (const member of family) candidates.delete(member.id);
+        if (!req.isStatic) {
+          for (const member of family) {
+            const supers = yield* Effect.promise(() =>
+              svc.symbolManager.findSupertypes(member),
+            );
+            for (const sup of supers) candidates.delete(sup.id);
+          }
+        }
+        const familyKeys = new Set(familyFqns.map((f) => f.toLowerCase()));
+        const out = new Set<string>();
+        for (const type of candidates.values()) {
+          const fqn = yield* fqnOf(type);
+          if (fqn && !familyKeys.has(fqn.toLowerCase())) out.add(fqn);
+        }
+        unrelatedTypeFqns = [...out];
+      }
 
       getLogger().info(
         () =>
@@ -481,7 +652,12 @@ export class RenameAssistService {
           `${overrideSites.length} override site(s)` +
           (targetArityAmbiguous ? ', arity-ambiguous' : ''),
       );
-      return { familyFqns, overrideSites, targetArityAmbiguous };
+      return {
+        familyFqns,
+        overrideSites,
+        targetArityAmbiguous,
+        ...(unrelatedTypeFqns ? { unrelatedTypeFqns } : {}),
+      };
     });
   }
 }

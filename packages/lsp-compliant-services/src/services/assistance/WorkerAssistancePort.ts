@@ -56,8 +56,18 @@ export interface ResolveMethodRenameFamilyParams {
 
 export interface ResolveMethodRenameFamilyResult {
   readonly familyFqns?: string[];
-  readonly overrideSites?: Array<{ typeFqn: string; fileUri: string }>;
+  readonly overrideSites?: Array<{
+    typeFqn: string;
+    fileUri: string;
+    /** The site's own raw parameter-type strings (its spelling may differ). */
+    signature?: string[];
+  }>;
   readonly targetArityAmbiguous?: boolean;
+  /**
+   * Types proven (on the complete graph) to bind a same-named method outside
+   * the family. Omitted when not proven (the pool then stays conservative).
+   */
+  readonly unrelatedTypeFqns?: string[];
 }
 
 export interface WorkerAssistancePort {

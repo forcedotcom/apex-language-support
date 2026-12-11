@@ -20,6 +20,7 @@
 import {
   CompilerService,
   FullSymbolCollectorListener,
+  ReferenceContext,
   SymbolKind,
   SymbolTable,
   findOccurrencesInFile,
@@ -136,10 +137,15 @@ const namespaceText = (symbol: ApexSymbol): string => {
   return symbol.namespace?.toString?.() ?? '';
 };
 
-const referenceOwnerIds = (reference: CursorReference): Set<string> => {
-  const ownerIds = new Set<string>();
+const leafName = (name: string): string =>
+  name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : name;
+
+/** The chain node before the selected member, or undefined for a head/non-chain. */
+const chainReceiver = (
+  reference: CursorReference,
+): SymbolReference | undefined => {
   const chain = reference._originalChainedRef?.chainNodes;
-  if (!chain?.length) return ownerIds;
+  if (!chain?.length) return undefined;
 
   const selected = reference._chainNode ?? reference;
   const selectedRange = selected.location.identifierRange;
@@ -153,8 +159,13 @@ const referenceOwnerIds = (reference: CursorReference): Set<string> => {
       range.endColumn === selectedRange.endColumn
     );
   });
-  if (index <= 0) return ownerIds;
-  const receiver = chain[index - 1];
+  return index <= 0 ? undefined : chain[index - 1];
+};
+
+const referenceOwnerIds = (reference: CursorReference): Set<string> => {
+  const ownerIds = new Set<string>();
+  const receiver = chainReceiver(reference);
+  if (!receiver) return ownerIds;
   if (receiver.resolvedTypeId) ownerIds.add(receiver.resolvedTypeId);
   if (receiver.resolvedSymbolId) ownerIds.add(receiver.resolvedSymbolId);
   return ownerIds;
@@ -194,9 +205,7 @@ async function resolveReferenceSymbol(
     if (exactFqn) return exactFqn;
   }
 
-  const leaf = reference.name.includes('.')
-    ? reference.name.slice(reference.name.lastIndexOf('.') + 1)
-    : reference.name;
+  const leaf = leafName(reference.name);
   let candidates = await svc.symbolManager.findSymbolByName(leaf);
 
   if (qualifiedName) {
@@ -228,21 +237,244 @@ async function resolveReferenceSymbol(
   return candidates.length === 1 ? candidates[0] : null;
 }
 
-/** Resolve a declaration or the exact parser reference under the cursor. */
-export async function resolveCursorSymbol(
+const TYPE_KINDS = new Set(['class', 'interface', 'enum']);
+
+const sameRange = (
+  a: OccurrenceRange | undefined,
+  b: OccurrenceRange | undefined,
+): boolean =>
+  !!a &&
+  !!b &&
+  a.startLine === b.startLine &&
+  a.startColumn === b.startColumn &&
+  a.endLine === b.endLine &&
+  a.endColumn === b.endColumn;
+
+/**
+ * Call-site arity of the selected METHOD_CALL reference (W-24093717). The
+ * parser records `argumentCount` on at least one of the duplicate references at
+ * the call token, or on the synthetic chain node behind it. Exactly one distinct value is the arity; none is unknown
+ * (`undefined`); conflicting values are ambiguous (`null`).
+ */
+function callArityAt(
+  references: readonly SymbolReference[],
+  selected: CursorReference,
+): number | null | undefined {
+  const range = selected.location.identifierRange;
+  const values = new Set<number>();
+  for (const ref of references as readonly CursorReference[]) {
+    if (!sameRange(ref.location?.identifierRange, range)) continue;
+    // `_originalChainedRef` is the WHOLE chain, whose argumentCount is the
+    // LAST call's, so it must never supply the arity of a member node.
+    for (const candidate of [ref, ref._chainNode]) {
+      if (typeof candidate?.argumentCount === 'number') {
+        values.add(candidate.argumentCount);
+      }
+    }
+  }
+  if (values.size > 1) return null;
+  return values.size === 1 ? [...values][0] : undefined;
+}
+
+/**
+ * True when a precise-resolver method guess is backed by a RESOLVED receiver
+ * type: the receiver's declared type (from its resolved variable/field/method
+ * symbol, or its own name for a type qualifier) names a loaded type that is, or
+ * inherits from, the guessed method's declaring type. An unknown receiver type
+ * makes the precise resolver guess any same-named method, so it is not
+ * trusted. A call with no chain receiver (implicit `this`) is accepted.
+ */
+async function receiverTypeBacksMethod(
+  svc: SymbolManagerHost,
+  references: readonly SymbolReference[],
+  selected: CursorReference,
+  method: ApexSymbol,
+): Promise<boolean> {
+  // The selected duplicate may not be the one carrying the chain; the chain
+  // holder is whichever reference at the same token has it.
+  const holder = (references as readonly CursorReference[]).find(
+    (ref) =>
+      ref._originalChainedRef &&
+      sameRange(
+        ref.location?.identifierRange,
+        selected.location.identifierRange,
+      ),
+  );
+  const receiver = chainReceiver(holder ?? selected);
+  if (!receiver) return true;
+  if (receiver.context === ReferenceContext.KEYWORD_USAGE) return true;
+  let typeName: string | undefined;
+  if (receiver.resolvedSymbolId) {
+    const symbol = await svc.symbolManager.getSymbol(receiver.resolvedSymbolId);
+    const typed = symbol as {
+      type?: { name?: string };
+      returnType?: { name?: string };
+    } | null;
+    typeName = typed?.type?.name ?? typed?.returnType?.name;
+  } else if (
+    receiver.context === ReferenceContext.CHAIN_STEP ||
+    receiver.context === ReferenceContext.CLASS_REFERENCE
+  ) {
+    typeName = receiver.name;
+  }
+  if (!typeName) return false;
+  const owner = await svc.symbolManager.getContainingType(method);
+  if (!owner) return false;
+  const receiverTypes = (
+    await svc.symbolManager.findSymbolByName(leafName(typeName))
+  ).filter((c) => TYPE_KINDS.has(String(c.kind).toLowerCase()));
+  for (const type of receiverTypes) {
+    if (type.id === owner.id) return true;
+    const supers = await svc.symbolManager.findSupertypes(type);
+    if (supers.some((t) => t.id === owner.id)) return true;
+  }
+  return false;
+}
+
+/**
+ * The resolver may bind a call to the first same-named method in the owning
+ * type regardless of call arity. Re-pick the overload whose parameter count
+ * equals the call's argument count: first among the declaring type's own
+ * overloads, then (when it has none of that arity) among its supertypes,
+ * transitively and nearest-first, so a call to an inherited overload binds the
+ * ancestor's method rather than the subtype's wrong-arity one. Several
+ * same-arity overloads at the chosen level return the first in declaration
+ * order (the data owner reports `targetArityAmbiguous`, so a rename of such an
+ * untyped call still declines). No same-arity method anywhere in the hierarchy
+ * returns null rather than a wrong overload.
+ */
+async function refineMethodByArity(
+  svc: SymbolManagerHost,
+  method: ApexSymbol,
+  arity: number | undefined,
+): Promise<ApexSymbol | null> {
+  if (arity === undefined || method.kind !== 'method') return method;
+  const parameterCount = (m: ApexSymbol): number =>
+    (m as { parameters?: unknown[] }).parameters?.length ?? 0;
+  if (parameterCount(method) === arity) return method;
+  const type = await svc.symbolManager.getContainingType(method);
+  if (!type) return null;
+  const sameName = (
+    await svc.symbolManager.findSymbolByName(method.name)
+  ).filter((c) => c.kind === 'method' && parameterCount(c) === arity);
+  if (sameName.length === 0) return null;
+  const owners = new Map<string, string | undefined>();
+  for (const candidate of sameName) {
+    owners.set(
+      candidate.id,
+      (await svc.symbolManager.getContainingType(candidate))?.id,
+    );
+  }
+  const hierarchy = [type, ...(await svc.symbolManager.findSupertypes(type))];
+  for (const level of hierarchy) {
+    const matches = sameName.filter((c) => owners.get(c.id) === level.id);
+    if (matches.length > 0) return matches[0];
+  }
+  return null;
+}
+
+/**
+ * Resolve a declaration or the exact parser reference under the cursor, and
+ * also return the exact reference that was selected (null for a declaration
+ * cursor or an ambiguous cursor) so callers that need the reference's token
+ * range do not repeat the reference lookup.
+ */
+export async function resolveCursorSymbolAndReference(
   svc: SymbolManagerHost,
   uri: string,
   position: ParserPosition,
+): Promise<{ symbol: ApexSymbol | null; reference: SymbolReference | null }> {
+  const resolved = await resolveCursorSymbolAndReferenceByIdentity(
+    svc,
+    uri,
+    position,
+  );
+  if (!resolved.symbol) return resolved;
+  const symbol = await disambiguateDuplicateId(
+    svc,
+    uri,
+    position,
+    resolved.symbol,
+  );
+  return symbol === resolved.symbol ? resolved : { ...resolved, symbol };
+}
+
+/**
+ * Member symbol ids for a nested type are built from the class-body block
+ * scope, not the full owner path, so two same-leaf nested types in one file
+ * (not compilable Apex, but accepted by the parser) give their same-named
+ * members IDENTICAL ids and an id lookup returns whichever came first. When a
+ * symbol's id is shared inside its own file, pick the duplicate the CURSOR
+ * actually denotes from parse ranges only: the one whose identifier token
+ * contains the cursor, else the one whose nearest enclosing type body does.
+ * Anything else, including a usage from another file, FAILS CLOSED (null) so
+ * no rename or reference is ever attributed to the wrong type.
+ */
+async function disambiguateDuplicateId(
+  svc: SymbolManagerHost,
+  uri: string,
+  position: ParserPosition,
+  symbol: ApexSymbol,
 ): Promise<ApexSymbol | null> {
+  const table = await svc.symbolManager.getSymbolTableForFile(symbol.fileUri);
+  if (!table) return symbol;
+  const duplicates = table.getAllSymbols().filter((s) => s.id === symbol.id);
+  if (duplicates.length <= 1) return symbol;
+  if (symbol.fileUri !== uri) return null;
+
+  const byDeclaration = duplicates.filter((s) =>
+    positionInRange(position, s.location?.identifierRange),
+  );
+  if (byDeclaration.length === 1) return byDeclaration[0];
+
+  const enclosingTypeBody = (s: ApexSymbol) => {
+    let parentId = s.parentId;
+    for (let hops = 0; parentId && hops < 50; hops++) {
+      const parent = table.getSymbolById(parentId);
+      if (!parent) return undefined;
+      if (TYPE_KINDS.has(String(parent.kind).toLowerCase())) {
+        return parent.location?.symbolRange;
+      }
+      parentId = parent.parentId;
+    }
+    return undefined;
+  };
+  const byOwner = duplicates.filter((s) =>
+    positionInRange(position, enclosingTypeBody(s)),
+  );
+  return byOwner.length === 1 ? byOwner[0] : null;
+}
+
+async function resolveCursorSymbolAndReferenceByIdentity(
+  svc: SymbolManagerHost,
+  uri: string,
+  position: ParserPosition,
+): Promise<{ symbol: ApexSymbol | null; reference: SymbolReference | null }> {
   const references = await svc.symbolManager.getReferencesAtPosition(
     uri,
     position,
   );
   const selected = exactCursorReference(references ?? [], position);
-  if (selected.ambiguous) return null;
+  if (selected.ambiguous) return { symbol: null, reference: null };
   if (selected.reference) {
-    const resolved = await resolveReferenceSymbol(svc, selected.reference);
-    if (resolved) return resolved;
+    const reference = selected.reference;
+    const isCall = reference.context === ReferenceContext.METHOD_CALL;
+    let arity: number | undefined;
+    if (isCall) {
+      const found = callArityAt(references ?? [], reference);
+      // Conflicting arities at the call token: stay ambiguous.
+      if (found === null) return { symbol: null, reference };
+      arity = found;
+    }
+    const finish = async (
+      symbol: ApexSymbol,
+    ): Promise<{ symbol: ApexSymbol | null; reference: SymbolReference }> => ({
+      symbol: isCall ? await refineMethodByArity(svc, symbol, arity) : symbol,
+      reference,
+    });
+
+    const resolved = await resolveReferenceSymbol(svc, reference);
+    if (resolved) return finish(resolved);
 
     // Some declaration tokens also carry a parser reference. Accept the
     // precise result only when its declaration range is the cursor token in
@@ -257,12 +489,48 @@ export async function resolveCursorSymbol(
       declaration?.fileUri === uri &&
       positionInRange(position, declaration.location?.identifierRange)
     ) {
-      return declaration;
+      return { symbol: declaration, reference };
     }
-    return null;
+    // A cross-file method call has no resolved id, and the by-name lookup is
+    // ambiguous across overloads. The precise resolver (the one hover uses)
+    // still finds the owning type's method from the symbol graph; accept it
+    // only as a method of the same name whose declaring type is backed by the
+    // receiver's RESOLVED type (an unknown receiver type makes it guess), then
+    // refine by call arity.
+    if (
+      isCall &&
+      declaration?.kind === 'method' &&
+      declaration.name.toLowerCase() ===
+        leafName(reference.name).toLowerCase() &&
+      (await receiverTypeBacksMethod(
+        svc,
+        references ?? [],
+        reference,
+        declaration,
+      ))
+    ) {
+      return finish(declaration);
+    }
+    return { symbol: null, reference };
   }
 
-  return svc.symbolManager.getSymbolAtPosition(uri, position, 'precise');
+  return {
+    symbol: await svc.symbolManager.getSymbolAtPosition(
+      uri,
+      position,
+      'precise',
+    ),
+    reference: null,
+  };
+}
+
+/** Resolve a declaration or the exact parser reference under the cursor. */
+export async function resolveCursorSymbol(
+  svc: SymbolManagerHost,
+  uri: string,
+  position: ParserPosition,
+): Promise<ApexSymbol | null> {
+  return (await resolveCursorSymbolAndReference(svc, uri, position)).symbol;
 }
 
 /**
@@ -580,9 +848,10 @@ function uniqueDeclarationRangeByOwningFqn(
  * (W-23631087). The graph symbol's `identifierRange` can span the field's TYPE
  * token under full ingestion (renaming `Integer` instead of the field), so the
  * declaration must come from the same parse findFieldOccurrences uses for usages.
- * When several same-named fields exist (nested/sibling types), the one whose
- * OWNING TYPE FQN matches `declaringTypeFqn` is chosen; ambiguity fails closed
- * to null so the caller declines.
+ * The OWNING TYPE FQN of the match is verified against `declaringTypeFqn` for
+ * every match, including a unique one; a field owned by a different type, or
+ * genuine ambiguity among same-named fields (nested/sibling types), fails
+ * closed to null so the caller declines.
  *
  * Exported for unit testing (the disambiguation logic is otherwise reachable
  * only through the full worker topology).
@@ -610,9 +879,9 @@ export function fieldDeclarationRangeFromParse(
     );
   });
   if (fields.length === 0) return null;
-  if (fields.length === 1) return fields[0].location!.identifierRange!;
-  // Same-named fields across nested/sibling types in one file — disambiguate by
-  // owning-type FQN; ambiguity fails closed (W-23631087 review).
+  // Every match set (including a single field) is verified against the owning
+  // type FQN: a unique same-named field owned by a DIFFERENT type must fail
+  // closed rather than be renamed (W-24133328).
   return uniqueDeclarationRangeByOwningFqn(table, fields, declaringTypeFqn);
 }
 
