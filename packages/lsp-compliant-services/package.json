@@ -173,7 +173,7 @@
     }
   },
   "dependencies": {
-    "@apexdevtools/apex-parser": "5.2.0",
+    "@apexdevtools/apex-parser": "5.3.0",
     "@salesforce/apex-lsp-parser-ast": "workspace:*",
     "@salesforce/apex-lsp-shared": "workspace:*",
     "antlr4": "4.13.2",
