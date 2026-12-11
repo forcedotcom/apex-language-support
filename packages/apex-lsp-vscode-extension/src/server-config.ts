@@ -23,7 +23,7 @@ import {
   getWorkerServerOutputChannel,
   createSafeOutputChannel,
 } from './logging';
-import { DEBUG_CONFIG, EXTENSION_CONSTANTS } from './constants';
+import { DEBUG_CONFIG } from './constants';
 import { ServerMode } from './utils/serverUtils';
 import {
   formattedError,
@@ -328,9 +328,6 @@ export const createClientOptions = (
       ...baseSelectors,
       ...getOrgArtifactSourceDocumentSelectors(),
     ],
-    synchronize: {
-      configurationSection: EXTENSION_CONSTANTS.APEX_LS_CONFIG_SECTION,
-    },
     outputChannel: rawChannel ? createSafeOutputChannel(rawChannel) : undefined,
     errorHandler: {
       error: handleClientError,

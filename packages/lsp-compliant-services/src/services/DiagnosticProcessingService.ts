@@ -371,16 +371,13 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         ) {
           this.queuePrerequisiteEnrichment(params.textDocument.uri);
         }
-        // Convert cached errors to diagnostics and enhance (with yielding)
-        const enhancedCachedDiagnostics = await Effect.runPromise(
-          this.enhanceDiagnosticsWithGraphAnalysisEffect(
-            cached.diagnostics,
-            params.textDocument.uri,
-          ),
-        );
+        // Graph analysis remains available through dependency/dependent actions
+        // and the graph surface. It is advisory rather than a source-correctness
+        // problem, so pull diagnostics contain only parser and validator results.
+        const cachedDiagnostics = cached.diagnostics;
 
         // Check for syntax errors in cached diagnostics
-        const cachedSyntaxErrors = enhancedCachedDiagnostics.filter(
+        const cachedSyntaxErrors = cachedDiagnostics.filter(
           (diagnostic) => diagnostic.code === 'SYNTAX_ERROR',
         );
         const hasCachedSyntaxErrors = cachedSyntaxErrors.length > 0;
@@ -425,7 +422,7 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
               `workspaceLoading=${isWorkspaceLoading()}, hasTable=${!!cachedTable}, ` +
               `symbolCollectionLevel=${cachedTable?.getDetailLevel() ?? 'none'}`,
           );
-          return enhancedCachedDiagnostics;
+          return cachedDiagnostics;
         }
 
         if (cachedTable) {
@@ -505,14 +502,14 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
 
           // Combine all diagnostics
           const allDiagnostics = [
-            ...enhancedCachedDiagnostics,
+            ...cachedDiagnostics,
             ...immediateResults,
             ...thoroughResults,
           ];
           return allDiagnostics;
         }
 
-        return enhancedCachedDiagnostics;
+        return cachedDiagnostics;
       }
 
       // Create a symbol collector listener
@@ -594,14 +591,6 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         this.queuePrerequisiteEnrichment(params.textDocument.uri);
       }
 
-      // Enhance diagnostics with cross-file analysis using ApexSymbolManager (with yielding)
-      const enhancedDiagnostics = await Effect.runPromise(
-        this.enhanceDiagnosticsWithGraphAnalysisEffect(
-          diagnostics,
-          params.textDocument.uri,
-        ),
-      );
-
       // Run semantic validation (skip when prerequisites incomplete to avoid false positives)
       // Wrap in try-catch to ensure syntax errors are still returned even if validators fail
       let validatorDiagnostics: Diagnostic[] = [];
@@ -628,7 +617,7 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
             `workspaceLoading=${isWorkspaceLoading()}, hasTable=${!!enrichedTable}, ` +
             `symbolCollectionLevel=${enrichedTable?.getDetailLevel() ?? 'none'}`,
         );
-        return enhancedDiagnostics;
+        return diagnostics;
       }
 
       if (enrichedTable) {
@@ -732,7 +721,7 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       }
 
       // Combine all diagnostics (syntax errors + validator diagnostics)
-      const allDiagnostics = [...enhancedDiagnostics, ...validatorDiagnostics];
+      const allDiagnostics = [...diagnostics, ...validatorDiagnostics];
 
       this.logger.debug(
         () =>
@@ -748,98 +737,6 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       );
       return [];
     }
-  }
-
-  /**
-   * Enhance diagnostics with cross-file analysis using ApexSymbolManager (Effect-based with yielding)
-   */
-  private enhanceDiagnosticsWithGraphAnalysisEffect(
-    diagnostics: Diagnostic[],
-    documentUri: string,
-  ): Effect.Effect<Diagnostic[], never, never> {
-    const self = this;
-    return Effect.gen(function* () {
-      try {
-        const enhancedDiagnostics = [...diagnostics];
-
-        // Get symbols from ApexSymbolManager for this file
-        const fileSymbols = yield* Effect.promise(() =>
-          self.symbolManager.findSymbolsInFile(documentUri),
-        );
-
-        if (fileSymbols.length === 0) {
-          return diagnostics; // Return original diagnostics if no graph data available
-        }
-
-        // Add cross-file dependency warnings (only for type-level symbols)
-        // Variable/Parameter symbols have no meaningful circular dependency - skip to avoid false positives
-        const batchSize = 50;
-        const typeLevelKinds = [
-          'class',
-          'interface',
-          'trigger',
-          'method',
-          'constructor',
-        ];
-        for (let i = 0; i < fileSymbols.length; i++) {
-          const symbol = fileSymbols[i];
-          if (!typeLevelKinds.includes(symbol.kind)) {
-            continue;
-          }
-          try {
-            const dependencyAnalysis = yield* Effect.promise(() =>
-              self.symbolManager.analyzeDependencies(symbol),
-            );
-
-            // Check for circular dependencies
-            if (dependencyAnalysis.circularDependencies.length > 0) {
-              const circularDepDiagnostic: Diagnostic = {
-                range: {
-                  start: { line: 0, character: 0 },
-                  end: { line: 0, character: 0 },
-                },
-                message: `Circular dependency detected for ${symbol.name}`,
-                severity: 2, // Warning
-                code: 'CIRCULAR_DEPENDENCY',
-                source: 'apex-symbol-manager',
-              };
-              enhancedDiagnostics.push(circularDepDiagnostic);
-            }
-
-            // Check for high impact symbols
-            if (dependencyAnalysis.impactScore > 0.8) {
-              const highImpactDiagnostic: Diagnostic = {
-                range: {
-                  start: { line: 0, character: 0 },
-                  end: { line: 0, character: 0 },
-                },
-                message: `High impact symbol: ${symbol.name} affects ${dependencyAnalysis.dependents.length} symbols`,
-                severity: 1, // Information
-                code: 'HIGH_IMPACT_SYMBOL',
-                source: 'apex-symbol-manager',
-              };
-              enhancedDiagnostics.push(highImpactDiagnostic);
-            }
-          } catch (error) {
-            self.logger.debug(
-              () => `Error analyzing symbol ${symbol.name}: ${error}`,
-            );
-          }
-
-          // Yield after every batchSize symbols
-          if ((i + 1) % batchSize === 0 && i + 1 < fileSymbols.length) {
-            yield* Effect.yieldNow;
-          }
-        }
-
-        return enhancedDiagnostics;
-      } catch (error) {
-        self.logger.debug(
-          () => `Error enhancing diagnostics with graph analysis: ${error}`,
-        );
-        return diagnostics; // Return original diagnostics on error
-      }
-    });
   }
 
   /**

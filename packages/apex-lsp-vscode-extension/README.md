@@ -179,6 +179,11 @@ Sets the server's operational mode:
 
 **Override**: Set `APEX_LS_MODE` environment variable to force a specific mode.
 
+The extension resolves server mode when it starts the language server and keeps
+that resolved value for the lifetime of the server, including later
+configuration updates. Restart the language server after changing this setting
+or `APEX_LS_MODE`.
+
 ---
 
 ### Comment Collection

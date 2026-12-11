@@ -129,13 +129,13 @@ The server already has finer per-file state through readiness latches, document 
 
 Impact: a workspace-wide `Ready` state can imply more certainty than the language server has for the active document.
 
-### 7. Some document diagnostics are analysis signals rather than correctness errors
+### 7. Graph-analysis signals are excluded from document diagnostics
 
-The diagnostic processor adds graph-derived circular-dependency warnings and high-impact informational diagnostics:
+Graph-derived circular-dependency warnings and high-impact informational messages are available through dependency/dependent actions and the graph surface, not pull diagnostics. `DiagnosticProcessingService` returns parser and validator results only:
 
-- `packages/lsp-compliant-services/src/services/DiagnosticProcessingService.ts:742-803`.
+- `packages/lsp-compliant-services/src/services/DiagnosticProcessingService.ts:371-739`.
 
-These can be useful in graph analysis, but are not necessarily source-correctness diagnostics. They can make the Problems view noisy and reduce trust in diagnostics.
+This keeps the Problems view focused on source-correctness findings and avoids graph-analysis noise.
 
 ## Target Model
 
@@ -227,9 +227,9 @@ Once equivalent event-driven readiness exists in local fallback mode, remove the
 
 ### 5. Separate correctness diagnostics from analysis output
 
-Move high-impact symbol messages out of normal document diagnostics. Prefer the graph view or a dedicated analysis surface.
+Completed: high-impact symbol messages are outside normal document diagnostics and remain available through the graph surface and dependency/dependent actions.
 
-Re-evaluate circular-dependency messages similarly. Keep them in Problems only if they represent an actionable parser- or symbol-backed language problem with a precise range.
+Circular-dependency messages are also excluded from Problems. Reintroduce either signal only if it becomes an actionable parser- or symbol-backed language problem with a precise range.
 
 ### 6. Report active-file semantic accuracy to the extension
 
@@ -264,7 +264,7 @@ Add end-to-end tests for the semantic state transition contract, not only unit t
 5. Deferred-reference draining after workspace batch ingestion invalidates diagnostics for dependent files.
 6. Missing Apex and SObject artifact installation invalidates relevant diagnostics.
 7. The active-editor status distinguishes workspace ingestion completion from semantic currentness for that document.
-8. Graph-analysis informational signals do not appear in Problems unless explicitly enabled as diagnostics.
+8. Regression coverage proves graph-analysis findings do not appear in pull diagnostics or invoke dependency analysis.
 
 ## Delivery Order
 
@@ -274,7 +274,7 @@ Add end-to-end tests for the semantic state transition contract, not only unit t
 4. Add explicit diagnostic freshness metadata to document state.
 5. Route diagnostic requests through deterministic readiness.
 6. Add active-file semantic status in the extension.
-7. Remove or gate non-correctness diagnostics.
+7. Completed: remove graph-analysis findings from pull diagnostics while retaining them on graph and dependency-analysis surfaces.
 
 The first two items validate the dropped queued-enrichment Effect and the resulting single diagnostic re-pull. The remaining work makes diagnostics and file-accuracy reporting durable as lazy loading, artifact resolution, and cross-file analysis continue to evolve.
 
