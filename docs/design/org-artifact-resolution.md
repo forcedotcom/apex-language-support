@@ -1,32 +1,44 @@
 # Org artifact resolution
 
 Missing-artifact resolution is workspace-first. When the workspace has no
-matching file, the desktop extension uses the current public surface of the
-Salesforce services extension:
+matching file, the desktop extension uses the Salesforce services extension API
+v2 `OrgMetadataCatalog`:
 
-- `MetadataDescribeService.describeCustomObject` supplies standard and custom
-  sObject describes.
-- `ConnectionService` supplies Tooling API queries for Apex class and trigger
-  source.
+- `find` resolves Apex classes and triggers to catalog document URIs.
+- `find` supplies standard and custom sObject describes.
 
-These calls are an interim provider, not a new server dependency. Searches are
-deduplicated while in flight and limited to four concurrent services requests.
-No result cache is retained by the adapter.
+The adapter activates the services extension as needed, obtains its v2 API, and
+provides its prebuilt dependencies to catalog effects. It is a client-side
+provider, not a server dependency. No result cache is retained by the adapter.
 
-## Temporary read-only VFS
+## Read-only catalog documents
 
-Org source is materialized under the `apex-org-artifact:` scheme. Apex classes
-and triggers retain their real `.cls` or `.trigger` bodies so normal parsing,
-hover, completion, and navigation work. The content provider is read-only and
-is cleared in place on target-org changes and extension deactivation. Switching
-orgs never restarts the language server. A generation token prevents a request
-that began against an old org from committing after a switch.
+Catalog artifacts use the read-only `sf-org-metadata:` scheme. Apex classes and
+triggers retain their real `.cls` or `.trigger` bodies so normal parsing, hover,
+completion, and navigation work. They are not written into the workspace.
 
-sObjects use the same VFS only as deterministic navigation targets. The server
-receives the describe payload and composes a native sObject symbol table; it
-does not compile the rendered document. Generated faux sObject `.cls` files are
-therefore no longer server inputs. Existing external generators are not changed
-by this feature.
+sObjects use catalog document URIs only as deterministic navigation targets. The
+server receives the describe payload and composes a native sObject symbol table;
+it does not compile the rendered document. Generated faux sObject `.cls` files
+are therefore no longer server inputs. Existing external generators are not
+changed by this feature. For each described sObject, the adapter queries its
+catalog children and assigns a field's `definitionTarget` to its matching,
+catalog-recorded `CustomField` document when available. A REST describe can
+list standard fields that do not have retrievable metadata source, so it does
+not by itself authorize a field-document URI. Fields without a matching child
+retain the parent sObject target.
+
+## Default-org changes
+
+The extension watches the API v2 `TargetOrgRef`. A change in org ID or username
+calls `workspace/executeCommand` with `apex.languageServer.evictUriScheme` and
+the registered `sf-org-metadata` scheme; no language-server restart.
+
+The server evicts catalog artifacts from storage, the symbol graph, and
+per-document caches. It identifies artifacts by the `sf-org-metadata:` URI or a
+symbol definition target using that scheme, so catalog-backed sObject symbols
+are also removed. Diagnostics refresh after eviction. The watcher is disposed
+when the language-server client stops.
 
 ## Boundaries and degradation
 
@@ -34,22 +46,16 @@ Only validated sObject describe payloads cross the selective parser boundary.
 Their serialized worker-wire representation is limited to 5 MiB. Invalid or
 oversized payloads preserve the existing not-found suppression behavior.
 
-With no active org, an unavailable services extension, failed authorization, or
-protected managed source, the client returns the existing suppressed result.
-The resolution coordinator deduplicates background diagnostics and blocking
-language-feature requests, so these outcomes do not create request loops.
+With no active default org, an unavailable services extension or API v2 catalog,
+failed authorization, or protected managed source, the client returns the
+existing suppressed result. The resolution coordinator deduplicates background
+diagnostics and blocking language-feature requests, so these outcomes do not
+create request loops.
 
 Telemetry records identifier type, outcome, duration, field count, serialized
 bytes, and sObject placeholder lifetime. A services-cache-hit attribute is
 included only if the services API exposes it. Object, field, org, namespace, and
 source names are never recorded.
-
-## Future provider migration
-
-When the planned `sf-org-data` APIs are available, replace only the
-client-side materialization/search provider. Keep the typed protocol, temporary
-VFS, native sObject symbol-table composition, suppression semantics, and
-org-switch lifecycle unchanged.
 
 An optional “pull org class into workspace” command is a separate follow-on. It
 must not turn automatic resolution into a workspace-writing operation.

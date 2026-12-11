@@ -6,7 +6,6 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import type { SalesforceVSCodeServicesApi } from '@salesforce/vscode-services';
 import type {
   MissingArtifactPayload,
   WireIdentifierSpec,
@@ -21,7 +20,10 @@ import { Data } from 'effect';
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import { runWithExtensionTracing } from '../observability/extensionTracing';
-import { getSalesforceServicesExtension } from './salesforce-services-extension';
+import {
+  getSalesforceServicesExtension,
+  getServicesApi,
+} from './salesforce-services-extension';
 
 type CatalogReference = { readonly type: string; readonly fullName: string };
 
@@ -47,7 +49,7 @@ type CatalogSObjectResult = {
       readonly label: string;
       readonly type: string;
       readonly referenceTo: readonly string[];
-      readonly relationshipName?: string;
+      readonly relationshipName?: string | null;
       readonly nillable: boolean;
       readonly length?: number;
       readonly precision?: number;
@@ -61,14 +63,37 @@ type CatalogResult =
   | CatalogSObjectResult
   | { readonly _tag: 'not-found'; readonly reference: CatalogReference };
 
+interface OrgMetadataCatalogService {
+  readonly find: (query: {
+    readonly evidence: readonly CatalogReference[];
+    readonly resultKinds: readonly ('component' | 'sobject')[];
+  }) => Effect.Effect<readonly CatalogResult[], unknown, unknown>;
+  readonly getChildren?: (
+    reference: CatalogReference,
+  ) => Effect.Effect<readonly CatalogChildEntry[], unknown, unknown>;
+}
+
+type CatalogChildEntry = {
+  readonly kind: 'component' | 'folder' | 'type';
+  readonly reference: CatalogReference;
+  readonly documentUri: { readonly toString: () => string };
+  readonly workspaceUri?: { readonly toString: () => string };
+};
+
+interface CatalogLookup {
+  readonly results: readonly CatalogResult[];
+  readonly children: readonly CatalogChildEntry[];
+}
+
 export interface OrgMetadataCatalogServicesApi {
-  readonly services: {
-    readonly prebuiltServicesDependencies: Context.Context<unknown>;
-    readonly OrgMetadataCatalog?: {
-      readonly find?: (query: {
-        readonly evidence: readonly CatalogReference[];
-        readonly resultKinds: readonly ('component' | 'sobject')[];
-      }) => Effect.Effect<readonly CatalogResult[], unknown, unknown>;
+  readonly v2: {
+    readonly services: {
+      readonly prebuiltServicesDependencies: Context.Context<unknown>;
+      readonly OrgMetadataCatalog?: Effect.Effect<
+        OrgMetadataCatalogService,
+        never,
+        unknown
+      >;
     };
   };
 }
@@ -80,29 +105,20 @@ export interface ServicesApiProvider {
   >;
 }
 
-export const narrowServicesApi = (
-  api: SalesforceVSCodeServicesApi,
-): OrgMetadataCatalogServicesApi =>
-  api as unknown as OrgMetadataCatalogServicesApi;
-
-export const vscodeServicesApiProvider: ServicesApiProvider = {
+export const vscodeServicesApiProvider: {
+  readonly getServicesApi: () => Effect.Effect<
+    OrgMetadataCatalogServicesApi,
+    unknown
+  >;
+} = {
   getServicesApi: () =>
-    Effect.gen(function* () {
-      const extension = yield* Effect.sync(getSalesforceServicesExtension);
-      if (!extension) {
-        return yield* new OrgMetadataCatalogUnavailableError(
-          { message: 'Salesforce services extension is not installed' },
-        );
-      }
-      const api = extension.isActive
-        ? extension.exports
-        : yield* Effect.tryPromise(() => extension.activate());
-      return narrowServicesApi(api);
-    }),
+    getServicesApi() as Effect.Effect<OrgMetadataCatalogServicesApi, unknown>,
 };
 
 /** Adapts parser-owned evidence to the published Services catalog API. */
 export class OrgMetadataCatalogAdapter {
+  private readonly inFlightFinds = new Map<string, Promise<CatalogLookup>>();
+
   constructor(
     private readonly provider: ServicesApiProvider = vscodeServicesApiProvider,
   ) {}
@@ -115,28 +131,32 @@ export class OrgMetadataCatalogAdapter {
     identifiers: readonly WireIdentifierSpec[],
   ): Promise<ReadonlyMap<string, WorkspaceArtifactResolution>> {
     const results = await this.find(identifiers);
-    const components = componentResults(results);
+    const components = componentResults(results.results);
     const resolutions: [string, WorkspaceArtifactResolution][] = [];
     for (const identifier of identifiers) {
       const reference = evidenceForIdentifier(identifier);
       const component = components.get(referenceKey(reference));
-      if (!component?.entry.workspaceUri) continue;
       const key = workspaceKey(identifier);
-      const sobject = findSObject(results, reference);
-      resolutions.push(
-        sobject
-          ? [
-              key,
-              {
-                kind: 'sobject',
-                artifact: toSObjectPayload(sobject, component),
-              },
-            ]
-          : [
-              key,
-              { kind: 'source', uri: component.entry.workspaceUri.toString() },
-            ],
-      );
+      const sobject = findSObject(results.results, reference);
+      // A catalog describe is self-contained and valid for both workspace and
+      // org-only SObjects. Do not discard it merely because the object has no
+      // workspace source: doing so makes the resolver issue a second catalog
+      // lookup in its org fallback, which can make Services materialize the
+      // same remote metadata twice.
+      if (sobject && component) {
+        resolutions.push([
+          key,
+          {
+            kind: 'sobject',
+            artifact: toSObjectPayload(sobject, component, results.children),
+          },
+        ]);
+      } else if (component?.entry.workspaceUri) {
+        resolutions.push([
+          key,
+          { kind: 'source', uri: component.entry.workspaceUri.toString() },
+        ]);
+      }
     }
     return new Map(resolutions);
   }
@@ -157,24 +177,67 @@ export class OrgMetadataCatalogAdapter {
     );
   }
 
-  private async find(
+  private find(
     identifiers: readonly WireIdentifierSpec[],
-  ): Promise<readonly CatalogResult[]> {
+  ): Promise<CatalogLookup> {
+    const key = catalogFindKey(identifiers);
+    const inFlight = this.inFlightFinds.get(key);
+    if (inFlight) return inFlight;
+
+    const find = this.findFromCatalog(identifiers);
+    this.inFlightFinds.set(key, find);
+    void find.then(
+      () => {
+        if (this.inFlightFinds.get(key) === find) {
+          this.inFlightFinds.delete(key);
+        }
+      },
+      () => {
+        if (this.inFlightFinds.get(key) === find) {
+          this.inFlightFinds.delete(key);
+        }
+      },
+    );
+    return find;
+  }
+
+  private async findFromCatalog(
+    identifiers: readonly WireIdentifierSpec[],
+  ): Promise<CatalogLookup> {
     const api = await Effect.runPromise(this.provider.getServicesApi());
-    const find = api.services.OrgMetadataCatalog?.find;
-    if (!find) {
+    const services = api.v2.services;
+    const catalog = services.OrgMetadataCatalog;
+    if (!catalog) {
       throw new OrgMetadataCatalogUnavailableError({
         message: 'OrgMetadataCatalog.find is unavailable',
       });
     }
-    const catalogFind = find({
-      evidence: identifiers.map(evidenceForIdentifier),
-      resultKinds: ['component', 'sobject'],
-    }).pipe(
+    // OrgMetadataCatalog is an Effect context-service tag, not its service
+    // value. Yield it from the SDK's prebuilt context before calling `find`.
+    const catalogFind = Effect.flatMap(catalog, (service) =>
+      Effect.gen(function* () {
+        const results = yield* service.find({
+          evidence: identifiers.map(evidenceForIdentifier),
+          resultKinds: ['component', 'sobject'],
+        });
+        const references = sObjectComponentReferences(results);
+        const children = service.getChildren
+          ? yield* Effect.forEach(
+              references,
+              (reference) =>
+                service.getChildren!(reference).pipe(
+                  Effect.catch(() => Effect.succeed([])),
+                ),
+              { concurrency: 'unbounded' },
+            ).pipe(Effect.map((entries) => entries.flat()))
+          : [];
+        return { results, children } satisfies CatalogLookup;
+      }),
+    ).pipe(
       Effect.provide(
-        api.services.prebuiltServicesDependencies as Context.Context<never>,
+        services.prebuiltServicesDependencies as Context.Context<never>,
       ),
-    ) as Effect.Effect<readonly CatalogResult[], unknown, never>;
+    ) as unknown as Effect.Effect<CatalogLookup, unknown, never>;
     const tracedCatalogFind = Effect.annotateCurrentSpan({
       evidenceCount: identifiers.length,
       metadataTypeCount: new Set(
@@ -219,6 +282,14 @@ function evidenceForIdentifier(
   };
 }
 
+function catalogFindKey(identifiers: readonly WireIdentifierSpec[]): string {
+  return identifiers
+    .map(evidenceForIdentifier)
+    .map(referenceKey)
+    .sort()
+    .join('|');
+}
+
 function identifierForRequest(request: OrgArtifactRequest): WireIdentifierSpec {
   return { name: request.name, identifierType: request.kind };
 }
@@ -248,14 +319,19 @@ function findSObject(
 
 function toSearchResult(
   request: OrgArtifactRequest,
-  results: readonly CatalogResult[],
+  lookup: CatalogLookup,
 ): OrgArtifactSearchResult {
   const reference = evidenceForIdentifier(identifierForRequest(request));
-  const component = componentResults(results).get(referenceKey(reference));
+  const component = componentResults(lookup.results).get(
+    referenceKey(reference),
+  );
   if (request.kind === 'sobject') {
-    const sobject = findSObject(results, reference);
+    const sobject = findSObject(lookup.results, reference);
     return sobject && component
-      ? toSObjectSearchResult(request, toSObjectPayload(sobject, component))
+      ? toSObjectSearchResult(
+          request,
+          toSObjectPayload(sobject, component, lookup.children),
+        )
       : notFoundResult(request);
   }
   return component
@@ -280,6 +356,7 @@ function toSObjectSearchResult(
 function toSObjectPayload(
   result: CatalogSObjectResult,
   component: CatalogComponentResult,
+  children: readonly CatalogChildEntry[],
 ): MissingArtifactPayload {
   const uri = (
     component.entry.workspaceUri ?? component.entry.documentUri
@@ -292,11 +369,47 @@ function toSObjectPayload(
       ...result.description,
       labelPlural: result.description.label,
       definitionTarget,
-      fields: result.description.fields.map((field) => ({
-        ...field,
-        definitionTarget,
-      })),
+      fields: result.description.fields.map(
+        ({ relationshipName, ...field }) => ({
+          ...field,
+          ...(relationshipName ? { relationshipName } : {}),
+          definitionTarget:
+            definitionTargetForField(result.reference, field.name, children) ??
+            definitionTarget,
+        }),
+      ),
     },
+  };
+}
+
+function sObjectComponentReferences(
+  results: readonly CatalogResult[],
+): readonly CatalogReference[] {
+  const components = componentResults(results);
+  return results.flatMap((result) =>
+    result._tag === 'sobject' && components.has(referenceKey(result.reference))
+      ? [result.reference]
+      : [],
+  );
+}
+
+function definitionTargetForField(
+  sobject: CatalogReference,
+  fieldName: string,
+  children: readonly CatalogChildEntry[],
+): { readonly uri: string } | undefined {
+  const fieldReference: CatalogReference = {
+    type: 'CustomField',
+    fullName: `${sobject.fullName}.${fieldName}`,
+  };
+  const child = children.find(
+    (candidate) =>
+      candidate.kind === 'component' &&
+      referenceKey(candidate.reference) === referenceKey(fieldReference),
+  );
+  if (!child) return undefined;
+  return {
+    uri: (child.workspaceUri ?? child.documentUri).toString(),
   };
 }
 
