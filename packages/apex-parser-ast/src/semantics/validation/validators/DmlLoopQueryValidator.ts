@@ -7,10 +7,7 @@
  */
 
 import { Effect } from 'effect';
-import { CommonTokenStream } from 'antlr4';
 import {
-  ApexParser,
-  ApexParserFactory,
   ApexParseTreeWalker,
   CompilationUnitContext,
   TriggerUnitContext,
@@ -35,6 +32,7 @@ import { localizeTyped } from '../../../i18n/messageInstance';
 import { ErrorCodes } from '../../../generated/ErrorCodes';
 import { BaseApexParserListener } from '../../../parser/listeners/BaseApexParserListener';
 import type { ParserRuleContext } from 'antlr4';
+import { parseApexSource } from '../../../parser/apexSourceParse';
 
 function parserIdentifierText(ctx: { start?: { text?: string } }): string {
   return ctx.start?.text?.toLowerCase() ?? '';
@@ -208,25 +206,9 @@ export const DmlLoopQueryValidator: Validator = {
         if (options.parseTree) {
           parseTree = options.parseTree;
         } else {
-          const isTrigger = fileUri.endsWith('.trigger');
-          const isAnonymous = fileUri.endsWith('.apex');
-          const contentToParse = isAnonymous
-            ? `{${sourceContent}}`
-            : sourceContent;
-
-          const lexer = ApexParserFactory.createLexer(contentToParse);
-          const tokenStream = new CommonTokenStream(lexer);
-          const parser = new ApexParser(tokenStream);
-          parser.removeErrorListeners();
-          lexer.removeErrorListeners();
-
-          if (isTrigger) {
-            parseTree = parser.triggerUnit();
-          } else if (isAnonymous) {
-            parseTree = parser.block();
-          } else {
-            parseTree = parser.compilationUnit();
-          }
+          parseTree = parseApexSource(sourceContent, fileUri, {
+            suppressErrorListeners: true,
+          });
         }
 
         const listener = new LoopWithQueryListener();
