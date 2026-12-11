@@ -88,6 +88,121 @@ describe('DocumentStateCache', () => {
     });
   });
 
+  describe('diagnostic freshness', () => {
+    const uri = 'file:///freshness.cls';
+
+    const addParserState = (version = 1) => {
+      cache.merge(uri, {
+        diagnostics: [],
+        documentVersion: version,
+        documentLength: 10,
+      });
+      expect(
+        cache.recordDiagnosticState(
+          uri,
+          {
+            sourceVersion: version,
+            completeness: 'parser',
+            outstandingPrerequisites: ['symbol-enrichment'],
+            invalidationReason: 'prerequisite-pending',
+          },
+          [],
+        ),
+      ).toBe(true);
+    };
+
+    it('returns semantic diagnostics only for the matching source and graph revision', () => {
+      addParserState();
+      expect(cache.recordSemanticDiagnostics(uri, 1, 4, [])).toBe(true);
+
+      expect(cache.getFreshSemanticDiagnostics(uri, 1, 4)).toEqual([]);
+      expect(cache.getFreshSemanticDiagnostics(uri, 1, 5)).toBeNull();
+      expect(cache.getFreshSemanticDiagnostics(uri, 2, 4)).toBeNull();
+    });
+
+    it('rejects a stale semantic completion after a newer graph result', () => {
+      addParserState();
+      expect(cache.recordSemanticDiagnostics(uri, 1, 5, [])).toBe(true);
+
+      expect(cache.recordSemanticDiagnostics(uri, 1, 4, [])).toBe(false);
+      expect(
+        cache.getCurrentState(uri)?.diagnosticState?.semanticGraphRevision,
+      ).toBe(5);
+    });
+
+    it('clears semantic diagnostics when newer source text is merged', () => {
+      addParserState();
+      expect(cache.recordSemanticDiagnostics(uri, 1, 2, [])).toBe(true);
+
+      cache.merge(uri, { documentVersion: 2, documentLength: 12 });
+
+      expect(cache.getCurrentState(uri)?.semanticDiagnostics).toBeUndefined();
+      expect(cache.getCurrentState(uri)?.diagnosticState).toBeUndefined();
+    });
+
+    it('does not relabel prior parser diagnostics after a metadata-only version merge', async () => {
+      const diagnostics = [
+        {
+          range: {
+            start: { line: 0, character: 0 },
+            end: { line: 0, character: 1 },
+          },
+          message: 'Syntax error from version 1',
+        },
+      ];
+      cache.merge(uri, {
+        diagnostics,
+        documentVersion: 1,
+        documentLength: 10,
+      });
+
+      cache.merge(uri, { documentVersion: 2, documentLength: 12 });
+
+      expect(cache.getDiagnostics(uri, 2)).toBeNull();
+      await expect(cache.waitForDiagnostics(uri, 2, 0)).resolves.toBeNull();
+    });
+
+    it('does not let an older document-state merge replace current source', () => {
+      cache.merge(uri, { documentVersion: 2, documentLength: 12 });
+      cache.merge(uri, { documentVersion: 1, documentLength: 10 });
+
+      expect(cache.getCurrentState(uri)?.documentVersion).toBe(2);
+    });
+
+    it('resolves an event-driven diagnostic waiter for the matching source version', async () => {
+      const pending = cache.waitForDiagnostics(uri, 1, 1_000);
+
+      cache.merge(uri, {
+        diagnostics: [],
+        documentVersion: 1,
+        documentLength: 10,
+      });
+
+      await expect(pending).resolves.toEqual({
+        diagnostics: [],
+        diagnosticState: undefined,
+      });
+    });
+
+    it('does not resolve a diagnostic waiter with another source version', async () => {
+      vi.useFakeTimers();
+      try {
+        const pending = cache.waitForDiagnostics(uri, 2, 100);
+
+        cache.merge(uri, {
+          diagnostics: [],
+          documentVersion: 1,
+          documentLength: 10,
+        });
+        await vi.advanceTimersByTimeAsync(100);
+
+        await expect(pending).resolves.toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   describe('LRU eviction', () => {
     it('should evict oldest entry when cache is full', () => {
       const maxSize = 3;

@@ -2,6 +2,7 @@
 public with sharing class RenameTypeFileUser {
     public Integer build() {
         RenameTypeFileSubject made = new RenameTypeFileSubject(3);
-        return made.size;
+        RenameTypeFileSubject typed = new RenameTypeFileSubject(Account.sObjectType);
+        return made.size + typed.size;
     }
 }

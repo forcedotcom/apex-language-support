@@ -35,6 +35,24 @@ A unified cache stores parse results keyed by document URI and version:
 - **LRU eviction**: Least recently used entries are evicted when the cache is full.
 - **Type-safe retrieval**: Specialized getter methods for symbol tables and folding ranges.
 
+### Diagnostic Freshness
+
+The cache keeps parser diagnostics separate from thorough semantic diagnostics.
+`diagnosticState` records the document version, parser diagnostic revision, semantic
+graph revision (when complete), completeness, and any known prerequisite state.
+
+- Parser diagnostics remain available while semantic enrichment is pending.
+- A result is marked `parser`, `partial`, `complete`, or `blocked`; incomplete
+  results are never treated as complete semantic diagnostics.
+- Cached semantic diagnostics are reused only when both the document version and
+  semantic graph revision match the current request.
+- Every newer document version invalidates both parser and semantic diagnostics.
+  In particular, a metadata-only lifecycle merge cannot relabel diagnostics from
+  prior source text as diagnostics for the new version.
+- An older source or graph completion cannot replace a newer cached state.
+- Local diagnostic requests await the exact parser snapshot through an
+  event-driven URI-and-version waiter rather than polling the cache.
+
 The following services automatically benefit from caching:
 
 - **DocumentProcessingService**: Handles `didOpen` and `didChange` events

@@ -142,6 +142,10 @@ export class QuerySymbolSubset extends Schema.TaggedClass<QuerySymbolSubset>()(
       Schema.String,
       Schema.Literals(['public-api', 'protected', 'private', 'full']),
     ),
+    /** Authoritative data-owner graph revision for each returned URI. */
+    graphRevisions: Schema.optional(
+      Schema.Record(Schema.String, Schema.Number),
+    ),
   });
   static readonly failure = Schema.Struct({
     _tag: Schema.Literal('QuerySymbolSubsetError'),

@@ -184,6 +184,7 @@ describe('Server Config Module', () => {
     // Mock workspace configuration
     vi.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({
       get: vi.fn().mockReturnValue('off'),
+      inspect: vi.fn(),
     } as unknown as vscode.WorkspaceConfiguration);
 
     // Mock vscode.workspace.createFileSystemWatcher
@@ -284,6 +285,16 @@ describe('Server Config Module', () => {
       // Should use extension mode (development)
       expect(getRunApexLsMode(serverOptions)).toBe('development');
       expect(getDebugApexLsMode(serverOptions)).toBe('development');
+    });
+
+    it('does not let the contributed production default override a development host', () => {
+      vi.stubEnv('APEX_LS_MODE', undefined);
+      vi.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({
+        get: vi.fn(() => 'production'),
+        inspect: vi.fn(() => ({ defaultValue: 'production' })),
+      } as unknown as vscode.WorkspaceConfiguration);
+
+      expect(determineServerMode(mockContext)).toBe('development');
     });
 
     it('should map Test extension mode to development server mode', () => {
@@ -479,6 +490,7 @@ describe('Server Config Module', () => {
           }
           return 'off';
         }),
+        inspect: vi.fn(() => ({ workspaceValue: 'development' })),
       } as unknown as vscode.WorkspaceConfiguration);
 
       const serverMode = determineServerMode(prodContext);
@@ -500,6 +512,7 @@ describe('Server Config Module', () => {
           }
           return 'off';
         }),
+        inspect: vi.fn(() => ({ workspaceValue: 'development' })),
       } as unknown as vscode.WorkspaceConfiguration);
 
       const serverMode = determineServerMode(mockContext);
