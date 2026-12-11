@@ -32,7 +32,7 @@ const isValidServerMode = (mode: string): mode is ServerMode =>
  *
  * Priority order:
  * 1. APEX_LS_MODE environment variable (if valid)
- * 2. Workspace settings (apex.environment.serverMode)
+ * 2. Explicit user or workspace settings (apex.environment.serverMode)
  * 3. Extension mode (development/test vs production)
  *
  * @param context - VS Code extension context
@@ -60,9 +60,18 @@ export const determineServerMode = (
     );
   }
 
-  // Check workspace settings for server mode
+  // `get()` returns the contributed default (`production`) even when no user
+  // or workspace setting exists. Inspect the configuration so that default
+  // does not override the development extension host launched by F5.
   const config = vscode.workspace.getConfiguration('apex');
-  const settingsServerMode = config.get<string>('environment.serverMode');
+  const modeSetting = config.inspect<string>('environment.serverMode');
+  const settingsServerMode =
+    modeSetting?.workspaceFolderLanguageValue ??
+    modeSetting?.workspaceLanguageValue ??
+    modeSetting?.globalLanguageValue ??
+    modeSetting?.workspaceFolderValue ??
+    modeSetting?.workspaceValue ??
+    modeSetting?.globalValue;
   if (settingsServerMode) {
     if (isValidServerMode(settingsServerMode)) {
       logToOutputChannel(
