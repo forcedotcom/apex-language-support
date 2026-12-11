@@ -598,6 +598,7 @@ describe('Apex Language Server Browser - LCSAdapter Integration', () => {
       getClientCapabilities: vi.fn().mockReturnValue(undefined),
       setConnection: vi.fn(),
       syncCapabilitiesWithSettings: vi.fn(),
+      shouldSuppressDefaultAllow: vi.fn().mockReturnValue(false),
       getSettingsManager: vi.fn().mockReturnValue({}),
       getCapabilitiesManager: vi.fn().mockReturnValue({
         getMode: vi.fn().mockReturnValue('production'),
@@ -893,6 +894,15 @@ describe('Apex Language Server Browser - LCSAdapter Integration', () => {
 
       // Verify dispatch was called (fire-and-forget, so no await)
       expect(mockDispatchProcessOnOpenDocument).toHaveBeenCalledWith(event);
+      expect(mockConnection.sendNotification).toHaveBeenCalledWith(
+        'apex/documentSemanticState',
+        expect.objectContaining({
+          uri: event.document.uri,
+          documentVersion: event.document.version,
+          lifecycleStage: 'compiling',
+          currentness: 'current',
+        }),
+      );
     });
 
     it('should dispatch document open for processing (fire-and-forget)', () => {

@@ -16,13 +16,14 @@ import {
 } from '../../src/methods/ApexCustomMethods';
 import { DEVELOPMENT_CAPABILITIES } from '../../src/capabilities/ApexLanguageServerCapabilities';
 
-/** The 13 canonical method strings, exactly as specified by the WI table. */
+/** The canonical custom Apex method strings. */
 const EXPECTED_METHOD_STRINGS = [
   'apex/findMissingArtifact',
   'apex/requestWorkspaceLoad',
   'apex/sendWorkspaceBatch',
   'apex/processWorkspaceBatches',
   'apex/workspaceIngestionComplete',
+  'apex/documentSemanticState',
   'apex/workspaceLoadComplete',
   'apex/workspaceLoadFailed',
   'apex/queueState',
@@ -36,11 +37,11 @@ const EXPECTED_METHOD_STRINGS = [
 const descriptors: ApexMethodDescriptor[] = Object.values(APEX_METHODS);
 
 describe('APEX_METHODS registry', () => {
-  it('contains exactly the 13 expected method strings, no extras', () => {
+  it('contains exactly the expected method strings, no extras', () => {
     const actual = descriptors.map((d) => d.method).sort();
     const expected = [...EXPECTED_METHOD_STRINGS].sort();
     expect(actual).toEqual(expected);
-    expect(descriptors).toHaveLength(13);
+    expect(descriptors).toHaveLength(14);
   });
 
   describe('per-method direction / kind / devModeOnly / capabilityKey', () => {
@@ -89,6 +90,14 @@ describe('APEX_METHODS registry', () => {
         direction: 'serverToClient',
         kind: 'notification',
         devModeOnly: false,
+      },
+      {
+        id: 'documentSemanticState',
+        method: 'apex/documentSemanticState',
+        direction: 'serverToClient',
+        kind: 'notification',
+        devModeOnly: false,
+        capabilityKey: 'documentSemanticStateProvider',
       },
       {
         id: 'workspaceLoadComplete',
@@ -165,7 +174,7 @@ describe('APEX_METHODS registry', () => {
   });
 
   describe('direction discipline', () => {
-    it('serverToClient set is exactly the 4 expected methods', () => {
+    it('serverToClient set includes document semantic state', () => {
       const serverToClient = descriptors
         .filter((d) => d.direction === 'serverToClient')
         .map((d) => d.method)
@@ -173,12 +182,13 @@ describe('APEX_METHODS registry', () => {
       expect(serverToClient).toEqual(
         [
           'apex/findMissingArtifact',
+          'apex/documentSemanticState',
           'apex/requestWorkspaceLoad',
           'apex/workspaceIngestionComplete',
           'apex/queueStateChanged',
         ].sort(),
       );
-      expect(serverToClient).toHaveLength(4);
+      expect(serverToClient).toHaveLength(5);
     });
 
     it('workspaceLoadComplete and workspaceLoadFailed are clientToServer (regression guard)', () => {
@@ -190,14 +200,14 @@ describe('APEX_METHODS registry', () => {
   });
 
   describe('capabilityKey discipline', () => {
-    it('exactly 4 entries carry a capabilityKey', () => {
+    it('exactly 5 entries carry a capabilityKey', () => {
       const withCapability = descriptors.filter(
         (d) => d.capabilityKey !== undefined,
       );
-      expect(withCapability).toHaveLength(4);
+      expect(withCapability).toHaveLength(5);
     });
 
-    it('only findMissingArtifact and the three profiling ids have a capabilityKey', () => {
+    it('only explicitly capability-gated methods have a capabilityKey', () => {
       expect(APEX_METHODS.findMissingArtifact.capabilityKey).toBe(
         'findMissingArtifactProvider',
       );
@@ -209,6 +219,9 @@ describe('APEX_METHODS registry', () => {
       );
       expect(APEX_METHODS.profilingStatus.capabilityKey).toBe(
         'profilingProvider',
+      );
+      expect(APEX_METHODS.documentSemanticState.capabilityKey).toBe(
+        'documentSemanticStateProvider',
       );
 
       const idsWithoutCapability: ApexMethodId[] = [

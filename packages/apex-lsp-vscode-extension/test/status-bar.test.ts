@@ -13,6 +13,8 @@ import * as vscode from 'vscode';
 import {
   createApexLanguageStatusActions,
   createApexServerStatusItem,
+  createApexDocumentSemanticStatusItem,
+  updateApexDocumentSemanticStatus,
   updateApexServerStatusStarting,
   updateApexServerStatusReady,
   updateApexServerStatusStopped,
@@ -98,6 +100,88 @@ describe('Apex Server Status LanguageStatusItem', () => {
     expect(mockStatusItem.detail).toContain('error');
     expect(mockStatusItem.severity).toBe(vscode.LanguageStatusSeverity.Error);
     expect(mockStatusItem.busy).toBe(false);
+  });
+});
+
+describe('Apex active-file semantic LanguageStatusItem', () => {
+  let mockContext: vscode.ExtensionContext;
+  let mockStatusItem: any;
+  let activeEditorListener:
+    ((editor: vscode.TextEditor | undefined) => void) | undefined;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockStatusItem = {
+      name: '',
+      text: '',
+      detail: '',
+      busy: false,
+      severity: vscode.LanguageStatusSeverity.Information,
+      dispose: vi.fn(),
+    };
+    vi.spyOn(vscode.languages, 'createLanguageStatusItem').mockReturnValue(
+      mockStatusItem,
+    );
+    vi.spyOn(vscode.window, 'onDidChangeActiveTextEditor').mockImplementation(
+      (listener) => {
+        activeEditorListener = listener;
+        return { dispose: vi.fn() };
+      },
+    );
+    mockContext = { subscriptions: [] } as unknown as vscode.ExtensionContext;
+  });
+
+  it('renders parser-current separately from workspace readiness', () => {
+    createApexDocumentSemanticStatusItem(mockContext);
+    updateApexDocumentSemanticStatus({
+      uri: 'file:///classes/Example.cls',
+      documentVersion: 2,
+      lifecycleStage: 'parser-current',
+      detailLevel: 'private',
+      currentness: 'current',
+      unresolvedPrerequisites: ['symbol-enrichment'],
+    });
+
+    expect(mockStatusItem.text).toContain('Syntax checked');
+    expect(mockStatusItem.detail).toContain('symbol-enrichment');
+    expect(mockStatusItem.busy).toBe(true);
+  });
+
+  it('renders a semantically current active file', () => {
+    createApexDocumentSemanticStatusItem(mockContext);
+    updateApexDocumentSemanticStatus({
+      uri: 'file:///classes/Example.cls',
+      documentVersion: 2,
+      lifecycleStage: 'semantically-current',
+      detailLevel: 'full',
+      currentness: 'current',
+      unresolvedPrerequisites: [],
+    });
+
+    expect(mockStatusItem.text).toContain('Semantically current');
+    expect(mockStatusItem.busy).toBe(false);
+  });
+
+  it('resets when the next active editor has no server-owned state', () => {
+    createApexDocumentSemanticStatusItem(mockContext);
+    updateApexDocumentSemanticStatus({
+      uri: 'file:///classes/Analyzed.cls',
+      documentVersion: 2,
+      lifecycleStage: 'semantically-current',
+      detailLevel: 'full',
+      currentness: 'current',
+      unresolvedPrerequisites: [],
+    });
+
+    activeEditorListener?.({
+      document: { uri: vscode.Uri.parse('file:///classes/Pending.cls') },
+    } as vscode.TextEditor);
+
+    expect(mockStatusItem.text).toBe('Apex analysis pending');
+    expect(mockStatusItem.detail).toBe(
+      'Waiting for server-owned semantic state',
+    );
+    expect(mockStatusItem.busy).toBe(true);
   });
 });
 

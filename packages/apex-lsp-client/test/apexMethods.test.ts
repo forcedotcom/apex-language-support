@@ -369,6 +369,33 @@ describe('ApexMethods typed surface', () => {
     });
   });
 
+  describe('onDocumentSemanticState', () => {
+    it('registered handler receives server-owned document state', async () => {
+      const core = await ApexClientCore.create(connection);
+      const received: Array<{ readonly lifecycleStage: string }> = [];
+
+      core.onDocumentSemanticState((params) => {
+        received.push(params);
+      });
+
+      const handler = connection.notificationHandlers.get(
+        APEX_METHODS.documentSemanticState.method,
+      );
+      const params = {
+        uri: 'file:///classes/Example.cls',
+        documentVersion: 3,
+        lifecycleStage: 'semantic-pending' as const,
+        detailLevel: 'private' as const,
+        currentness: 'current' as const,
+        unresolvedPrerequisites: ['symbol-enrichment'] as const,
+      };
+      handler!(params);
+
+      expect(received).toEqual([params]);
+      await core.dispose();
+    });
+  });
+
   describe('onQueueStateChanged', () => {
     it('registered handler receives notification params', async () => {
       const core = await ApexClientCore.create(connection);

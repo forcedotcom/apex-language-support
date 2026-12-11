@@ -28,6 +28,8 @@ export const window = {
   showWarningMessage: vi.fn(),
   showErrorMessage: vi.fn(),
   showTextDocument: vi.fn(),
+  activeTextEditor: undefined,
+  onDidChangeActiveTextEditor: vi.fn(() => ({ dispose: vi.fn() })),
 };
 
 export const commands = {

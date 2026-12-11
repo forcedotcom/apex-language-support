@@ -18,6 +18,7 @@ A Visual Studio Code extension providing comprehensive Apex language support pow
 
 - **Missing Artifact Resolution**: Automatically finds and loads referenced types when needed
 - **Workspace Loading**: Batch loading of Apex files for comprehensive cross-file analysis
+- **Active-File Analysis Status**: Shows the current file's parser-owned semantic analysis state in the editor language status, separately from workspace loading readiness
 - **Queue-Based Processing**: Priority-based request handling for responsive editing
 - **Performance Profiling**: Built-in CPU and heap profiling for performance analysis (desktop only)
 

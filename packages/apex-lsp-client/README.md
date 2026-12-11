@@ -378,9 +378,14 @@ const loadDisposable = core.onRequestWorkspaceLoad((params) => {
   console.log('Server requests workspace load:', params);
 });
 
-// Listen for ingestion-complete and queue-state-changed notifications
+// Workspace ingestion readiness is separate from active-file semantic state.
 core.onWorkspaceIngestionComplete((params) => {
   console.log('Ingestion complete:', params);
+});
+core.onDocumentSemanticState((params) => {
+  console.log(
+    `Document ${params.uri} is ${params.lifecycleStage} at version ${params.documentVersion}`,
+  );
 });
 core.onQueueStateChanged((params) => {
   console.log('Queue state:', params);
@@ -392,9 +397,12 @@ All typed senders reject with `ApexClientDisposedError` after `dispose()`. All
 
 The typed surface contains five client-to-server operations
 (`sendWorkspaceBatch`, `processWorkspaceBatches`, `workspaceLoadComplete`,
-`workspaceLoadFailed`, and `queueState`) and four server-to-client handler
+`workspaceLoadFailed`, and `queueState`) and five server-to-client handler
 registrations (`onFindMissingArtifact`, `onRequestWorkspaceLoad`,
-`onWorkspaceIngestionComplete`, and `onQueueStateChanged`).
+`onWorkspaceIngestionComplete`, `onDocumentSemanticState`, and
+`onQueueStateChanged`). `onDocumentSemanticState` reports parser-owned
+analysis currentness for an open document; it does not report workspace
+ingestion readiness.
 
 ## API Reference
 
@@ -440,6 +448,10 @@ registrations (`onFindMissingArtifact`, `onRequestWorkspaceLoad`,
     `apex/requestWorkspaceLoad`; returns a `Disposable`.
   - `onWorkspaceIngestionComplete(handler)` — register a handler for
     `apex/workspaceIngestionComplete`; returns a `Disposable`.
+  - `onDocumentSemanticState(handler)` — register a handler for
+    `apex/documentSemanticState`; returns a `Disposable`. The payload contains
+    the document URI and version, semantic lifecycle stage, available detail
+    level, currentness, and unresolved semantic prerequisites.
   - `onQueueStateChanged(handler)` — register a handler for
     `apex/queueStateChanged`; returns a `Disposable`.
   - `isDisposed()` — whether the core has been disposed.
