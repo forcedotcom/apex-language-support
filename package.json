@@ -86,7 +86,7 @@
     "effect": "^4.2.0",
     "esbuild": "^0.28.2",
     "eslint": "^9.39.5",
-    "eslint-config-prettier": "^10.1.1",
+    "eslint-config-prettier": "^10.1.9",
     "eslint-plugin-import": "^2.31.0",
     "eslint-plugin-jsdoc": "^62.8.1",
     "eslint-plugin-prettier": "^5.5.6",
