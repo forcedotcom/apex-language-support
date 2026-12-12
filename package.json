@@ -110,7 +110,7 @@
     "wireit": "^0.15.0"
   },
   "optionalDependencies": {
-    "@rollup/rollup-linux-x64-gnu": "^4.67.5",
+    "@rollup/rollup-linux-x64-gnu": "^4.70.0",
     "@rollup/rollup-linux-x64-musl": "^4.66.0"
   },
   "dependencies": {
