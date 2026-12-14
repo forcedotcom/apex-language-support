@@ -180,7 +180,7 @@ jobs:
       githubTag: refs/tags/${{ needs.prepare.outputs.api-tag }}
       tag: ${{ needs.prepare.outputs.dist-tag }}
       packageManager: pnpm
-      packageManagerVersion: '12.26.0'
+      packageManagerVersion: ''
       cacheDependencyPath: pnpm-lock.yaml
       nodeVersion: '22.x'
       packagePath: ./packages/apex-language-server-extension-api

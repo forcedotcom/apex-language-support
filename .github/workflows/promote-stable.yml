@@ -34,7 +34,7 @@ jobs:
       extensions-root: 'packages'
       required-ci-checks: '["CI Complete"]'
       package-manager: 'pnpm'
-      package-manager-version: '12.26.0'
+      package-manager-version: ''
       cache-dependency-path: 'pnpm-lock.yaml'
       lockfile-path: 'pnpm-lock.yaml'
       install-command: 'pnpm install --frozen-lockfile'
