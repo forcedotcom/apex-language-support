@@ -121,7 +121,7 @@ jobs:
       vsix-artifact-name: 'vsix-packages'
       required-ci-checks: '["CI Complete","Package / Package","Test Quality (ubuntu-latest, lts/*)"]'
       package-manager: 'pnpm'
-      package-manager-version: '12.11.2'
+      package-manager-version: '12.26.0'
       cache-dependency-path: 'pnpm-lock.yaml'
       lockfile-path: 'pnpm-lock.yaml'
       install-command: 'pnpm install --frozen-lockfile'
