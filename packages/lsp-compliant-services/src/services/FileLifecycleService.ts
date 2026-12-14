@@ -7,7 +7,10 @@
  */
 
 import { getLogger, type LoggerInterface } from '@salesforce/apex-lsp-shared';
-import type { ISymbolManager } from '@salesforce/apex-lsp-parser-ast';
+import type {
+  ISymbolManager,
+  SymbolTable,
+} from '@salesforce/apex-lsp-parser-ast';
 
 import type { ApexStorageInterface } from '../storage/ApexStorageInterface';
 import type { ApexStorageManager } from '../storage/ApexStorageManager';
@@ -29,7 +32,10 @@ export interface FileOperationOutcome {
 }
 
 export interface FileLifecycleDeps {
-  readonly symbolManager: Pick<ISymbolManager, 'removeFile'>;
+  readonly symbolManager: Pick<
+    ISymbolManager,
+    'removeFile' | 'getSymbolTableForFile'
+  > & { readonly getAllFileUris?: () => readonly string[] };
   readonly storageManager: Pick<ApexStorageManager, 'getStorage'>;
   readonly lifecycle?: DocumentLifecycleState;
   /**
@@ -137,6 +143,71 @@ export class FileLifecycleService {
     return { evictedUris: [...evicted], admittedUris: [] };
   }
 
+  /** Evict artifacts belonging to an explicitly registered URI scheme. */
+  async evictUriScheme(scheme: string): Promise<FileOperationOutcome> {
+    const graphUris = this.deps.symbolManager.getAllFileUris?.() ?? [];
+    let storage: ApexStorageInterface | undefined;
+    try {
+      storage = this.deps.storageManager.getStorage();
+    } catch (error) {
+      this.logger.error(
+        () =>
+          `[FileLifecycle] Storage unavailable for catalog eviction: ${error}`,
+      );
+    }
+
+    const storedUris = storage
+      ? (await storage.getAllDocumentContents()).map(({ uri }) => uri)
+      : [];
+    const candidates = new Set([...graphUris, ...storedUris]);
+    const evictedUris = await Promise.all(
+      [...candidates].map(async (uri) =>
+        (await this.isUriSchemeArtifact(uri, scheme)) ? uri : undefined,
+      ),
+    );
+
+    const evicted = evictedUris.filter(
+      (uri): uri is string => uri !== undefined,
+    );
+    for (const uri of evicted) {
+      if (storage) {
+        try {
+          await storage.deleteDocument(uri);
+        } catch (error) {
+          this.logger.error(
+            () =>
+              `[FileLifecycle] Error deleting catalog document ${uri}: ${error}`,
+          );
+        }
+      }
+      try {
+        await this.deps.symbolManager.removeFile(uri);
+      } catch (error) {
+        this.logger.error(
+          () =>
+            `[FileLifecycle] Error removing catalog symbols for ${uri}: ${error}`,
+        );
+      }
+      evictPerUriCaches(uri);
+      this.deps.onEvicted?.(uri);
+    }
+    this.logger.debug(
+      () => `[FileLifecycle] Evicted ${evicted.length} catalog artifact(s)`,
+    );
+    return { evictedUris: evicted, admittedUris: [] };
+  }
+
+  private async isUriSchemeArtifact(
+    uri: string,
+    scheme: string,
+  ): Promise<boolean> {
+    if (uriScheme(uri) === scheme) {
+      return true;
+    }
+    const table = await this.deps.symbolManager.getSymbolTableForFile(uri);
+    return tableHasDefinitionTargetForScheme(table, scheme);
+  }
+
   /**
    * Rename / move: evict every old URI (as {@link deleteFiles}) strictly
    * before admitting any new URI, so a case-only rename (old and new may
@@ -167,6 +238,19 @@ export class FileLifecycleService {
     return { evictedUris: [], admittedUris };
   }
 }
+
+const uriScheme = (uri: string): string =>
+  uri.slice(0, uri.indexOf(':')).toLowerCase();
+
+const tableHasDefinitionTargetForScheme = (
+  table: SymbolTable | undefined,
+  scheme: string,
+): boolean =>
+  table
+    ?.getRoots()
+    .some(
+      (symbol) => uriScheme(symbol.definitionTarget?.uri ?? '') === scheme,
+    ) ?? false;
 
 function evictPerUriCaches(uri: string): void {
   try {

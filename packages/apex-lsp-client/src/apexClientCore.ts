@@ -12,7 +12,9 @@ import {
   getClientCapabilitiesForMode,
   type ApexLanguageServerSettings,
   APEX_DEBUGGER_COMMANDS,
+  APEX_LANGUAGE_SERVER_COMMANDS,
   type Disposable,
+  type EvictableUriScheme,
   type ExceptionBreakpointInfo,
   type FindMissingArtifactParams,
   type FindMissingArtifactResult,
@@ -167,6 +169,7 @@ interface CoreHandle {
   readonly getExceptionBreakpointInfo: (
     uri: string,
   ) => Promise<ExceptionBreakpointInfo[]>;
+  readonly evictUriScheme: (scheme: EvictableUriScheme) => Promise<void>;
 
   // --- Typed apex/* senders (9 clientToServer) ---
   readonly sendWorkspaceBatch: (
@@ -631,6 +634,12 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
       arguments: [uri],
     });
 
+  const evictUriScheme = (scheme: EvictableUriScheme): Promise<void> =>
+    guardedSendRequest<void>('workspace/executeCommand', {
+      command: APEX_LANGUAGE_SERVER_COMMANDS.evictUriScheme,
+      arguments: [scheme],
+    });
+
   // `Ref.get` is synchronous, so the disposed state can be read at the boundary
   // with `Effect.runSyncWith` — `isDisposed()` stays a plain `boolean` (matching
   // the shared `ClientInterface` contract) while the state still lives in a Ref.
@@ -649,6 +658,7 @@ const makeCore = Effect.fn('ApexClientCore.make')(function* (
     getNegotiatedSemanticTokensProvider,
     getLineBreakpointInfo,
     getExceptionBreakpointInfo,
+    evictUriScheme,
     isDisposed,
     disposedRef,
     apexSurface,
@@ -745,6 +755,7 @@ export class ApexClientCore implements ApexStandardLspClient {
       getSemanticTokensProvider: built.getNegotiatedSemanticTokensProvider,
       getLineBreakpointInfo: built.getLineBreakpointInfo,
       getExceptionBreakpointInfo: built.getExceptionBreakpointInfo,
+      evictUriScheme: built.evictUriScheme,
       // Typed apex/* senders
       sendWorkspaceBatch: built.apexSurface.sendWorkspaceBatch,
       processWorkspaceBatches: built.apexSurface.processWorkspaceBatches,
@@ -851,6 +862,11 @@ export class ApexClientCore implements ApexStandardLspClient {
   /** Get debugger exception metadata for one canonical Apex document URI. */
   getExceptionBreakpointInfo(uri: string): Promise<ExceptionBreakpointInfo[]> {
     return this.handle.getExceptionBreakpointInfo(uri);
+  }
+
+  /** Evict language-server state derived from a registered URI scheme. */
+  evictUriScheme(scheme: EvictableUriScheme): Promise<void> {
+    return this.handle.evictUriScheme(scheme);
   }
 
   /**

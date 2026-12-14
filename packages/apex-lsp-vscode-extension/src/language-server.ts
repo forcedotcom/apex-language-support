@@ -46,7 +46,6 @@ import {
   emitTelemetrySpan,
   getSpanCollectorUrl,
 } from './observability/extensionTracing';
-import { getOrgArtifactSourceDocumentSelectors } from './services/org-artifact-fs';
 import {
   clearIngestionTimeout,
   updateApexServerStatusError,
@@ -73,6 +72,7 @@ import {
   createWorkspaceFileSync,
   type WorkspaceFileSyncMiddleware,
 } from './workspaceFileSync';
+import { watchDefaultOrgChange } from './services/default-org-change-watcher';
 
 export { detectEnvironment };
 
@@ -190,7 +190,7 @@ export function createWebDocumentSelector(
   const selectors = getDocumentSynchronizationSelectorsFromSettings(
     initializationOptions,
   ) as TextDocumentFilter[];
-  return [...selectors, ...getOrgArtifactSourceDocumentSelectors()];
+  return selectors;
 }
 
 const createEnhancedInitializationOptions = async (
@@ -301,6 +301,13 @@ export const completeClientStart = async (
       );
     }
     configurationListener = operations.registerConfigurationListener();
+    if (state.workspaceLoadScope) {
+      await Effect.runPromise(
+        watchDefaultOrgChange(() =>
+          state.core.evictUriScheme('sf-org-metadata'),
+        ).pipe(Effect.forkIn(state.workspaceLoadScope)),
+      );
+    }
     operations.sendConfiguration();
     operations.resetStartRetries?.();
     if (operations.shouldLoadWorkspace) {
@@ -308,10 +315,18 @@ export const completeClientStart = async (
     } else {
       operations.markReady?.();
     }
-    return { ...state, configurationListener, apexLibResources };
+    return {
+      ...state,
+      configurationListener,
+      apexLibResources,
+    };
   } catch (error) {
     return cleanupAfterStartupFailure(
-      { ...state, configurationListener, apexLibResources },
+      {
+        ...state,
+        configurationListener,
+        apexLibResources,
+      },
       error,
     );
   }

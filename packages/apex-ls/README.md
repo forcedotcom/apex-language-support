@@ -33,7 +33,9 @@ receive the operations their role owns:
 - **Request pool (one or more workers):** parallel, request-scoped LSP work
   such as hover, completion, definition, diagnostics, references, and rename.
   These workers fetch workspace symbols from the data owner rather than owning
-  a complete graph.
+  a complete graph. An unchanged local cursor table may be reused only when it
+  has no unresolved cross-file references; otherwise the worker refreshes from
+  the authoritative data-owner graph.
 - **Resource loader (one worker, when configured):** read-only standard Apex
   library access. Other workers reach it through coordinator-mediated RPC.
 - **Compilation pool (owned by the data owner):** compiler-only workers used

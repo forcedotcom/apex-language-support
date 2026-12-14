@@ -15,13 +15,7 @@
  */
 
 import type * as vscode from 'vscode';
-import type { SalesforceVSCodeServicesApi } from '@salesforce/vscode-services';
 import { Effect } from 'effect';
-
-export function getSalesforceServicesApi():
-  SalesforceVSCodeServicesApi | undefined {
-  return undefined;
-}
 
 export function getSpanCollectorUrl(): string | undefined {
   return undefined;

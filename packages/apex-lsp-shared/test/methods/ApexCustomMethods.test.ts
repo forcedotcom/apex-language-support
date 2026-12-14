@@ -16,7 +16,7 @@ import {
 } from '../../src/methods/ApexCustomMethods';
 import { DEVELOPMENT_CAPABILITIES } from '../../src/capabilities/ApexLanguageServerCapabilities';
 
-/** The canonical custom Apex method strings. */
+/** Canonical method strings. */
 const EXPECTED_METHOD_STRINGS = [
   'apex/findMissingArtifact',
   'apex/requestWorkspaceLoad',

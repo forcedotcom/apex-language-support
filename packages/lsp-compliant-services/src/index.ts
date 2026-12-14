@@ -392,8 +392,12 @@ export const dispatchProcessOnSaveDocument = (
  * that runs later is refused by the tombstone / session-epoch guards.
  */
 async function dispatchFileOperation(
-  type: 'filesDeleted' | 'filesRenamed' | 'filesCreated',
-  params: DeleteFilesParams | RenameFilesParams | CreateFilesParams,
+  type: 'filesDeleted' | 'filesRenamed' | 'filesCreated' | 'uriSchemeEvicted',
+  params:
+    | DeleteFilesParams
+    | RenameFilesParams
+    | CreateFilesParams
+    | Record<never, never>,
   applyLocally: () => Promise<unknown>,
 ): Promise<void> {
   const logger = getLogger();
@@ -494,6 +498,16 @@ export const dispatchProcessOnCreateFiles = async (
       event.files.map((f) => f.uri),
     ),
   );
+};
+
+/** Remove catalog artifacts accepted for the previous default org. */
+export const dispatchUriSchemeEvicted = async (
+  scheme: string,
+): Promise<void> => {
+  await dispatchFileOperation('uriSchemeEvicted', { scheme }, async () =>
+    new DocumentDeleteProcessingService(getLogger()).evictUriScheme(scheme),
+  );
+  refreshDiagnosticsAfterFileOperation();
 };
 
 export { dispatchProcessOnResolve };
