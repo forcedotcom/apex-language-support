@@ -260,6 +260,8 @@ export const createApexDocumentSemanticStatusItem = (
 export const updateApexDocumentSemanticStatus = (
   state: DocumentSemanticStateParams,
 ): void => {
+  const existing = documentSemanticStates.get(state.uri);
+  if (existing && existing.documentVersion > state.documentVersion) return;
   documentSemanticStates.set(state.uri, state);
   const activeUri = vscode.window.activeTextEditor?.document.uri.toString();
   if (activeUri !== undefined && activeUri !== state.uri) return;

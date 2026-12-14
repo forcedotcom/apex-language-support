@@ -162,6 +162,32 @@ describe('Apex active-file semantic LanguageStatusItem', () => {
     expect(mockStatusItem.busy).toBe(false);
   });
 
+  it('does not let a late semantic state from an older source version replace the current status', () => {
+    createApexDocumentSemanticStatusItem(mockContext);
+    updateApexDocumentSemanticStatus({
+      uri: 'file:///classes/Example.cls',
+      documentVersion: 2,
+      lifecycleStage: 'parser-current',
+      detailLevel: 'private',
+      currentness: 'current',
+      unresolvedPrerequisites: ['symbol-enrichment'],
+    });
+
+    updateApexDocumentSemanticStatus({
+      uri: 'file:///classes/Example.cls',
+      documentVersion: 1,
+      lifecycleStage: 'semantically-current',
+      detailLevel: 'full',
+      currentness: 'current',
+      unresolvedPrerequisites: [],
+    });
+
+    expect(mockStatusItem.text).toContain('Syntax checked');
+    expect(mockStatusItem.detail).toContain('version 2');
+    expect(mockStatusItem.detail).toContain('symbol-enrichment');
+    expect(mockStatusItem.busy).toBe(true);
+  });
+
   it('resets when the next active editor has no server-owned state', () => {
     createApexDocumentSemanticStatusItem(mockContext);
     updateApexDocumentSemanticStatus({

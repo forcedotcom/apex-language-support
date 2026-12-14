@@ -48,10 +48,15 @@ import { CoordinatorAssistanceMediator } from '../../src/server/CoordinatorAssis
 import { createPrimaryAssistanceHandler } from '../../src/server/CoordinatorPrimaryAssistanceHandler';
 import { ResourceLoaderProxy } from '../../src/server/ResourceLoaderProxy';
 import {
+  DiagnosticRefreshService,
+  getDiagnosticRefreshService,
+} from '@salesforce/apex-lsp-compliant-services';
+import {
   getLogger,
   enableConsoleLogging,
   setLogLevel,
   type WorkerRole,
+  type DocumentSemanticStateParams,
 } from '@salesforce/apex-lsp-shared';
 import { Effect } from 'effect';
 import { vi } from 'vitest';
@@ -99,6 +104,11 @@ function wireProductionMediator(
     sendNotification: async () => undefined,
   },
   signalDiagnosticRefresh?: () => Promise<void>,
+  publishDocumentSemanticState?: (state: DocumentSemanticStateParams) => void,
+  handleDataOwnerRequest?: (
+    method: string,
+    params: unknown,
+  ) => Promise<unknown>,
 ): CoordinatorAssistanceMediator {
   const resourceLoaderProxy = topology.resourceLoader
     ? new ResourceLoaderProxy(topology.resourceLoader, logger)
@@ -109,9 +119,12 @@ function wireProductionMediator(
       logger,
       getResourceLoaderProxy: () => resourceLoaderProxy,
       signalDiagnosticRefresh,
+      publishDocumentSemanticState,
     }),
     logger,
-    (method, params) => dispatcher.queryDataOwner(method, params),
+    (method, params) =>
+      handleDataOwnerRequest?.(method, params) ??
+      dispatcher.queryDataOwner(method, params),
   );
   mediator.attachToWorkers(
     getRawWorkers(),
@@ -132,6 +145,7 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
 
   afterEach(() => {
     clearRawWorkers();
+    DiagnosticRefreshService.reset();
   });
 
   it('returns a NON-EMPTY outline for a cold-opened class', async () => {
@@ -230,7 +244,7 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
     );
   }, 120_000);
 
-  it('refreshes diagnostics only after worker enrichment commits to the data owner', async () => {
+  it('returns parser diagnostics first, then re-pulls current diagnostics after accepted enrichment', async () => {
     let resolveRefresh!: () => void;
     let refreshTimeout: ReturnType<typeof setTimeout>;
     const refreshReceived = new Promise<void>((resolve, reject) => {
@@ -252,6 +266,7 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
       resolveRefresh();
       return Promise.resolve();
     });
+    const semanticStates: DocumentSemanticStateParams[] = [];
     const connection = {
       sendRequest: async () => null,
       sendNotification: async () => undefined,
@@ -274,6 +289,7 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
         logger,
         connection,
         signalDiagnosticRefresh,
+        (state) => semanticStates.push(state),
       );
       yield* runRemoteStdlibWarmupPhase(topology, 1);
       yield* Effect.promise(() =>
@@ -289,15 +305,560 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
         }),
       );
 
-      yield* Effect.promise(() =>
+      const initialDiagnostics = yield* Effect.promise(() =>
         dispatcher.dispatch('diagnostics', { textDocument: { uri: URI } }),
       );
       // Keep the live topology scoped until the worker's fire-and-forget
       // enrichment has called back through coordinator assistance.
       yield* Effect.promise(() => refreshReceived);
+
+      // Model the client's pull after workspace/diagnostic/refresh. The request
+      // must observe the owner-accepted enriched graph rather than reusing the
+      // parser-only snapshot returned by the initial pull.
+      const refreshedDiagnostics = yield* Effect.promise(() =>
+        dispatcher.dispatch('diagnostics', { textDocument: { uri: URI } }),
+      );
+
+      return { initialDiagnostics, refreshedDiagnostics };
+    }).pipe(Effect.scoped);
+
+    const { initialDiagnostics, refreshedDiagnostics } =
+      await Effect.runPromise(program);
+
+    expect(signalDiagnosticRefresh).toHaveBeenCalledTimes(1);
+    expect(initialDiagnostics).toEqual(expect.any(Array));
+    expect(refreshedDiagnostics).toEqual(expect.any(Array));
+    expect(semanticStates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          uri: URI,
+          documentVersion: 1,
+          lifecycleStage: 'parser-current',
+          unresolvedPrerequisites: ['symbol-enrichment'],
+        }),
+        expect.objectContaining({
+          uri: URI,
+          documentVersion: 1,
+          lifecycleStage: 'semantically-current',
+          unresolvedPrerequisites: [],
+        }),
+      ]),
+    );
+  }, 120_000);
+
+  it('rejects a superseded enrichment write-back and only settles the current source version', async () => {
+    let resolveV1WriteBackStarted!: () => void;
+    let resolveV1WriteBack!: () => void;
+    let resolveV1WriteBackCompleted!: () => void;
+    const v1WriteBackStarted = new Promise<void>((resolve) => {
+      resolveV1WriteBackStarted = resolve;
+    });
+    const allowV1WriteBack = new Promise<void>((resolve) => {
+      resolveV1WriteBack = resolve;
+    });
+    const v1WriteBackCompleted = new Promise<void>((resolve) => {
+      resolveV1WriteBackCompleted = resolve;
+    });
+    const signalDiagnosticRefresh = vi.fn(() => Promise.resolve());
+    const semanticStates: DocumentSemanticStateParams[] = [];
+    const versionTwoSource = `${SAMPLE}\n// Version two`;
+
+    const program = Effect.gen(function* () {
+      const topology = yield* initializeTopology({
+        poolSize: 1,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const dispatcher = makeWorkerDispatcher(
+        topology,
+        logger,
+        () => versionTwoSource,
+      );
+      wireProductionMediator(
+        topology,
+        dispatcher,
+        logger,
+        undefined,
+        signalDiagnosticRefresh,
+        (state) => semanticStates.push(state),
+        async (method, params) => {
+          if (
+            method === 'UpdateSymbolSubset' &&
+            (params as { documentVersion?: number }).documentVersion === 1
+          ) {
+            resolveV1WriteBackStarted();
+            await allowV1WriteBack;
+            const result = await dispatcher.queryDataOwner(method, params);
+            resolveV1WriteBackCompleted();
+            return result;
+          }
+          return dispatcher.queryDataOwner(method, params);
+        },
+      );
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentOpen', {
+          document: {
+            uri: URI,
+            languageId: 'apex',
+            version: 1,
+            getText: () => SAMPLE,
+          },
+          textDocument: { uri: URI },
+          text: SAMPLE,
+        }),
+      );
+
+      const versionOneDiagnostics = yield* Effect.promise(() =>
+        dispatcher.dispatch('diagnostics', { textDocument: { uri: URI } }),
+      );
+      yield* Effect.promise(() => v1WriteBackStarted);
+      const statesBeforeVersionTwo = semanticStates.length;
+
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentChange', {
+          document: {
+            uri: URI,
+            languageId: 'apex',
+            version: 2,
+            getText: () => versionTwoSource,
+          },
+          textDocument: { uri: URI },
+          text: versionTwoSource,
+        }),
+      );
+      resolveV1WriteBack();
+      // Let the rejected v1 write-back complete before observing the current
+      // document. Its result must not become current or request a refresh.
+      yield* Effect.promise(() => v1WriteBackCompleted);
+
+      const versionTwoDiagnostics = yield* Effect.promise(() =>
+        dispatcher.dispatch('diagnostics', { textDocument: { uri: URI } }),
+      );
+      const currentSymbols = (yield* Effect.promise(() =>
+        dispatcher.queryDataOwner('QuerySymbolSubset', { uris: [URI] }),
+      )) as { versions: Record<string, number> };
+
+      return {
+        versionOneDiagnostics,
+        versionTwoDiagnostics,
+        currentSymbols,
+        statesAfterVersionTwoStarted: semanticStates.slice(
+          statesBeforeVersionTwo,
+        ),
+      };
+    }).pipe(Effect.scoped);
+
+    const {
+      versionOneDiagnostics,
+      versionTwoDiagnostics,
+      currentSymbols,
+      statesAfterVersionTwoStarted,
+    } = await Effect.runPromise(program);
+
+    expect(versionOneDiagnostics).toEqual(expect.any(Array));
+    expect(versionTwoDiagnostics).toEqual(expect.any(Array));
+    expect(currentSymbols.versions[URI]).toBe(2);
+    expect(signalDiagnosticRefresh).not.toHaveBeenCalled();
+    expect(semanticStates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          uri: URI,
+          documentVersion: 1,
+          lifecycleStage: 'parser-current',
+        }),
+        expect.objectContaining({
+          uri: URI,
+          documentVersion: 2,
+          lifecycleStage: 'parser-current',
+        }),
+      ]),
+    );
+    expect(statesAfterVersionTwoStarted).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          uri: URI,
+          documentVersion: 1,
+          lifecycleStage: 'semantically-current',
+        }),
+      ]),
+    );
+  }, 120_000);
+
+  it('refreshes and re-pulls diagnostics after shared sObject artifact installation', async () => {
+    let resolveRefresh!: () => void;
+    let refreshTimeout: ReturnType<typeof setTimeout>;
+    const refreshReceived = new Promise<void>((resolve, reject) => {
+      resolveRefresh = () => {
+        clearTimeout(refreshTimeout);
+        resolve();
+      };
+      refreshTimeout = setTimeout(
+        () => reject(new Error('Timed out waiting for artifact refresh')),
+        10_000,
+      );
+    });
+    const refresh = vi.fn(() => {
+      resolveRefresh();
+      return Promise.resolve();
+    });
+    const source = [
+      'public class PropertyConsumer {',
+      '  void run() {',
+      '    Property__c property;',
+      '    property.Beds__c = 1;',
+      '  }',
+      '}',
+    ].join('\n');
+    const uri = 'file:///test/PropertyConsumer.cls';
+
+    const program = Effect.gen(function* () {
+      const diagnosticRefresh = getDiagnosticRefreshService();
+      diagnosticRefresh.setConnection({
+        languages: { diagnostics: { refresh } },
+      } as never);
+      diagnosticRefresh.setDiagnosticsEnabled(true);
+      diagnosticRefresh.setClientSupportsRefresh(true);
+      diagnosticRefresh.markDocumentOpen(uri);
+
+      const topology = yield* initializeTopology({
+        poolSize: 1,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const dispatcher = makeWorkerDispatcher(topology, logger, () => source);
+      wireProductionMediator(topology, dispatcher, logger);
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentOpen', {
+          document: {
+            uri,
+            languageId: 'apex',
+            version: 1,
+            getText: () => source,
+          },
+          textDocument: { uri },
+          text: source,
+        }),
+      );
+
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('diagnostics', { textDocument: { uri } }),
+      );
+      const installation = (yield* Effect.promise(() =>
+        dispatcher.queryDataOwner('InstallSObjectArtifacts', {
+          artifacts: [
+            {
+              identifierType: 'sobject',
+              name: 'Property__c',
+              describe: {
+                name: 'Property__c',
+                custom: true,
+                fields: [
+                  {
+                    name: 'Beds__c',
+                    type: 'double',
+                    definitionTarget: {
+                      uri: 'file:///objects/Property__c/fields/Beds__c.field-meta.xml',
+                    },
+                  },
+                ],
+                definitionTarget: {
+                  uri: 'file:///objects/Property__c/Property__c.object-meta.xml',
+                },
+              },
+            },
+          ],
+          originUri: uri,
+        }),
+      )) as { installed: number };
+      yield* Effect.promise(() => refreshReceived);
+      const refreshedDiagnostics = yield* Effect.promise(() =>
+        dispatcher.dispatch('diagnostics', { textDocument: { uri } }),
+      );
+
+      return { installation, refreshedDiagnostics };
+    }).pipe(Effect.scoped);
+
+    const { installation, refreshedDiagnostics } =
+      await Effect.runPromise(program);
+
+    expect(installation.installed).toBe(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refreshedDiagnostics).toEqual(expect.any(Array));
+  }, 120_000);
+
+  it('refreshes observed diagnostics after a workspace deferred-reference drain', async () => {
+    let resolveRefresh!: () => void;
+    let refreshTimeout: ReturnType<typeof setTimeout>;
+    const refreshReceived = new Promise<void>((resolve, reject) => {
+      resolveRefresh = () => {
+        clearTimeout(refreshTimeout);
+        resolve();
+      };
+      refreshTimeout = setTimeout(
+        () =>
+          reject(new Error('Timed out waiting for deferred-reference refresh')),
+        10_000,
+      );
+    });
+    const refresh = vi.fn(() => {
+      resolveRefresh();
+      return Promise.resolve();
+    });
+    const observedSource = 'public class ObservedDiagnostics {}';
+    const observedUri = 'file:///test/ObservedDiagnostics.cls';
+    const batchEntries = [
+      {
+        uri: 'file:///workspace/DeferredInterface.cls',
+        content: 'public interface DeferredInterface { void run(); }',
+        languageId: 'apex',
+        version: 1,
+      },
+      {
+        uri: 'file:///workspace/DeferredImplementation.cls',
+        content:
+          'public class DeferredImplementation implements DeferredInterface { public void run() {} }',
+        languageId: 'apex',
+        version: 1,
+      },
+    ];
+
+    const program = Effect.gen(function* () {
+      const diagnosticRefresh = getDiagnosticRefreshService();
+      diagnosticRefresh.setConnection({
+        languages: { diagnostics: { refresh } },
+      } as never);
+      diagnosticRefresh.setDiagnosticsEnabled(true);
+      diagnosticRefresh.setClientSupportsRefresh(true);
+      diagnosticRefresh.markDocumentOpen(observedUri);
+
+      const topology = yield* initializeTopology({
+        poolSize: 1,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const dispatcher = makeWorkerDispatcher(
+        topology,
+        logger,
+        () => observedSource,
+      );
+      wireProductionMediator(topology, dispatcher, logger);
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentOpen', {
+          document: {
+            uri: observedUri,
+            languageId: 'apex',
+            version: 1,
+            getText: () => observedSource,
+          },
+          textDocument: { uri: observedUri },
+          text: observedSource,
+        }),
+      );
+
+      const workspaceSession =
+        dispatcher.createWorkspaceLoadSessionDispatcher();
+      const ingest = dispatcher.createBatchIngestionDispatcher();
+      const compile = dispatcher.createDataOwnerCompileDispatcher();
+      const sessionId = 'diagnostic-freshness-deferred-references';
+      yield* Effect.promise(() =>
+        workspaceSession({ _tag: 'BeginWorkspaceLoadSession', sessionId }),
+      );
+      yield* Effect.promise(() => ingest(sessionId, batchEntries));
+      yield* Effect.promise(() =>
+        compile({ sessionId, entries: batchEntries }),
+      );
+      const drain = (yield* Effect.promise(() =>
+        workspaceSession({ _tag: 'DrainDeferredReferences', sessionId }),
+      )) as { resolved: number; processedCount: number };
+      yield* Effect.promise(() => refreshReceived);
+      const refreshedDiagnostics = yield* Effect.promise(() =>
+        dispatcher.dispatch('diagnostics', {
+          textDocument: { uri: observedUri },
+        }),
+      );
+
+      return { drain, refreshedDiagnostics };
+    }).pipe(Effect.scoped);
+
+    const { drain, refreshedDiagnostics } = await Effect.runPromise(program);
+
+    expect(drain.resolved + drain.processedCount).toBeGreaterThan(0);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refreshedDiagnostics).toEqual(expect.any(Array));
+  }, 120_000);
+
+  it('coalesces consecutive shared-artifact mutations into one diagnostic refresh', async () => {
+    const refresh = vi.fn(() => Promise.resolve());
+    const program = Effect.gen(function* () {
+      const diagnosticRefresh = getDiagnosticRefreshService();
+      diagnosticRefresh.setConnection({
+        languages: { diagnostics: { refresh } },
+      } as never);
+      diagnosticRefresh.setDiagnosticsEnabled(true);
+      diagnosticRefresh.setClientSupportsRefresh(true);
+      diagnosticRefresh.markDocumentOpen(URI);
+
+      const topology = yield* initializeTopology({
+        poolSize: 1,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const dispatcher = makeWorkerDispatcher(topology, logger, () => SAMPLE);
+      wireProductionMediator(topology, dispatcher, logger);
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+      yield* Effect.promise(() =>
+        Promise.all([
+          dispatcher.queryDataOwner('InstallSObjectArtifacts', {
+            artifacts: [
+              {
+                identifierType: 'sobject',
+                name: 'First__c',
+                describe: {
+                  name: 'First__c',
+                  custom: true,
+                  fields: [],
+                  definitionTarget: {
+                    uri: 'file:///objects/First__c/First__c.object-meta.xml',
+                  },
+                },
+              },
+            ],
+            originUri: URI,
+          }),
+          dispatcher.queryDataOwner('InstallSObjectArtifacts', {
+            artifacts: [
+              {
+                identifierType: 'sobject',
+                name: 'Second__c',
+                describe: {
+                  name: 'Second__c',
+                  custom: true,
+                  fields: [],
+                  definitionTarget: {
+                    uri: 'file:///objects/Second__c/Second__c.object-meta.xml',
+                  },
+                },
+              },
+            ],
+            originUri: URI,
+          }),
+        ]),
+      );
+      yield* Effect.promise(() =>
+        vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1)),
+      );
     }).pipe(Effect.scoped);
 
     await Effect.runPromise(program);
-    expect(signalDiagnosticRefresh).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  }, 120_000);
+
+  it('refreshes dependent diagnostics after an Apex org artifact is installed', async () => {
+    let resolveRefresh!: () => void;
+    let refreshTimeout: ReturnType<typeof setTimeout>;
+    const refreshReceived = new Promise<void>((resolve, reject) => {
+      resolveRefresh = () => {
+        clearTimeout(refreshTimeout);
+        resolve();
+      };
+      refreshTimeout = setTimeout(
+        () => reject(new Error('Timed out waiting for Apex artifact refresh')),
+        10_000,
+      );
+    });
+    const refresh = vi.fn(() => {
+      resolveRefresh();
+      return Promise.resolve();
+    });
+    const consumerUri = 'file:///test/RemoteServiceConsumer.cls';
+    const consumerSource = [
+      'public class RemoteServiceConsumer {',
+      '  RemoteService service;',
+      '}',
+    ].join('\n');
+    const artifactUri = 'apex-org-artifact:/apex-class/remoteservice.cls';
+    const artifactSource = 'global class RemoteService {}';
+
+    const program = Effect.gen(function* () {
+      const topology = yield* initializeTopology({
+        poolSize: 1,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const dispatcher = makeWorkerDispatcher(topology, logger, (uri) =>
+        uri === consumerUri ? consumerSource : artifactSource,
+      );
+      wireProductionMediator(topology, dispatcher, logger);
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentOpen', {
+          document: {
+            uri: consumerUri,
+            languageId: 'apex',
+            version: 1,
+            getText: () => consumerSource,
+          },
+          textDocument: { uri: consumerUri },
+          text: consumerSource,
+        }),
+      );
+
+      const diagnosticRefresh = getDiagnosticRefreshService();
+      diagnosticRefresh.setConnection({
+        languages: { diagnostics: { refresh } },
+      } as never);
+      diagnosticRefresh.setDiagnosticsEnabled(true);
+      diagnosticRefresh.setClientSupportsRefresh(true);
+      diagnosticRefresh.markDocumentOpen(consumerUri);
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentOpen', {
+          document: {
+            uri: artifactUri,
+            languageId: 'apex',
+            version: 1,
+            getText: () => artifactSource,
+          },
+          textDocument: { uri: artifactUri },
+          text: artifactSource,
+        }),
+      );
+      yield* Effect.promise(() => refreshReceived);
+      const refreshedDiagnostics = yield* Effect.promise(() =>
+        dispatcher.dispatch('diagnostics', {
+          textDocument: { uri: consumerUri },
+        }),
+      );
+
+      return { refreshedDiagnostics };
+    }).pipe(Effect.scoped);
+
+    const { refreshedDiagnostics } = await Effect.runPromise(program);
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refreshedDiagnostics).toEqual(expect.any(Array));
   }, 120_000);
 });

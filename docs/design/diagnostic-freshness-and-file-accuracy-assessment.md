@@ -264,9 +264,24 @@ The UI must be observational. It must not infer semantic state from document tex
 Opening or editing the current version can report `compiling`; a save without a
 version change must not replace a settled status with `compiling`.
 
+For each URI, the extension retains the newest server-reported document version
+and ignores a later-arriving notification for an older version. This prevents a
+late lifecycle notification from regressing the active-file status from the
+current document's parser or semantic state to an obsolete one.
+
 ## Test Plan
 
 Add end-to-end tests for the semantic state transition contract, not only unit tests for debounce behavior.
+
+W-25023966 adds integration coverage for parser-first diagnostics followed by
+an accepted-enrichment refresh and re-pull, rejects a version-N write-back after
+a version-N+1 edit, and verifies refresh/re-pull behavior after shared SObject
+artifact installation, Apex org-artifact compilation, and deferred-reference
+draining. Accepted Apex org artifacts invalidate the workspace graph because
+their affected consumer documents cannot be narrowed at installation time.
+Extension unit coverage also verifies that an older
+`apex/documentSemanticState` notification cannot replace the status retained
+for a newer document version.
 
 1. Initialization captures the client refresh capability and configures diagnostic refresh only when the diagnostic provider is enabled.
 2. A document-open enrichment triggers one debounced refresh and returns the accurate semantic result on re-pull.

@@ -1,3 +1,15 @@
 {
-  "extends": "./tsconfig.base.json"
+  "extends": "./tsconfig.base.json",
+  "files": [],
+  "references": [
+    { "path": "./packages/apex-lsp-shared" },
+    { "path": "./packages/apex-lsp-client" },
+    { "path": "./packages/apex-language-server-extension-api" },
+    { "path": "./packages/apex-parser-ast" },
+    { "path": "./packages/lsp-compliant-services" },
+    { "path": "./packages/apex-ls" },
+    { "path": "./packages/apex-lsp-testbed" },
+    { "path": "./packages/apex-lsp-vscode-extension" },
+    { "path": "./packages/esbuild-presets" }
+  ]
 }

@@ -1234,9 +1234,28 @@ function createDispatcher(
           );
           return stored as WorkerDispatchResult<T>;
         }
-        return callbacks.sendToDataOwner(compileMsg) as Promise<
-          WorkerDispatchResult<T>
-        >;
+        const compileResult = (await callbacks.sendToDataOwner(compileMsg)) as {
+          compiledCount?: number;
+        };
+        const documentUri =
+          (params as DocumentEventParams).document?.uri ??
+          (params as DocumentEventParams).textDocument?.uri ??
+          '';
+        if (
+          (compileResult.compiledCount ?? 0) > 0 &&
+          documentUri.startsWith('apex-org-artifact:')
+        ) {
+          callbacks.invalidateSemanticDiagnostics?.({
+            // An installed org artifact is shared semantic graph state. Its
+            // consumers may be different observed documents, so it needs the
+            // same workspace-wide invalidation as SObject installation.
+            uri: 'apex://workspace-semantic-graph',
+            documentVersion:
+              (params as DocumentEventParams).document?.version ?? 0,
+            reason: 'artifact-installation',
+          });
+        }
+        return compileResult as WorkerDispatchResult<T>;
       }
 
       if (FILE_OPERATION_TYPES.has(type)) {
