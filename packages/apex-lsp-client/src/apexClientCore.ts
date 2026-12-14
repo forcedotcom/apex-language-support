@@ -28,6 +28,7 @@ import {
   type QueueStateParams,
   type QueueStateResult,
   type RequestWorkspaceLoadParams,
+  type DocumentSemanticStateParams,
   type SendWorkspaceBatchParams,
   type SendWorkspaceBatchResult,
   type WorkspaceIngestionCompleteParams,
@@ -192,6 +193,9 @@ interface CoreHandle {
   ) => Disposable;
   readonly onWorkspaceIngestionComplete: (
     handler: (params: WorkspaceIngestionCompleteParams) => void,
+  ) => Disposable;
+  readonly onDocumentSemanticState: (
+    handler: (params: DocumentSemanticStateParams) => void,
   ) => Disposable;
   readonly onQueueStateChanged: (
     handler: (params: QueueStateChangedParams) => void,
@@ -763,6 +767,7 @@ export class ApexClientCore implements ApexStandardLspClient {
       onRequestWorkspaceLoad: built.apexSurface.onRequestWorkspaceLoad,
       onWorkspaceIngestionComplete:
         built.apexSurface.onWorkspaceIngestionComplete,
+      onDocumentSemanticState: built.apexSurface.onDocumentSemanticState,
       onQueueStateChanged: built.apexSurface.onQueueStateChanged,
     };
     return new ApexClientCore(handle, closeScope);
@@ -1013,6 +1018,13 @@ export class ApexClientCore implements ApexStandardLspClient {
     handler: (params: WorkspaceIngestionCompleteParams) => void,
   ): Disposable {
     return this.handle.onWorkspaceIngestionComplete(handler);
+  }
+
+  /** Register a handler for `apex/documentSemanticState` notifications. */
+  onDocumentSemanticState(
+    handler: (params: DocumentSemanticStateParams) => void,
+  ): Disposable {
+    return this.handle.onDocumentSemanticState(handler);
   }
 
   /**

@@ -167,6 +167,7 @@ import {
   type DOQueues,
   type ReadinessLatch,
 } from './worker/dataOwnerQueue.ts';
+import { documentSemanticLifecycleStage } from './worker/documentSemanticState.ts';
 import {
   completionResultForWire,
   type PositionReq,
@@ -3479,6 +3480,29 @@ const requestHandlers = {
           ),
         );
 
+        const documentState = getDocumentStateCache().getCurrentState(
+          req.textDocument.uri,
+        );
+        const diagnosticState = documentState?.diagnosticState;
+        const lifecycleStage = documentSemanticLifecycleStage(diagnosticState);
+        yield* Effect.tryPromise({
+          try: () =>
+            requestCoordinatorAssistancePromiseShared(
+              'coordinator:PublishDocumentSemanticState',
+              {
+                uri: req.textDocument.uri,
+                documentVersion: version,
+                lifecycleStage,
+                detailLevel,
+                currentness: 'current',
+                unresolvedPrerequisites:
+                  diagnosticState?.outstandingPrerequisites ?? [],
+              },
+              false,
+            ),
+          catch: () => undefined,
+        }).pipe(Effect.ignore);
+
         // Worker request scopes close as soon as their response is serialized.
         // Detach this follow-up so returning parser diagnostics cannot interrupt
         // enrichment, the accepted write-back, or the refresh signal.
@@ -5336,6 +5360,22 @@ export const workerHandlers = {
                   resolveReadiness(req.uri, req.version);
                 }),
               );
+              yield* Effect.tryPromise({
+                try: () =>
+                  requestCoordinatorAssistancePromiseShared(
+                    'coordinator:PublishDocumentSemanticState',
+                    {
+                      uri: req.uri,
+                      documentVersion: req.version,
+                      lifecycleStage: 'parser-current',
+                      detailLevel: 'private',
+                      currentness: 'current',
+                      unresolvedPrerequisites: ['symbol-enrichment'],
+                    },
+                    false,
+                  ),
+                catch: () => undefined,
+              }).pipe(Effect.ignore);
               yield* Effect.annotateCurrentSpan({
                 'interactive.compile_outcome': 'compiled',
                 'interactive.cross_file_resolution_skipped':

@@ -88,6 +88,9 @@ const BASE_CLIENT_CAPABILITIES: ClientCapabilities = {
     requestWorkspaceLoadProvider: {
       enabled: true,
     },
+    documentSemanticStateProvider: {
+      enabled: true,
+    },
   },
 };
 
@@ -127,6 +130,9 @@ export const PRODUCTION_CLIENT_CAPABILITIES: ClientCapabilities = {
       enabled: true,
     },
     requestWorkspaceLoadProvider: {
+      enabled: true,
+    },
+    documentSemanticStateProvider: {
       enabled: true,
     },
   },
