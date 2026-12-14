@@ -80,6 +80,102 @@
         "path": "./grammars/soql.tmLanguage"
       }
     ],
+    "semanticTokenScopes": [
+      {
+        "language": "apex",
+        "scopes": {
+          "namespace": [
+            "entity.name.tag.namespace.apex"
+          ],
+          "class": [
+            "entity.name.type.class.apex"
+          ],
+          "interface": [
+            "entity.name.type.interface.apex"
+          ],
+          "enum": [
+            "entity.name.type.enum.apex"
+          ],
+          "enumMember": [
+            "entity.name.variable.enum-member.apex"
+          ],
+          "type": [
+            "storage.type.apex"
+          ],
+          "parameter": [
+            "entity.name.variable.parameter.apex"
+          ],
+          "variable": [
+            "entity.name.variable.local.apex"
+          ],
+          "property": [
+            "variable.other.object.property.apex"
+          ],
+          "method": [
+            "entity.name.function.apex"
+          ],
+          "decorator": [
+            "storage.type.annotation.apex"
+          ],
+          "keyword": [
+            "constant.language.null.apex"
+          ],
+          "string": [
+            "string.quoted.single.apex"
+          ],
+          "number": [
+            "constant.numeric.decimal.apex"
+          ]
+        }
+      },
+      {
+        "language": "apex-anon",
+        "scopes": {
+          "namespace": [
+            "entity.name.tag.namespace.apex"
+          ],
+          "class": [
+            "entity.name.type.class.apex"
+          ],
+          "interface": [
+            "entity.name.type.interface.apex"
+          ],
+          "enum": [
+            "entity.name.type.enum.apex"
+          ],
+          "enumMember": [
+            "entity.name.variable.enum-member.apex"
+          ],
+          "type": [
+            "storage.type.apex"
+          ],
+          "parameter": [
+            "entity.name.variable.parameter.apex"
+          ],
+          "variable": [
+            "entity.name.variable.local.apex"
+          ],
+          "property": [
+            "variable.other.object.property.apex"
+          ],
+          "method": [
+            "entity.name.function.apex"
+          ],
+          "decorator": [
+            "storage.type.annotation.apex"
+          ],
+          "keyword": [
+            "constant.language.null.apex"
+          ],
+          "string": [
+            "string.quoted.single.apex"
+          ],
+          "number": [
+            "constant.numeric.decimal.apex"
+          ]
+        }
+      }
+    ],
     "snippets": [
       {
         "language": "apex",
@@ -866,6 +962,7 @@
         ".wireit/test-results.json"
       ],
       "files": [
+        "package.json",
         "src/**/*.ts",
         "test/**/*.ts",
         "vitest.config.mts"
@@ -880,6 +977,7 @@
         "coverage/**"
       ],
       "files": [
+        "package.json",
         "src/**/*.ts",
         "test/**/*.ts",
         "vitest.config.mts"
