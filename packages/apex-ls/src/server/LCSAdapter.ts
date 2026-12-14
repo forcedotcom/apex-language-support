@@ -534,15 +534,6 @@ export class LCSAdapter {
     });
 
     this.documents.onDidSave((save) => {
-      // Fire-and-forget: LSP notification, no response expected
-      this.publishDocumentSemanticState({
-        uri: save.document.uri,
-        documentVersion: save.document.version,
-        lifecycleStage: 'compiling',
-        detailLevel: 'public-api',
-        currentness: 'current',
-        unresolvedPrerequisites: [],
-      });
       runWithSpan(LSP_SPAN_NAMES.DOCUMENT_SAVE, () =>
         dispatchProcessOnSaveDocument(save),
       ).catch(() => {

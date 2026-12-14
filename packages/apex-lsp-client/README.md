@@ -402,7 +402,9 @@ registrations (`onFindMissingArtifact`, `onRequestWorkspaceLoad`,
 `onWorkspaceIngestionComplete`, `onDocumentSemanticState`, and
 `onQueueStateChanged`). `onDocumentSemanticState` reports parser-owned
 analysis currentness for an open document; it does not report workspace
-ingestion readiness.
+ingestion readiness. Registering the handler is safe for every server, but use
+it only after the initialize result confirms
+`experimental.documentSemanticStateProvider.enabled === true`.
 
 ## API Reference
 

@@ -166,6 +166,7 @@ import {
   type DOQueues,
   type ReadinessLatch,
 } from './worker/dataOwnerQueue.ts';
+import { documentSemanticLifecycleStage } from './worker/documentSemanticState.ts';
 import {
   completionResultForWire,
   type PositionReq,
@@ -3468,14 +3469,7 @@ const requestHandlers = {
           req.textDocument.uri,
         );
         const diagnosticState = documentState?.diagnosticState;
-        const lifecycleStage =
-          diagnosticState?.completeness === 'complete'
-            ? 'semantically-current'
-            : diagnosticState?.completeness === 'blocked'
-              ? 'blocked'
-              : diagnosticState?.completeness === 'parser'
-                ? 'parser-current'
-                : 'semantic-pending';
+        const lifecycleStage = documentSemanticLifecycleStage(diagnosticState);
         yield* Effect.tryPromise({
           try: () =>
             requestCoordinatorAssistancePromiseShared(

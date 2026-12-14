@@ -476,7 +476,14 @@ const completion: WorkspaceLoadCompleteParams = {
 The server sends `apex/documentSemanticState` for an open Apex document when
 its parser-owned semantic lifecycle changes. Clients advertise
 `experimental.documentSemanticStateProvider: { enabled: true }` during
-initialization to receive it.
+initialization. They must consume this notification only when the server's
+initialize result confirms
+`capabilities.experimental.documentSemanticStateProvider.enabled === true`.
+
+Opening or editing a document starts a `compiling` transition for its current
+version. Saving without changing the version does not start another compile or
+emit `compiling`; clients retain the last reported state until a later server
+notification.
 
 This notification describes the current document version, not overall workspace
 ingestion readiness. Render the reported state directly; do not derive semantic

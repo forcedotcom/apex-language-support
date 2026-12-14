@@ -953,6 +953,14 @@ describe('Apex Language Server Browser - LCSAdapter Integration', () => {
 
       // Verify document processing
       expect(mockDispatchProcessOnChangeDocument).toHaveBeenCalledWith(event);
+      expect(mockConnection.sendNotification).toHaveBeenCalledWith(
+        'apex/documentSemanticState',
+        expect.objectContaining({
+          uri: event.document.uri,
+          documentVersion: event.document.version,
+          lifecycleStage: 'compiling',
+        }),
+      );
     });
 
     it('should dispatch document change for processing', async () => {
@@ -1023,6 +1031,47 @@ describe('Apex Language Server Browser - LCSAdapter Integration', () => {
 
       // Verify document processing
       expect(mockDispatchProcessOnSaveDocument).toHaveBeenCalledWith(event);
+
+      // A save at the current document version does not start another compile.
+      // Sending compiling here would replace the settled status with a spinner
+      // that no later notification is guaranteed to clear.
+      expect(mockConnection.sendNotification).not.toHaveBeenCalledWith(
+        'apex/documentSemanticState',
+        expect.objectContaining({
+          uri: event.document.uri,
+          documentVersion: event.document.version,
+          lifecycleStage: 'compiling',
+        }),
+      );
+    });
+
+    it('does not publish semantic state when the client opts out', () => {
+      mockConfigManager.shouldSuppressDefaultAllow.mockReturnValue(true);
+      const event: TextDocumentChangeEvent<TextDocument> = {
+        document: {
+          uri: 'file:///test.apex',
+          languageId: 'apex',
+          version: 2,
+          getText: () => 'class Test {}',
+          positionAt: () => ({ line: 0, character: 0 }),
+          offsetAt: () => 0,
+          lineCount: 1,
+          getLineRange: vi.fn(),
+          getEOLCharacters: vi.fn(),
+        },
+      };
+
+      const onDidChangeContentHandler =
+        mockHandlers.onDidChangeContent as OnDidChangeContentHandler;
+      onDidChangeContentHandler(event);
+
+      expect(mockConfigManager.shouldSuppressDefaultAllow).toHaveBeenCalledWith(
+        'documentSemanticStateProvider',
+      );
+      expect(mockConnection.sendNotification).not.toHaveBeenCalledWith(
+        'apex/documentSemanticState',
+        expect.anything(),
+      );
     });
   });
 

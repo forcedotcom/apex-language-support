@@ -85,6 +85,17 @@ export interface ClientState {
   readonly workspaceLoadScope?: Scope.Closeable;
 }
 
+/** Whether the initialized server supports active-file semantic status updates. */
+export const isDocumentSemanticStateSupported = (): boolean => {
+  const experimental =
+    clientState?.rawClient.initializeResult?.capabilities.experimental;
+  return (
+    experimental != null &&
+    typeof experimental === 'object' &&
+    experimental.documentSemanticStateProvider?.enabled === true
+  );
+};
+
 interface StartedClientState extends ClientState {
   readonly serverMode: ServerMode;
 }

@@ -238,6 +238,8 @@ Circular-dependency messages are also excluded from Problems. Reintroduce either
 
 Completed in W-25023965: `apex/documentSemanticState` supplies server-owned
 active-document lifecycle updates to a separate extension language-status item.
+The item is created only after initialization confirms
+`capabilities.experimental.documentSemanticStateProvider.enabled === true`.
 It remains distinct from workspace ingestion readiness.
 
 Add a server-to-client notification, for example `apex/documentSemanticState`, for active or open Apex documents. It should report server-owned facts only:
@@ -259,6 +261,8 @@ Use a separate active-document language-status detail from the existing workspac
 | Newer edit superseded work                 | `Analysis stale: newer edit pending`        |
 
 The UI must be observational. It must not infer semantic state from document text.
+Opening or editing the current version can report `compiling`; a save without a
+version change must not replace a settled status with `compiling`.
 
 ## Test Plan
 
