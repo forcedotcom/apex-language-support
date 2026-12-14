@@ -18,9 +18,7 @@ import {
 import type {
   OrgArtifactRequest,
   OrgArtifactSearchResult,
-} from '../src/services/org-artifact-adapter';
-import { OrgArtifactFileSystem } from '../src/services/org-artifact-fs';
-import { OrgSObjectAdapter } from '../src/sobjects/org-sobject-adapter';
+} from '@salesforce/apex-lsp-client';
 
 const context = { subscriptions: [] } as unknown as vscode.ExtensionContext;
 
@@ -63,7 +61,6 @@ function createDependencies(
     request: OrgArtifactRequest,
   ) => OrgArtifactSearchResult | Effect.Effect<OrgArtifactSearchResult>,
 ) {
-  const fileSystem = new OrgArtifactFileSystem();
   const telemetry: Record<string, unknown>[] = [];
   const search = vi.fn((request: OrgArtifactRequest) => {
     const result = resolve(request);
@@ -72,11 +69,10 @@ function createDependencies(
   const isServicesAvailable = vi.fn(() => true);
   const notifyServicesUnavailable = vi.fn().mockResolvedValue(undefined);
   const dependencies: MissingArtifactHandlerDependencies = {
-    orgAdapter: { search },
-    sObjectAdapter: new OrgSObjectAdapter(fileSystem),
-    fileSystem,
-    workspaceComponentAdapter: {
-      resolve: vi.fn().mockResolvedValue(new Map()),
+    catalogAdapter: {
+      isAvailable: () => true,
+      search,
+      resolveWorkspace: vi.fn().mockResolvedValue(new Map()),
     },
     servicesAvailability: {
       isAvailable: isServicesAvailable,
@@ -87,25 +83,14 @@ function createDependencies(
   return {
     dependencies,
     search,
-    fileSystem,
     telemetry,
-    workspaceResolve: dependencies.workspaceComponentAdapter
-      .resolve as MockedFunction<
-      MissingArtifactHandlerDependencies['workspaceComponentAdapter']['resolve']
+    workspaceResolve: dependencies.catalogAdapter
+      .resolveWorkspace as MockedFunction<
+      MissingArtifactHandlerDependencies['catalogAdapter']['resolveWorkspace']
     >,
     isServicesAvailable,
     notifyServicesUnavailable,
   };
-}
-
-async function waitFor(predicate: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 50; attempt++) {
-    if (predicate()) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-  throw new Error('condition was not reached');
 }
 
 describe('handleFindMissingArtifact', () => {
@@ -215,16 +200,24 @@ describe('handleFindMissingArtifact', () => {
       if (request.kind === 'sobject') {
         return {
           kind: 'sobject-describe',
-          name: request.name,
-          describe: rawDescribe(request.name),
+          artifact: {
+            identifierType: 'sobject',
+            name: request.name,
+            describe: {
+              ...rawDescribe(request.name),
+              definitionTarget: { uri: 'sf-org-metadata:/CustomObject' },
+              fields: rawDescribe(request.name).fields.map((field) => ({
+                ...field,
+                definitionTarget: { uri: 'sf-org-metadata:/CustomObject' },
+              })),
+            },
+          },
         };
       }
       if (request.kind === 'trigger') {
         return {
           kind: 'trigger-source',
-          id: '01q',
-          name: request.name,
-          source: `trigger ${request.name} on Account (before insert) {}`,
+          uri: `sf-org-metadata:///ApexTrigger/${request.name}.trigger`,
         };
       }
       return {
@@ -239,7 +232,7 @@ describe('handleFindMissingArtifact', () => {
           'apex-class:localclass',
           {
             kind: 'source',
-            uri: vscode.Uri.parse('file:///workspace/LocalClass.cls'),
+            uri: 'file:///workspace/LocalClass.cls',
           },
         ],
       ]),
@@ -288,7 +281,6 @@ describe('handleFindMissingArtifact', () => {
           type: 'org_artifact_resolution',
           identifierType: 'trigger',
           outcome: 'resolved',
-          serializedBytes: expect.any(Number),
         }),
       ]),
     );
@@ -300,9 +292,7 @@ describe('handleFindMissingArtifact', () => {
   it('opens background documents without showing editors', async () => {
     const harness = createDependencies((request) => ({
       kind: 'apex-source',
-      id: '01p',
-      name: request.name,
-      source: `public class ${request.name} {}`,
+      uri: `sf-org-metadata:///ApexClass/${request.name}.cls`,
     }));
 
     const result = await handleFindMissingArtifact(
@@ -321,6 +311,50 @@ describe('handleFindMissingArtifact', () => {
     expect(vscode.window.showTextDocument).not.toHaveBeenCalled();
   });
 
+  it('returns not found when a catalog lookup exceeds the request timeout', async () => {
+    const never = new Promise<OrgArtifactSearchResult>(() => undefined);
+    const harness = createDependencies(() => Effect.promise(() => never));
+
+    await expect(
+      handleFindMissingArtifact(
+        {
+          ...params([{ name: 'Slow__c', identifierType: 'sobject' }]),
+          timeoutMsHint: 1,
+        },
+        context,
+        harness.dependencies,
+      ),
+    ).resolves.toEqual({ notFound: true });
+    expect(harness.telemetry).toContainEqual({
+      type: 'org_artifact_resolution',
+      outcome: 'timeout',
+      artifactCount: 1,
+      identifierTypes: 'sobject',
+    });
+  });
+
+  it('opens a namespaced catalog document URI', async () => {
+    const harness = createDependencies((request) => ({
+      kind: 'apex-source',
+      uri: `sf-org-metadata:///ApexClass/${request.name}.cls`,
+    }));
+    const request = params([
+      {
+        name: 'billing.RemoteService',
+        identifierType: 'apex-class',
+      },
+    ]);
+
+    const result = await handleFindMissingArtifact(
+      request,
+      context,
+      harness.dependencies,
+    );
+    expect(result).toMatchObject({
+      opened: ['sf-org-metadata:///ApexClass/billing.RemoteService.cls'],
+    });
+  });
+
   it('does not show an Apex class resolved for a blocking hover request', async () => {
     const harness = createDependencies((request) => ({
       kind: 'not-found',
@@ -333,7 +367,7 @@ describe('handleFindMissingArtifact', () => {
           'apex-class:classa',
           {
             kind: 'source',
-            uri: vscode.Uri.parse('file:///workspace/ClassA.cls'),
+            uri: 'file:///workspace/ClassA.cls',
           },
         ],
       ]),
@@ -359,9 +393,7 @@ describe('handleFindMissingArtifact', () => {
   it('does not show an org Apex class resolved for a blocking hover request', async () => {
     const harness = createDependencies((request) => ({
       kind: 'apex-source',
-      id: '01p',
-      name: request.name,
-      source: `public class ${request.name} {}`,
+      uri: `sf-org-metadata:///ApexClass/${request.name}.cls`,
     }));
 
     await handleFindMissingArtifact(
@@ -390,7 +422,7 @@ describe('handleFindMissingArtifact', () => {
           'apex-class:implementationclass',
           {
             kind: 'source',
-            uri: vscode.Uri.parse('file:///workspace/ImplementationClass.cls'),
+            uri: 'file:///workspace/ImplementationClass.cls',
           },
         ],
       ]),
@@ -408,95 +440,6 @@ describe('handleFindMissingArtifact', () => {
 
     expect(vscode.window.showTextDocument).not.toHaveBeenCalled();
   });
-
-  it('refreshes managed source at one opaque VFS URI', async () => {
-    let version = 1;
-    const harness = createDependencies((request) => ({
-      kind: 'apex-source',
-      id: '01p',
-      name: 'RemoteService',
-      namespace: 'billing',
-      source:
-        'global class RemoteService { ' +
-        `global static Integer version() { return ${version++}; } }`,
-    }));
-    const request = params([
-      {
-        name: 'billing.RemoteService',
-        identifierType: 'apex-class',
-      },
-    ]);
-
-    const first = await handleFindMissingArtifact(
-      request,
-      context,
-      harness.dependencies,
-    );
-    const second = await handleFindMissingArtifact(
-      request,
-      context,
-      harness.dependencies,
-    );
-    const firstUri = 'opened' in first ? first.opened[0] : undefined;
-    const secondUri = 'opened' in second ? second.opened[0] : undefined;
-
-    expect(firstUri).toBe(secondUri);
-    expect(
-      harness.fileSystem.provideTextDocumentContent(
-        vscode.Uri.parse(secondUri!),
-      ),
-    ).toContain('return 2');
-    expect(harness.search).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([
-    {
-      label: 'sObject describe',
-      identifierType: 'sobject' as const,
-      result: {
-        kind: 'sobject-describe' as const,
-        name: 'Account',
-        describe: rawDescribe('Account'),
-      },
-    },
-    {
-      label: 'Apex source',
-      identifierType: 'apex-class' as const,
-      result: {
-        kind: 'apex-source' as const,
-        id: '01p',
-        name: 'Account',
-        source: 'public class Account {}',
-      },
-    },
-  ])(
-    'discards an in-flight $label completed after an org switch',
-    async ({ identifierType, result }) => {
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const harness = createDependencies(() =>
-        Effect.promise(async () => {
-          await gate;
-          return result;
-        }),
-      );
-      const resolving = handleFindMissingArtifact(
-        params([{ name: 'Account', identifierType }]),
-        context,
-        harness.dependencies,
-      );
-      await waitFor(() => harness.search.mock.calls.length === 1);
-
-      harness.fileSystem.clear();
-      release();
-
-      await expect(resolving).resolves.toEqual({ notFound: true });
-      expect(harness.fileSystem.size).toBe(0);
-      expect(vscode.workspace.openTextDocument).not.toHaveBeenCalled();
-    },
-  );
 
   it('keeps an untyped ambiguous identifier on the Apex-class branch', async () => {
     const harness = createDependencies((request) => ({
@@ -524,8 +467,15 @@ describe('handleFindMissingArtifact', () => {
       request.kind === 'sobject'
         ? {
             kind: 'sobject-describe',
-            name: 'Account',
-            describe: rawDescribe('Account'),
+            artifact: {
+              identifierType: 'sobject',
+              name: 'Account',
+              describe: {
+                ...rawDescribe('Account'),
+                definitionTarget: { uri: 'sf-org-metadata:/CustomObject' },
+                fields: [],
+              },
+            },
           }
         : {
             kind: 'not-found',
@@ -567,8 +517,15 @@ describe('handleFindMissingArtifact', () => {
     ];
     const harness = createDependencies((request) => ({
       kind: 'sobject-describe',
-      name: request.name,
-      describe: rawDescribe(request.name),
+      artifact: {
+        identifierType: 'sobject',
+        name: request.name,
+        describe: {
+          ...rawDescribe(request.name),
+          definitionTarget: { uri: 'sf-org-metadata:/CustomObject' },
+          fields: [],
+        },
+      },
     }));
 
     const result = await handleFindMissingArtifact(
@@ -591,16 +548,21 @@ describe('handleFindMissingArtifact', () => {
   it('maps oversized sObjects to existing not-found suppression', async () => {
     const harness = createDependencies((request) => ({
       kind: 'sobject-describe',
-      name: request.name,
-      describe: {
-        ...rawDescribe(request.name),
-        fields: [
-          {
-            name: 'Huge__c',
-            type: 'string',
-            label: 'x'.repeat(5 * 1024 * 1024),
-          },
-        ],
+      artifact: {
+        identifierType: 'sobject',
+        name: request.name,
+        describe: {
+          ...rawDescribe(request.name),
+          definitionTarget: { uri: 'sf-org-metadata:/CustomObject' },
+          fields: [
+            {
+              name: 'Huge__c',
+              type: 'string',
+              label: 'x'.repeat(5 * 1024 * 1024),
+              definitionTarget: { uri: 'sf-org-metadata:/CustomObject' },
+            },
+          ],
+        },
       },
     }));
 
@@ -611,7 +573,6 @@ describe('handleFindMissingArtifact', () => {
         harness.dependencies,
       ),
     ).resolves.toEqual({ notFound: true });
-    expect(harness.fileSystem.size).toBe(0);
   });
 
   it.each([

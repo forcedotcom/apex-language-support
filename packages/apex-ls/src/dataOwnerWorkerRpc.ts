@@ -21,6 +21,7 @@ import {
   DispatchDocumentOpen,
   DispatchDocumentSave,
   DispatchFilesCreated,
+  DispatchUriSchemeEvicted,
   DispatchFilesDeleted,
   DispatchFilesRenamed,
   DrainDeferredReferences,
@@ -408,6 +409,19 @@ export const DataOwnerWorkerRpcHandlers = DataOwnerWorkerRpcGroup.toLayer({
           Effect.orDie,
           Effect.flatMap(Effect.fail),
         ),
+      ),
+    ),
+  DispatchUriSchemeEvicted: (request) =>
+    dataOwnerWorkerHandlers.DispatchUriSchemeEvicted(request).pipe(
+      Effect.flatMap((result) =>
+        Schema.decodeUnknownEffect(DispatchUriSchemeEvicted.success)(
+          result,
+        ).pipe(Effect.orDie),
+      ),
+      Effect.catch((error) =>
+        Schema.decodeUnknownEffect(DispatchUriSchemeEvicted.failure)(
+          error,
+        ).pipe(Effect.orDie, Effect.flatMap(Effect.fail)),
       ),
     ),
 });

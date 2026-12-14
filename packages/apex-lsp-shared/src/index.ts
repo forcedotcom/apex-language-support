@@ -547,6 +547,7 @@ export {
   DispatchFilesDeleted,
   DispatchFilesRenamed,
   DispatchFilesCreated,
+  DispatchUriSchemeEvicted,
   EvictFiles,
   DispatchHover,
   DispatchDefinition,

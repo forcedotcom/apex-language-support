@@ -47,6 +47,7 @@ import {
   DispatchFilesDeleted,
   DispatchFilesRenamed,
   DispatchFilesCreated,
+  DispatchUriSchemeEvicted,
   EvictFiles,
   DispatchHover,
   DispatchDefinition,
@@ -96,6 +97,15 @@ export const DispatchFilesCreatedRpc = Rpc.make('DispatchFilesCreated', {
   success: DispatchFilesCreated.success,
   error: DispatchFilesCreated.failure,
 });
+
+export const DispatchUriSchemeEvictedRpc = Rpc.make(
+  'DispatchUriSchemeEvicted',
+  {
+    payload: DispatchUriSchemeEvicted,
+    success: DispatchUriSchemeEvicted.success,
+    error: DispatchUriSchemeEvicted.failure,
+  },
+);
 
 export const EvictFilesRpc = Rpc.make('EvictFiles', {
   payload: EvictFiles,
@@ -453,6 +463,7 @@ export const DataOwnerWorkerRpcGroup = RpcGroup.make(
   DispatchFilesDeletedRpc,
   DispatchFilesRenamedRpc,
   DispatchFilesCreatedRpc,
+  DispatchUriSchemeEvictedRpc,
 );
 
 /** RPC surface for stateless LSP request-pool workers. */
@@ -511,6 +522,7 @@ export const WorkerRpcGroup = RpcGroup.make(
   DispatchFilesDeletedRpc,
   DispatchFilesRenamedRpc,
   DispatchFilesCreatedRpc,
+  DispatchUriSchemeEvictedRpc,
   DispatchHoverRpc,
   DispatchDefinitionRpc,
   DispatchCompletionRpc,

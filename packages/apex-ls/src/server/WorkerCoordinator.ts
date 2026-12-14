@@ -18,7 +18,7 @@ import * as Worker from 'effect/workers/Worker';
 import { WorkerError } from 'effect/workers/WorkerError';
 import * as RpcClient from 'effect/rpc/RpcClient';
 import * as RpcWorker from 'effect/rpc/RpcWorker';
-import { Duration, Effect, Layer, Scope } from 'effect';
+import { Duration, Effect, Layer, Match, Scope } from 'effect';
 import {
   WorkerInit,
   PingWorker,
@@ -61,6 +61,7 @@ import {
   DispatchDocumentSave,
   DispatchDocumentClose,
   DispatchFilesCreated,
+  DispatchUriSchemeEvicted,
   DispatchFilesDeleted,
   DispatchFilesRenamed,
   EvictFiles,
@@ -941,6 +942,7 @@ const DISPATCH_ROUTING: Record<LSPRequestType, DispatchTarget> = {
   filesDeleted: 'dataOwner',
   filesRenamed: 'dataOwner',
   filesCreated: 'dataOwner',
+  uriSchemeEvicted: 'dataOwner',
   // LSP protocol operations
   // File-scoped symbol readers run on the request pool (each loads the file's
   // subset) so the coordinator holds no symbols.
@@ -1032,6 +1034,7 @@ const FILE_OPERATION_TYPES: ReadonlySet<LSPRequestType> = new Set([
   'filesDeleted',
   'filesRenamed',
   'filesCreated',
+  'uriSchemeEvicted',
 ]);
 
 /**
@@ -1596,64 +1599,36 @@ function executeDataOwnerRpc(
   client: RpcClient.FromGroup<typeof DataOwnerWorkerRpcGroup>,
   request: DataOwnerRequest,
 ): Effect.Effect<unknown, unknown> {
-  switch (request._tag) {
-    case 'WorkerRemoteStdlibWarmup':
-      return client.WorkerRemoteStdlibWarmup(request);
-    case 'DataOwnerPreloadStandardNamespaces':
-      return client.DataOwnerPreloadStandardNamespaces(request);
-    case 'QuerySymbolSubset':
-      return client.QuerySymbolSubset(request);
-    case 'AwaitSymbolReadiness':
-      return client.AwaitSymbolReadiness(request);
-    case 'UpdateSymbolSubset':
-      return client.UpdateSymbolSubset(request);
-    case 'InstallSObjectArtifacts':
-      return client.InstallSObjectArtifacts(request);
-    case 'ResolveDepUris':
-      return client.ResolveDepUris(request);
-    case 'ResolveDependentUris':
-      return client.ResolveDependentUris(request);
-    case 'WorkspaceBatchIngest':
-      return client.WorkspaceBatchIngest(request);
-    case 'WorkspaceBatchCompileOnDataOwner':
-      return client.WorkspaceBatchCompileOnDataOwner(request);
-    case 'BeginWorkspaceLoadSession':
-      return client.BeginWorkspaceLoadSession(request);
-    case 'DrainDeferredReferences':
-      return client.DrainDeferredReferences(request);
-    case 'QueryGraphData':
-      return client.QueryGraphData(request);
-    case 'QueryDebuggerMetadata':
-      return client.QueryDebuggerMetadata(request);
-    case 'DataOwnerQuerySymbolByName':
-      return client.DataOwnerQuerySymbolByName(request);
-    case 'CheckMemberConflicts':
-      return client.CheckMemberConflicts(request);
-    case 'FindOccurrenceCandidates':
-      return client.FindOccurrenceCandidates(request);
-    case 'ResolveMethodRenameFamily':
-      return client.ResolveMethodRenameFamily(request);
-    case 'CompileDocument':
-      return client.CompileDocument(request);
-    case 'DispatchDocumentOpen':
-      return client.DispatchDocumentOpen(request);
-    case 'DispatchDocumentChange':
-      return client.DispatchDocumentChange(request);
-    case 'DispatchDocumentSave':
-      return client.DispatchDocumentSave(request);
-    case 'DispatchDocumentClose':
-      return client.DispatchDocumentClose(request);
-    case 'DispatchFilesDeleted':
-      return client.DispatchFilesDeleted(request);
-    case 'DispatchFilesRenamed':
-      return client.DispatchFilesRenamed(request);
-    case 'DispatchFilesCreated':
-      return client.DispatchFilesCreated(request);
-    default:
-      return Effect.die(
-        new Error(`Unsupported data-owner RPC request: ${request._tag}`),
-      );
-  }
+  return Match.typeTags<DataOwnerRequest, Effect.Effect<unknown, unknown>>()({
+    WorkerRemoteStdlibWarmup: client.WorkerRemoteStdlibWarmup,
+    DataOwnerPreloadStandardNamespaces:
+      client.DataOwnerPreloadStandardNamespaces,
+    QuerySymbolSubset: client.QuerySymbolSubset,
+    AwaitSymbolReadiness: client.AwaitSymbolReadiness,
+    UpdateSymbolSubset: client.UpdateSymbolSubset,
+    InstallSObjectArtifacts: client.InstallSObjectArtifacts,
+    ResolveDepUris: client.ResolveDepUris,
+    ResolveDependentUris: client.ResolveDependentUris,
+    WorkspaceBatchIngest: client.WorkspaceBatchIngest,
+    WorkspaceBatchCompileOnDataOwner: client.WorkspaceBatchCompileOnDataOwner,
+    BeginWorkspaceLoadSession: client.BeginWorkspaceLoadSession,
+    DrainDeferredReferences: client.DrainDeferredReferences,
+    QueryGraphData: client.QueryGraphData,
+    QueryDebuggerMetadata: client.QueryDebuggerMetadata,
+    DataOwnerQuerySymbolByName: client.DataOwnerQuerySymbolByName,
+    CheckMemberConflicts: client.CheckMemberConflicts,
+    FindOccurrenceCandidates: client.FindOccurrenceCandidates,
+    ResolveMethodRenameFamily: client.ResolveMethodRenameFamily,
+    CompileDocument: client.CompileDocument,
+    DispatchDocumentOpen: client.DispatchDocumentOpen,
+    DispatchDocumentChange: client.DispatchDocumentChange,
+    DispatchDocumentSave: client.DispatchDocumentSave,
+    DispatchDocumentClose: client.DispatchDocumentClose,
+    DispatchFilesDeleted: client.DispatchFilesDeleted,
+    DispatchFilesRenamed: client.DispatchFilesRenamed,
+    DispatchFilesCreated: client.DispatchFilesCreated,
+    DispatchUriSchemeEvicted: client.DispatchUriSchemeEvicted,
+  })(request);
 }
 
 /** Dispatch an LSP request through its schema-specific request-pool RPC. */
@@ -1661,46 +1636,25 @@ function executeRequestPoolRpc(
   client: RpcClient.FromGroup<typeof RequestPoolWorkerRpcGroup>,
   request: LspRequestMessage,
 ): Effect.Effect<unknown, unknown> {
-  switch (request._tag) {
-    case 'WorkerRemoteStdlibWarmup':
-      return client.WorkerRemoteStdlibWarmup(request);
-    case 'DispatchHover':
-      return client.DispatchHover(request);
-    case 'DispatchDefinition':
-      return client.DispatchDefinition(request);
-    case 'DispatchCompletion':
-      return client.DispatchCompletion(request);
-    case 'DispatchSignatureHelp':
-      return client.DispatchSignatureHelp(request);
-    case 'DispatchCodeAction':
-      return client.DispatchCodeAction(request);
-    case 'DispatchReferences':
-      return client.DispatchReferences(request);
-    case 'DispatchRename':
-      return client.DispatchRename(request);
-    case 'DispatchPrepareRename':
-      return client.DispatchPrepareRename(request);
-    case 'DispatchImplementation':
-      return client.DispatchImplementation(request);
-    case 'DispatchDocumentSymbol':
-      return client.DispatchDocumentSymbol(request);
-    case 'DispatchSemanticTokens':
-      return client.DispatchSemanticTokens(request);
-    case 'DispatchCodeLens':
-      return client.DispatchCodeLens(request);
-    case 'DispatchDiagnostic':
-      return client.DispatchDiagnostic(request);
-    case 'DispatchCrossFileEnrichment':
-      return client.DispatchCrossFileEnrichment(request);
-    case 'DispatchGenericLspRequest':
-      return client.DispatchGenericLspRequest(request);
-    case 'EvictFiles':
-      return client.EvictFiles(request);
-    default:
-      return Effect.die(
-        new Error(`Unsupported request-pool RPC request: ${request._tag}`),
-      );
-  }
+  return Match.typeTags<LspRequestMessage, Effect.Effect<unknown, unknown>>()({
+    WorkerRemoteStdlibWarmup: client.WorkerRemoteStdlibWarmup,
+    DispatchHover: client.DispatchHover,
+    DispatchDefinition: client.DispatchDefinition,
+    DispatchCompletion: client.DispatchCompletion,
+    DispatchSignatureHelp: client.DispatchSignatureHelp,
+    DispatchCodeAction: client.DispatchCodeAction,
+    DispatchReferences: client.DispatchReferences,
+    DispatchRename: client.DispatchRename,
+    DispatchPrepareRename: client.DispatchPrepareRename,
+    DispatchImplementation: client.DispatchImplementation,
+    DispatchDocumentSymbol: client.DispatchDocumentSymbol,
+    DispatchSemanticTokens: client.DispatchSemanticTokens,
+    DispatchCodeLens: client.DispatchCodeLens,
+    DispatchDiagnostic: client.DispatchDiagnostic,
+    DispatchCrossFileEnrichment: client.DispatchCrossFileEnrichment,
+    DispatchGenericLspRequest: client.DispatchGenericLspRequest,
+    EvictFiles: client.EvictFiles,
+  })(request);
 }
 
 /**
@@ -1836,6 +1790,10 @@ function buildDataOwnerMessage(
           (params as { files?: Array<{ oldUri: string; newUri: string }> })
             .files ?? []
         ).map(({ oldUri, newUri }) => ({ oldUri, newUri })),
+      });
+    case 'uriSchemeEvicted':
+      return new DispatchUriSchemeEvicted({
+        scheme: (params as { readonly scheme: string }).scheme,
       });
     default:
       throw new Error(`No data-owner mapping for request type: ${type}`);

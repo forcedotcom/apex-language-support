@@ -35,7 +35,6 @@ vi.mock('../src/language-server', () => ({
 
 import * as vscode from 'vscode';
 import { activate, deactivate } from '../src/extension';
-import { getOrgArtifactFileSystem } from '../src/services/org-artifact-fs';
 import { getClient } from '../src/language-server';
 
 // Import mocked functions
@@ -155,20 +154,6 @@ describe('Apex Language Server Extension ()', () => {
 
     await deactivate();
     expect(true).toBe(true);
-  });
-
-  it('clears org artifacts on deactivation so a restart cannot leak them', async () => {
-    const fileSystem = getOrgArtifactFileSystem();
-    fileSystem.materializeSource({
-      kind: 'apex-class',
-      name: 'OldOrgClass',
-      source: 'global class OldOrgClass {}',
-    });
-    expect(fileSystem.size).toBe(1);
-
-    await deactivate();
-
-    expect(fileSystem.size).toBe(0);
   });
 
   it('sets log level from workspace settings', async () => {

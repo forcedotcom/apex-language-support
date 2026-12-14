@@ -48,6 +48,7 @@ import {
   DispatchDocumentSave,
   DispatchDocumentClose,
   DispatchFilesDeleted,
+  DispatchUriSchemeEvicted,
   DispatchFilesRenamed,
   DispatchFilesCreated,
   EvictFiles,
@@ -249,6 +250,7 @@ export const AllWorkerRequests = Schema.Union([
   DispatchFilesDeleted,
   DispatchFilesRenamed,
   DispatchFilesCreated,
+  DispatchUriSchemeEvicted,
   DispatchHover,
   DispatchDefinition,
   DispatchCompletion,
@@ -908,11 +910,24 @@ export function loadSymbolDataForEnrichment(
         svc.symbolManager.getSymbolTableForFile(uri),
       );
       const currentDetail = currentTable?.getDetailLevel();
+      // Dependencies, including native SObjects installed by a concurrent
+      // missing-artifact request, live only in the authoritative data owner.
+      // The request worker's unchanged cursor table is safe to reuse, but it
+      // must not skip the owner query or it will never observe those tables.
+      // Keep the fast path only when the current cursor has no unresolved
+      // cross-file references to refresh.
+      const hasUnresolvedReferences = currentTable
+        ?.getAllReferences()
+        .some(
+          (reference) =>
+            !reference.resolvedSymbolId && !reference.resolvedTypeId,
+        );
       if (
         cached?.content === content &&
         cached.sourceVersion === options.sourceVersion &&
         cached.table === currentTable &&
-        currentDetail === 'full'
+        currentDetail === 'full' &&
+        !hasUnresolvedReferences
       ) {
         reusedLocalTables = 1;
         if (options.telemetry) {
@@ -5209,6 +5224,18 @@ export const workerHandlers = {
       Effect.sync(() => dataOwnerFileLifecycle(svc).createFiles(req.uris)),
   ),
 
+  DispatchUriSchemeEvicted: dataOwnerDocHandler(
+    'DispatchUriSchemeEvicted',
+    (svc, req) =>
+      Effect.gen(function* () {
+        const outcome = yield* Effect.promise(() =>
+          dataOwnerFileLifecycle(svc).evictUriScheme(req.scheme),
+        );
+        yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
+        return outcome;
+      }),
+  ),
+
   // -- Interactive compilation via the data-owner-managed Effect Worker pool ---
 
   CompileDocument: (req) =>
@@ -5532,6 +5559,7 @@ export const dataOwnerWorkerHandlers = {
   DispatchFilesDeleted: workerHandlers.DispatchFilesDeleted,
   DispatchFilesRenamed: workerHandlers.DispatchFilesRenamed,
   DispatchFilesCreated: workerHandlers.DispatchFilesCreated,
+  DispatchUriSchemeEvicted: workerHandlers.DispatchUriSchemeEvicted,
 };
 
 /** Concrete handler surface owned by stateless LSP request workers. */

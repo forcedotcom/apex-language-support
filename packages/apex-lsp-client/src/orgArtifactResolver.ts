@@ -10,9 +10,9 @@ import {
   workspaceIdentifierKey,
   type FindMissingArtifactParams,
   type FindMissingArtifactResult,
+  isWithinSObjectWireLimit,
   type MissingArtifactIdentifierType,
   type MissingArtifactPayload,
-  type SObjectDescribe,
   type WireIdentifierSpec,
 } from '@salesforce/apex-lsp-shared';
 
@@ -36,15 +36,11 @@ export type OrgArtifactRequest =
 export type OrgArtifactSearchResult =
   | {
       readonly kind: 'sobject-describe';
-      readonly name: string;
-      readonly describe: unknown;
+      readonly artifact: MissingArtifactPayload;
     }
   | {
       readonly kind: 'apex-source' | 'trigger-source';
-      readonly id: string;
-      readonly name: string;
-      readonly namespace?: string;
-      readonly source: string;
+      readonly uri: string;
     }
   | {
       readonly kind: 'not-found';
@@ -68,8 +64,9 @@ export type WorkspaceArtifactResolution =
   | { readonly kind: 'sobject'; readonly artifact: MissingArtifactPayload }
   | { readonly kind: 'source'; readonly uri: string };
 
+/** @deprecated Catalog results are already valid missing-artifact payloads. */
 export type SObjectAdaptationResult =
-  | { readonly status: 'ok'; readonly describe: SObjectDescribe }
+  | { readonly status: 'ok'; readonly describe: never }
   | { readonly status: 'too-large' | 'invalid' | 'stale' };
 
 export interface OrgArtifactResolverProvider {
@@ -80,19 +77,6 @@ export interface OrgArtifactResolverProvider {
   readonly searchOrg: (
     request: OrgArtifactRequest,
   ) => Promise<OrgArtifactSearchResult>;
-  readonly adaptSObject: (
-    describe: unknown,
-    generation: number,
-  ) => SObjectAdaptationResult;
-  readonly materializeSource: (
-    input: {
-      readonly kind: 'apex-class' | 'trigger';
-      readonly name: string;
-      readonly namespace?: string;
-      readonly source: string;
-    },
-    generation: number,
-  ) => string | undefined;
   readonly openDocument: (
     uri: string,
     mode: FindMissingArtifactParams['mode'],
@@ -142,6 +126,9 @@ export async function resolveMissingArtifacts(
       params.mode,
       provider,
     );
+    if (org.unavailable) {
+      await provider.onUnavailable?.(identifiers, params.mode);
+    }
     const opened = Array.from(new Set([...workspace.opened, ...org.opened]));
     const artifacts = [...workspace.artifacts, ...org.artifacts];
     if (artifacts.length > 0)
@@ -226,9 +213,11 @@ async function resolveFromOrg(
 ): Promise<{
   readonly artifacts: MissingArtifactPayload[];
   readonly opened: string[];
+  readonly unavailable: boolean;
 }> {
   const artifacts: MissingArtifactPayload[] = [];
   const opened: string[] = [];
+  let unavailable = false;
   const results = await Promise.allSettled(
     identifiers.map(async (identifier) => {
       const generation = provider.generation();
@@ -252,29 +241,30 @@ async function resolveFromOrg(
     }
     const { generation, request, startedAt, result } = settled.value;
     if (result.kind === 'sobject-describe') {
-      const adapted = provider.adaptSObject(result.describe, generation);
-      if (adapted.status === 'ok') {
-        artifacts.push({
-          identifierType: 'sobject',
-          name: adapted.describe.name,
-          describe: adapted.describe,
-        });
-      }
+      const resolved =
+        generation === provider.generation() &&
+        isWithinSObjectWireLimit(result.artifact);
+      if (resolved) artifacts.push(result.artifact);
       provider.onOrgResult?.(
         request,
         result,
-        adapted.status === 'ok' ? 'resolved' : adapted.status,
+        resolved
+          ? 'resolved'
+          : generation === provider.generation()
+            ? 'too-large'
+            : 'stale',
         {
           durationMs: Date.now() - startedAt,
-          ...(adapted.status === 'ok' && {
-            fieldCount: adapted.describe.fields.length,
-            serializedBytes: utf8Size(JSON.stringify(adapted.describe)),
+          ...(resolved && {
+            fieldCount: result.artifact.describe.fields.length,
+            serializedBytes: utf8Size(JSON.stringify(result.artifact.describe)),
           }),
         },
       );
       continue;
     }
     if (result.kind !== 'apex-source' && result.kind !== 'trigger-source') {
+      unavailable ||= result.kind === 'unavailable';
       provider.onOrgResult?.(
         request,
         result,
@@ -285,28 +275,24 @@ async function resolveFromOrg(
       );
       continue;
     }
-    const uri = provider.materializeSource(
-      {
-        kind: result.kind === 'apex-source' ? 'apex-class' : 'trigger',
-        name: result.name,
-        namespace: result.namespace,
-        source: result.source,
-      },
-      generation,
-    );
-    const openedDocument = uri && (await provider.openDocument(uri, mode));
-    if (openedDocument) opened.push(uri);
+    if (generation !== provider.generation()) {
+      provider.onOrgResult?.(request, result, 'stale', {
+        durationMs: Date.now() - startedAt,
+      });
+      continue;
+    }
+    const openedDocument = await provider.openDocument(result.uri, mode);
+    if (openedDocument) opened.push(result.uri);
     provider.onOrgResult?.(
       request,
       result,
-      uri ? (openedDocument ? 'resolved' : 'open-failed') : 'stale',
+      openedDocument ? 'resolved' : 'open-failed',
       {
         durationMs: Date.now() - startedAt,
-        serializedBytes: utf8Size(result.source),
       },
     );
   }
-  return { artifacts, opened };
+  return { artifacts, opened, unavailable };
 }
 
 function identifierType(

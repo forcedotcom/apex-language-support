@@ -262,6 +262,11 @@ export type LSPDispatchRequest =
       readonly type: 'filesCreated';
       readonly params: CreateFilesParams;
       readonly result: FileOperationResult;
+    }
+  | {
+      readonly type: 'uriSchemeEvicted';
+      readonly params: { readonly scheme: string };
+      readonly result: FileOperationResult;
     };
 
 type DispatchRequestFor<T extends LSPRequestType> = Extract<

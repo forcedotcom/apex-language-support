@@ -17,13 +17,7 @@ import {
 } from '@salesforce/apex-lsp-shared';
 import * as Effect from 'effect/Effect';
 import { logToOutputChannel } from './logging';
-import { OrgArtifactAdapter } from './services/org-artifact-adapter';
-import {
-  getOrgArtifactFileSystem,
-  type OrgArtifactFileSystem,
-} from './services/org-artifact-fs';
-import { OrgSObjectAdapter } from './sobjects/org-sobject-adapter';
-import { WorkspaceComponentSetAdapter } from './services/workspace-component-set-adapter';
+import { OrgMetadataCatalogAdapter } from './services/org-metadata-catalog-adapter';
 import { emitTelemetrySpan } from './observability/extensionTracing';
 import {
   isSalesforceServicesAvailable,
@@ -34,15 +28,9 @@ const SHOW_SALESFORCE_SERVICES = 'Show Salesforce Services';
 let servicesUnavailableNotice: Promise<void> | undefined;
 
 export interface MissingArtifactHandlerDependencies {
-  readonly orgAdapter: Pick<OrgArtifactAdapter, 'search'>;
-  readonly sObjectAdapter: Pick<OrgSObjectAdapter, 'adapt'>;
-  readonly fileSystem: Pick<
-    OrgArtifactFileSystem,
-    'generation' | 'materializeSource'
-  >;
-  readonly workspaceComponentAdapter: Pick<
-    WorkspaceComponentSetAdapter,
-    'resolve'
+  readonly catalogAdapter: Pick<
+    OrgMetadataCatalogAdapter,
+    'isAvailable' | 'resolveWorkspace' | 'search'
   >;
   readonly servicesAvailability: {
     readonly isAvailable: () => boolean;
@@ -66,24 +54,65 @@ export async function handleFindMissingArtifact(
     `🔍 Handling missing artifact request for: ${names}`,
     'debug',
   );
-  return resolveMissingArtifacts(
-    params,
-    createResolverProvider(
-      dependencies,
-      params.origin.requestKind,
-      ingestDocument,
+  return resolveWithinTimeout(
+    resolveMissingArtifacts(
+      params,
+      createResolverProvider(
+        dependencies,
+        params.origin.requestKind,
+        ingestDocument,
+      ),
     ),
+    params.timeoutMsHint,
+    () =>
+      dependencies.recordTelemetry?.({
+        type: 'org_artifact_resolution',
+        outcome: 'timeout',
+        artifactCount: params.identifiers.length,
+        identifierTypes: identifierTypes(params.identifiers),
+      }),
   );
+}
+
+/** Prevent a stalled Services activation or catalog request from holding an LSP hover open indefinitely. */
+async function resolveWithinTimeout(
+  resolution: Promise<FindMissingArtifactResult>,
+  timeoutMs: number | undefined,
+  onTimeout: () => void,
+): Promise<FindMissingArtifactResult> {
+  if (!timeoutMs || timeoutMs <= 0) return resolution;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const timeoutResult = new Promise<FindMissingArtifactResult>((resolve) => {
+    timeout = setTimeout(() => {
+      onTimeout();
+      resolve({ notFound: true });
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([resolution, timeoutResult]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
+
+function identifierTypes(
+  identifiers: readonly {
+    readonly identifierType?: 'apex-class' | 'trigger' | 'sobject';
+  }[],
+): string {
+  return Array.from(
+    new Set(
+      identifiers.map(
+        (identifier) => identifier.identifierType ?? 'apex-class',
+      ),
+    ),
+  ).join(',');
 }
 
 function createDefaultDependencies(): MissingArtifactHandlerDependencies {
   if (defaultDependencies) return defaultDependencies;
-  const fileSystem = getOrgArtifactFileSystem();
   defaultDependencies = {
-    orgAdapter: new OrgArtifactAdapter(),
-    sObjectAdapter: new OrgSObjectAdapter(fileSystem),
-    fileSystem,
-    workspaceComponentAdapter: new WorkspaceComponentSetAdapter(),
+    catalogAdapter: new OrgMetadataCatalogAdapter(),
     servicesAvailability: {
       isAvailable: isSalesforceServicesAvailable,
       notifyUnavailable: notifySalesforceServicesUnavailable,
@@ -100,27 +129,13 @@ function createResolverProvider(
 ): OrgArtifactResolverProvider {
   return {
     isAvailable: dependencies.servicesAvailability.isAvailable,
-    resolveWorkspace: async (identifiers) => {
-      const resolutions =
-        await dependencies.workspaceComponentAdapter.resolve(identifiers);
-      return new Map(
-        Array.from(resolutions, ([key, resolution]) => [
-          key,
-          resolution.kind === 'source'
-            ? { kind: 'source' as const, uri: resolution.uri.toString() }
-            : resolution,
-        ]),
-      );
-    },
+    resolveWorkspace: (identifiers) =>
+      dependencies.catalogAdapter.resolveWorkspace(identifiers),
     searchOrg: (request) =>
-      Effect.runPromise(dependencies.orgAdapter.search(request)),
-    adaptSObject: (describe, generation) =>
-      dependencies.sObjectAdapter.adapt(describe, generation),
-    materializeSource: (input, generation) =>
-      dependencies.fileSystem.materializeSource(input, generation)?.toString(),
+      Effect.runPromise(dependencies.catalogAdapter.search(request)),
     openDocument: (uri, mode) =>
       openDocument(vscode.Uri.parse(uri), mode, requestKind, ingestDocument),
-    generation: () => dependencies.fileSystem.generation,
+    generation: () => 0,
     sameDocument: (left, right) => {
       try {
         return vscode.Uri.parse(left).path === vscode.Uri.parse(right).path;
@@ -134,13 +149,7 @@ function createResolverProvider(
         type: 'org_artifact_resolution',
         outcome: 'services-extension-unavailable',
         artifactCount: artifactNames.length,
-        identifierTypes: Array.from(
-          new Set(
-            identifiers.map(
-              (identifier) => identifier.identifierType ?? 'apex-class',
-            ),
-          ),
-        ).join(','),
+        identifierTypes: identifierTypes(identifiers),
       });
       if (mode === 'blocking') {
         await dependencies.servicesAvailability.notifyUnavailable(

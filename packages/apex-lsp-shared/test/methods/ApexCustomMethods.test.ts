@@ -16,7 +16,7 @@ import {
 } from '../../src/methods/ApexCustomMethods';
 import { DEVELOPMENT_CAPABILITIES } from '../../src/capabilities/ApexLanguageServerCapabilities';
 
-/** The 13 canonical method strings, exactly as specified by the WI table. */
+/** Canonical method strings. */
 const EXPECTED_METHOD_STRINGS = [
   'apex/findMissingArtifact',
   'apex/requestWorkspaceLoad',
@@ -36,7 +36,7 @@ const EXPECTED_METHOD_STRINGS = [
 const descriptors: ApexMethodDescriptor[] = Object.values(APEX_METHODS);
 
 describe('APEX_METHODS registry', () => {
-  it('contains exactly the 13 expected method strings, no extras', () => {
+  it('contains exactly the expected method strings, no extras', () => {
     const actual = descriptors.map((d) => d.method).sort();
     const expected = [...EXPECTED_METHOD_STRINGS].sort();
     expect(actual).toEqual(expected);

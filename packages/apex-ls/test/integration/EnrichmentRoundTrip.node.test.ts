@@ -1870,16 +1870,16 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
     }
   }, 120_000);
 
-  it('replaces an sObject searching hover after org metadata reaches the data owner', async () => {
+  it('replaces a standard sObject searching hover after org metadata reaches the data owner', async () => {
     const source = [
-      'public class PropertyConsumer {',
+      'public class ContentVersionConsumer {',
       '  public void run() {',
-      '    Property__c property;',
-      '    property.Beds__c;',
+      '    ContentVersion contentVersion;',
+      '    contentVersion.Title;',
       '  }',
       '}',
     ].join('\n');
-    const uri = 'file:///test/PropertyConsumer.cls';
+    const uri = 'file:///test/ContentVersionConsumer.cls';
     let resolveDescribe: (result: FindMissingArtifactResult) => void = () =>
       undefined;
     const describe = new Promise<FindMissingArtifactResult>((resolve) => {
@@ -1890,7 +1890,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
       .mockImplementation(async (params) =>
         params.identifiers.some(
           (identifier) =>
-            identifier.name === 'Property__c' &&
+            identifier.name === 'ContentVersion' &&
             identifier.identifierType === 'sobject',
         )
           ? describe
@@ -1900,21 +1900,21 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
       artifacts: [
         {
           identifierType: 'sobject',
-          name: 'Property__c',
+          name: 'ContentVersion',
           describe: {
-            name: 'Property__c',
-            custom: true,
+            name: 'ContentVersion',
+            custom: false,
             fields: [
               {
-                name: 'Beds__c',
-                type: 'double',
+                name: 'Title',
+                type: 'string',
                 definitionTarget: {
-                  uri: 'file:///objects/Property__c/fields/Beds__c.field-meta.xml',
+                  uri: 'sf-org-metadata:/objects/ContentVersion/fields/Title',
                 },
               },
             ],
             definitionTarget: {
-              uri: 'file:///objects/Property__c.object-meta.xml',
+              uri: 'sf-org-metadata:/objects/ContentVersion',
             },
           },
         },
@@ -1923,7 +1923,9 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
 
     const program = Effect.gen(function* () {
       const topology = yield* initializeTopology({
-        poolSize: 3,
+        // Keep the request worker alive between hovers so this exercises the
+        // cursor-cache refresh after the data owner installs ContentVersion.
+        poolSize: 1,
         enableResourceLoader: true,
         logger,
         logLevel: LOG_LEVEL,
@@ -1944,7 +1946,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
         },
       };
       wireProductionMediator(topology, installationDispatcher, logger);
-      yield* runRemoteStdlibWarmupPhase(topology, 3);
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
       yield* Effect.promise(() =>
         dispatcher.dispatch('documentOpen', {
           document: {
@@ -1980,7 +1982,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
         type: yield* hover(2, 8),
         declaration: yield* hover(2, 20),
         qualifier: yield* hover(3, 7),
-        field: yield* hover(3, 17),
+        field: yield* hover(3, 21),
         qualifierDefinition: yield* topology.requestPool.DispatchDefinition(
           new DispatchDefinition({
             textDocument: { uri },
@@ -1991,7 +1993,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
         fieldDefinition: yield* topology.requestPool.DispatchDefinition(
           new DispatchDefinition({
             textDocument: { uri },
-            position: { line: 3, character: 17 },
+            position: { line: 3, character: 21 },
             content: source,
           }),
         ),
@@ -2001,23 +2003,23 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
     try {
       const second = await Effect.runPromise(program);
       const typeContent = JSON.stringify(second.type.result);
-      expect(typeContent).toContain('Property__c');
+      expect(typeContent).toContain('ContentVersion');
       expect(typeContent).not.toContain('Searching for symbol');
       const declarationContent = JSON.stringify(second.declaration.result);
-      expect(declarationContent).toContain('Property__c');
+      expect(declarationContent).toContain('ContentVersion');
       expect(declarationContent).not.toContain('Searching for symbol');
       const qualifierContent = JSON.stringify(second.qualifier.result);
-      expect(qualifierContent).toContain('Property__c');
+      expect(qualifierContent).toContain('ContentVersion');
       expect(qualifierContent).not.toContain('Searching for symbol');
       const fieldContent = JSON.stringify(second.field.result);
-      expect(fieldContent).toContain('Decimal Property__c.Beds__c');
+      expect(fieldContent).toContain('String ContentVersion.Title');
       expect(fieldContent).not.toContain('Searching for symbol');
       expect(second.qualifierDefinition.result).toEqual([
         expect.objectContaining({ uri }),
       ]);
       expect(second.fieldDefinition.result).toEqual([
         expect.objectContaining({
-          uri: 'file:///objects/Property__c/fields/Beds__c.field-meta.xml',
+          uri: 'sf-org-metadata:/objects/ContentVersion/fields/Title',
         }),
       ]);
       expect(
@@ -2025,7 +2027,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
       ).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            name: 'Property__c',
+            name: 'ContentVersion',
             identifierType: 'sobject',
           }),
         ]),
