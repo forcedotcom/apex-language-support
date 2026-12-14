@@ -8,12 +8,13 @@
 
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
 import * as SubscriptionRef from 'effect/SubscriptionRef';
 import type { ServicesApiProvider } from '../../src/services/salesforce-services-extension';
-import { startDefaultOrgChangeWatcher } from '../../src/services/default-org-change-watcher';
+import { watchDefaultOrgChange } from '../../src/services/default-org-change-watcher';
 
-describe('startDefaultOrgChangeWatcher', () => {
-  it('skips the initial snapshot and invokes the command callback only when the target identity changes', async () => {
+describe('watchDefaultOrgChange', () => {
+  it('skips the initial snapshot and invokes the callback only when the target org ID changes', async () => {
     const targetOrgRef = await Effect.runPromise(
       SubscriptionRef.make({ orgId: '00D-one', username: 'one@example.com' }),
     );
@@ -34,14 +35,14 @@ describe('startDefaultOrgChangeWatcher', () => {
         } as never),
     };
 
-    const disposable = startDefaultOrgChangeWatcher(onChange, provider);
+    const fiber = Effect.runFork(watchDefaultOrgChange(onChange, provider));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onChange).not.toHaveBeenCalled();
 
     await Effect.runPromise(
       SubscriptionRef.set(targetOrgRef, {
         orgId: '00D-one',
-        username: 'one@example.com',
+        username: 'renamed@example.com',
       }),
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -55,6 +56,6 @@ describe('startDefaultOrgChangeWatcher', () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onChange).toHaveBeenCalledTimes(1);
-    disposable.dispose();
+    await Effect.runPromise(Fiber.interrupt(fiber));
   });
 });

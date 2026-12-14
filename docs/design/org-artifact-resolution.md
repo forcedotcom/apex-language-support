@@ -30,15 +30,16 @@ retain the parent sObject target.
 
 ## Default-org changes
 
-The extension watches the API v2 `TargetOrgRef`. A change in org ID or username
-calls `workspace/executeCommand` with `apex.languageServer.evictUriScheme` and
-the registered `sf-org-metadata` scheme; no language-server restart.
+The extension watches the API v2 `TargetOrgRef`. A change in org ID calls
+`workspace/executeCommand` with `apex.languageServer.evictUriScheme` and the
+registered `sf-org-metadata` scheme; a username-only change does not evict
+catalog state or restart the language server.
 
 The server evicts catalog artifacts from storage, the symbol graph, and
 per-document caches. It identifies artifacts by the `sf-org-metadata:` URI or a
 symbol definition target using that scheme, so catalog-backed sObject symbols
-are also removed. Diagnostics refresh after eviction. The watcher is disposed
-when the language-server client stops.
+are also removed. Diagnostics refresh after eviction. The watcher runs in the
+language-server workspace-load scope and stops when that scope closes.
 
 ## Boundaries and degradation
 

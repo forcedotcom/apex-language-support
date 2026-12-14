@@ -1473,8 +1473,6 @@ export type WorkerTag = (typeof AllWorkerTags)[number];
 
 /** Request types the coordinator may send to a data-owner worker */
 export type DataOwnerRequest =
-  | WorkerInit
-  | PingWorker
   | WorkerRemoteStdlibWarmup
   | DataOwnerPreloadStandardNamespaces
   | QuerySymbolSubset
@@ -1505,8 +1503,6 @@ export type DataOwnerRequest =
 
 /** Request types the coordinator may send to an LSP-request pool worker */
 export type LspRequestMessage =
-  | WorkerInit
-  | PingWorker
   | WorkerRemoteStdlibWarmup
   | DispatchHover
   | DispatchDefinition

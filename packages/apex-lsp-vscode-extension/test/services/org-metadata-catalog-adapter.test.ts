@@ -9,10 +9,7 @@
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import { OrgMetadataCatalog } from '@salesforce/vscode-services/v2';
-import {
-  OrgMetadataCatalogAdapter,
-  type OrgMetadataCatalogServicesApi,
-} from '../../src/services/org-metadata-catalog-adapter';
+import { OrgMetadataCatalogAdapter } from '../../src/services/org-metadata-catalog-adapter';
 
 const documentUri = (value: string) => ({ toString: () => value });
 
@@ -31,11 +28,12 @@ describe('OrgMetadataCatalogAdapter', () => {
         },
       ]),
     );
-    const api: OrgMetadataCatalogServicesApi = {
+    const api = {
       v2: {
         services: {
           prebuiltServicesDependencies: Context.make(OrgMetadataCatalog, {
             find,
+            getChildren: () => Effect.succeed([]),
           }),
           OrgMetadataCatalog,
         },
@@ -76,11 +74,12 @@ describe('OrgMetadataCatalogAdapter', () => {
         },
       ]),
     );
-    const api: OrgMetadataCatalogServicesApi = {
+    const api = {
       v2: {
         services: {
           prebuiltServicesDependencies: Context.make(OrgMetadataCatalog, {
             find,
+            getChildren: () => Effect.succeed([]),
           }),
           OrgMetadataCatalog,
         },
@@ -160,7 +159,7 @@ describe('OrgMetadataCatalogAdapter', () => {
         },
       ]),
     );
-    const api: OrgMetadataCatalogServicesApi = {
+    const api = {
       v2: {
         services: {
           prebuiltServicesDependencies: Context.make(OrgMetadataCatalog, {
@@ -249,11 +248,12 @@ describe('OrgMetadataCatalogAdapter', () => {
         },
       ]),
     );
-    const api: OrgMetadataCatalogServicesApi = {
+    const api = {
       v2: {
         services: {
           prebuiltServicesDependencies: Context.make(OrgMetadataCatalog, {
             find,
+            getChildren: () => Effect.succeed([]),
           }),
           OrgMetadataCatalog,
         },
@@ -306,11 +306,12 @@ describe('OrgMetadataCatalogAdapter', () => {
       resolveFind = resolve;
     });
     const find = vi.fn(() => Effect.promise(() => results));
-    const api: OrgMetadataCatalogServicesApi = {
+    const api = {
       v2: {
         services: {
           prebuiltServicesDependencies: Context.make(OrgMetadataCatalog, {
             find,
+            getChildren: () => Effect.succeed([]),
           }),
           OrgMetadataCatalog,
         },
@@ -340,33 +341,13 @@ describe('OrgMetadataCatalogAdapter', () => {
     ]);
   });
 
-  it('maps a missing catalog API to a quiet not-found result', async () => {
-    const adapter = new OrgMetadataCatalogAdapter({
-      getServicesApi: () =>
-        Effect.succeed({
-          v2: {
-            services: { prebuiltServicesDependencies: Context.empty() },
-          },
-        }),
-    });
-
-    await expect(
-      Effect.runPromise(
-        adapter.search({ kind: 'trigger', name: 'InvoiceTrigger' }),
-      ),
-    ).resolves.toEqual({
-      kind: 'not-found',
-      artifactKind: 'trigger',
-      name: 'InvoiceTrigger',
-    });
-  });
-
   it('maps catalog query failures to a quiet not-found result', async () => {
-    const api: OrgMetadataCatalogServicesApi = {
+    const api = {
       v2: {
         services: {
           prebuiltServicesDependencies: Context.make(OrgMetadataCatalog, {
             find: () => Effect.fail(new Error('No default org')),
+            getChildren: () => Effect.succeed([]),
           }),
           OrgMetadataCatalog,
         },

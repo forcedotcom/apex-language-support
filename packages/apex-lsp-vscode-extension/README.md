@@ -407,8 +407,9 @@ a field-document target.
 If there is no active default org, authorization fails, source is protected, or
 the services extension or its v2 catalog is unavailable, resolution degrades to
 the existing suppressed/not-found behavior without retrying in a loop. A
-`TargetOrgRef` default-org switch evicts catalog-derived documents, symbols, and
-per-document caches through the language server's validated
+`TargetOrgRef` change to a different org ID evicts catalog-derived documents,
+symbols, and per-document caches; a username-only change does not. Eviction uses
+the language server's validated
 `workspace/executeCommand` URI-scheme eviction command, then refreshes
 diagnostics; it does not restart the language server. A serialized sObject
 describe larger than 5 MiB is rejected before it crosses the worker boundary.

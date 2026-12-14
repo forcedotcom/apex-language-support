@@ -7,27 +7,23 @@
  */
 
 import * as Effect from 'effect/Effect';
-import * as Fiber from 'effect/Fiber';
 import * as Stream from 'effect/Stream';
 import * as SubscriptionRef from 'effect/SubscriptionRef';
-import * as vscode from 'vscode';
 import {
   getServicesApi,
   type ServicesApiProvider,
 } from './salesforce-services-extension';
 
-export function startDefaultOrgChangeWatcher(
+export const watchDefaultOrgChange = (
   onChange: () => Promise<void> | void,
   provider: ServicesApiProvider = { getServicesApi },
-): vscode.Disposable {
-  const watchEffect = provider.getServicesApi().pipe(
+): Effect.Effect<void> =>
+  provider.getServicesApi().pipe(
     Effect.flatMap(({ v2: { services } }) =>
       services.TargetOrgRef.use((ref) =>
         SubscriptionRef.changes(ref).pipe(
-          Stream.changesWith(
-            (left, right) =>
-              left.orgId === right.orgId && left.username === right.username,
-          ),
+          Stream.map((targetOrg) => targetOrg.orgId),
+          Stream.changes,
           Stream.drop(1),
           Stream.runForEach(() =>
             Effect.tryPromise(() => Promise.resolve(onChange())),
@@ -37,8 +33,3 @@ export function startDefaultOrgChangeWatcher(
     ),
     Effect.catch(() => Effect.void),
   );
-  const fiber = Effect.runFork(watchEffect);
-  return new vscode.Disposable(() => {
-    Effect.runFork(Fiber.interrupt(fiber));
-  });
-}

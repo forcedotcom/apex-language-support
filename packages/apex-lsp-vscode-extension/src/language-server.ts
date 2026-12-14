@@ -71,7 +71,7 @@ import {
   createWorkspaceFileSync,
   type WorkspaceFileSyncMiddleware,
 } from './workspaceFileSync';
-import { startDefaultOrgChangeWatcher } from './services/default-org-change-watcher';
+import { watchDefaultOrgChange } from './services/default-org-change-watcher';
 
 export { detectEnvironment };
 
@@ -80,7 +80,6 @@ export interface ClientState {
   readonly core: ApexClientCore;
   readonly configurationListener?: vscode.Disposable;
   readonly featureStateListener?: vscode.Disposable;
-  readonly defaultOrgChangeListener?: vscode.Disposable;
   readonly apexLibResources?: readonly vscode.Disposable[];
   readonly workspaceLoadScope?: Scope.Closeable;
 }
@@ -126,10 +125,6 @@ const cleanupClientState = async (
   const stages: readonly CleanupStage[] = [
     ['configuration listener', () => state.configurationListener?.dispose()],
     ['feature state listener', () => state.featureStateListener?.dispose()],
-    [
-      'default org change listener',
-      () => state.defaultOrgChangeListener?.dispose(),
-    ],
     ...(state.apexLibResources ?? []).map((resource, index): CleanupStage => [
       `ApexLib resource ${index + 1}`,
       () => resource.dispose(),
@@ -282,7 +277,6 @@ export const completeClientStart = async (
   operations: ClientStartOperations,
 ): Promise<ClientState> => {
   let configurationListener: vscode.Disposable | undefined;
-  let defaultOrgChangeListener: vscode.Disposable | undefined;
   let apexLibResources: readonly vscode.Disposable[] = [];
   try {
     await state.rawClient.setTrace(traceLevel());
@@ -295,9 +289,13 @@ export const completeClientStart = async (
       );
     }
     configurationListener = operations.registerConfigurationListener();
-    defaultOrgChangeListener = startDefaultOrgChangeWatcher(async () => {
-      await state.core.evictUriScheme('sf-org-metadata');
-    });
+    if (state.workspaceLoadScope) {
+      await Effect.runPromise(
+        watchDefaultOrgChange(() =>
+          state.core.evictUriScheme('sf-org-metadata'),
+        ).pipe(Effect.forkIn(state.workspaceLoadScope)),
+      );
+    }
     operations.sendConfiguration();
     operations.resetStartRetries?.();
     if (operations.shouldLoadWorkspace) {
@@ -308,7 +306,6 @@ export const completeClientStart = async (
     return {
       ...state,
       configurationListener,
-      defaultOrgChangeListener,
       apexLibResources,
     };
   } catch (error) {
@@ -316,7 +313,6 @@ export const completeClientStart = async (
       {
         ...state,
         configurationListener,
-        defaultOrgChangeListener,
         apexLibResources,
       },
       error,
