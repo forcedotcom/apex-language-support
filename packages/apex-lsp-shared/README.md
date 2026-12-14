@@ -14,8 +14,12 @@ This package provides shared utilities for the Apex Language Server ecosystem, i
 
 ## Installation
 
-```bash
-npm install @salesforce/apex-lsp-shared
+This is an internal workspace package; it is not published to npm. Other packages in this monorepo consume it through the pnpm workspace:
+
+```json
+"dependencies": {
+  "@salesforce/apex-lsp-shared": "workspace:*"
+}
 ```
 
 ## Usage
@@ -54,21 +58,23 @@ await queueManager.submitRequest('hover', params, {
   priority: Priority.Immediate,
 });
 
-// Low-priority background indexing
-await queueManager.submitNotification('documentChange', params, {
+// Low-priority work (e.g. code actions, rename, code lens)
+await queueManager.submitRequest('codeAction', params, {
   priority: Priority.Low,
 });
 ```
 
+Default priorities per request type are defined in `LSP_REQUEST_POLICY` (`lsp-compliant-services/src/config/lspRequestPolicy.ts`).
+
 #### Priority Assignment Guidelines
 
-| Priority     | Use Case                  | Examples                                  |
-| ------------ | ------------------------- | ----------------------------------------- |
-| `Immediate`  | User-triggered, blocks UI | Hover, completion, signature help         |
-| `High`       | User-facing, high impact  | Document open/save, diagnostics (pull)    |
-| `Normal`     | Standard operations       | Document change, background compilation   |
-| `Low`        | Deferred work             | Background indexing, reference processing |
-| `Background` | Maintenance tasks         | Cache cleanup, statistics collection      |
+| Priority     | Use Case                  | Examples                                       |
+| ------------ | ------------------------- | ---------------------------------------------- |
+| `Immediate`  | User-triggered, blocks UI | Hover, completion, signature help              |
+| `High`       | User-facing, high impact  | Document open, definition, document symbols    |
+| `Normal`     | Standard operations       | Document change/save, diagnostics, references  |
+| `Low`        | Deferred work             | Code actions, rename, code lens, folding range |
+| `Background` | Maintenance tasks         | Prerequisite enrichment                        |
 
 ### Memory-Efficient Enums
 
@@ -99,7 +105,7 @@ const Priority = defineEnum([
   ['Low', 1],
   ['Medium'], // defaults to 2 since 1 is taken
   ['High', 10],
-  ['Critical'], // defaults to 3
+  ['Critical'], // defaults to 3 (next unused index)
 ] as const);
 ```
 
@@ -259,10 +265,6 @@ Returns the current logger instance.
 
 Sets a custom logger factory.
 
-#### `getLoggerFactory()`
-
-Returns the current logger factory.
-
 #### `enableConsoleLogging()`
 
 Enables console-based logging with timestamps for standalone usage.
@@ -307,7 +309,7 @@ import {
 const manager = ApexCapabilitiesManager.getInstance();
 
 // Set server mode
-manager.setMode('development'); // or 'production', 'test'
+manager.setMode('development'); // or 'production'
 
 // Get capabilities for current mode
 const capabilities = manager.getCapabilities();
@@ -326,14 +328,16 @@ import {
 // Get settings manager
 const settings = ApexSettingsManager.getInstance();
 
-// Update settings
+// Update settings (partial; merged into the current settings)
 settings.updateSettings({
-  commentCollection: { enableCommentCollection: true },
-  performance: { documentChangeDebounceMs: 300 },
+  apex: {
+    commentCollection: { enableCommentCollection: true },
+    performance: { documentChangeDebounceMs: 300 },
+  },
 });
 
 // Generate configuration summary
-const summary = generateStartupSummary(settings);
+const summary = generateStartupSummary(settings.getSettings(), 'development');
 console.log(summary);
 ```
 
@@ -509,4 +513,4 @@ parser-owned prerequisites that remain unresolved.
 
 ## Examples
 
-See the `examples/`
+See the package tests under `test/` for further usage examples.

@@ -337,6 +337,6 @@ class MyValidatorListener extends BaseApexParserListener<void> {
 ## Additional Resources
 
 - **Grammar Files**: https://github.com/apex-dev-tools/apex-parser/tree/main/antlr
-- **Parser Package**: `@apexdevtools/apex-parser` (v4.4.1+)
+- **Parser Package**: `@apexdevtools/apex-parser` (5.x; see `packages/apex-parser-ast/package.json`)
 - **Project README**: `packages/apex-parser-ast/README.md` - Comprehensive architecture documentation
 - **Existing Listeners**: `packages/apex-parser-ast/src/parser/listeners/` - Reference implementations

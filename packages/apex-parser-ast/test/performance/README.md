@@ -6,6 +6,7 @@ This directory contains native [Vitest benchmarks](https://vitest.dev/guide/benc
 
 - `compilerService.perf.ts` - Compilation phases and scalability
 - `protobuf-cache.perf.ts` - Cache loading and deserialization
+- `symbolManager-replacement-memory.perf.ts` - Memory pressure from repeated symbol table replacement
 - `symbolManager-stdlibLoading.perf.ts` - Standard library loading overhead
 - `symbolRefManager-memory.perf.ts` - Graph operations and memory usage
 

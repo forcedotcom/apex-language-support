@@ -1,5 +1,7 @@
 # Find References: POC branch vs. PR #503 — Findings
 
+> **Status (2026-12-14):** Superseded by the standalone two-phase scan (W-23272674, f5ebd4cd #532). The PR #503 pipeline described below (dependents load + shared-graph ingest + `processReferences`) no longer exists. `DispatchReferences` now calls `ReferencesProcessingService.resolveReferences`. That uses `resolveOccurrencesForCursorEffect` (`lsp-compliant-services/src/services/references/occurrenceResolution.ts`), which recompiles only the cursor file at full detail. It then uses the data-owner `FindOccurrenceCandidates` lexical prefilter and parses each candidate standalone, with no candidate ingest. Kept as a historical record.
+
 **Date:** 2026-06-26
 **Author:** Kyle Walker (drafted with Claude assistance)
 
@@ -45,7 +47,7 @@ PR #503 does **not** re-litigate the algorithm — `ReferencesProcessingService.
 4. **URI-scheme mismatch** — the `ResolveDepUris` data-owner handler now keys wire entries by the table's canonical `getFileUri()` (`file:///test/X.cls`) instead of the schemeless lookup URI (`/test/X.cls`), so ingestion matches the references' targets and cross-file edges bind.
 5. **Resolved types skipped** — `loadReferencedTypesForFile` loads referenced *type tables* regardless of resolution state. The Phase-2 prefetch in `loadSymbolDataForEnrichment` only fetched *unresolved* types (fine for hover/definition's on-demand resolution, fatal for find-references which needs the target type's table present to enumerate its references). Also un-gated the post-prefetch `resolveCrossFileReferencesForFile` from the ingest count.
 
-Both worker platforms (`worker.platform.ts` and `worker.platform.web.ts`) get the new helpers and the rebuilt handler sequence:
+Both worker platforms (`worker.platform.ts` and `worker.platform.web.ts`) get the new helpers and the rebuilt handler sequence _(Outdated: both platforms now share a single handler in `packages/apex-ls/src/worker.platform.shared.ts`, W-23333500)_:
 
 ```
 loadSymbolDataForEnrichment(uri, content)
@@ -57,6 +59,8 @@ recompileCursorFileAtFullDetail(uri, content)   // re-assert: deps load may have
 processReferences(...)
 writeBackEnrichedSymbols(...)
 ```
+
+_(Outdated: replaced by the two-phase standalone scan. The handler is `DispatchReferences` in `packages/apex-ls/src/worker.platform.shared.ts` → `ReferencesProcessingService.resolveReferences`; it runs recompile cursor → `loadReferencedTypesForFile` → `targetSymbolForCursor` → `FindOccurrenceCandidates` → `scanCandidatesForOccurrences`, see `lsp-compliant-services/src/services/references/occurrenceResolution.ts`. `loadDependentsForReferences` is now used only by go-to-implementation.)_
 
 ## Where the two diverge on shared files
 
@@ -72,7 +76,7 @@ These are orthogonal: the POC fixed *whether cross-file edges exist at all*; PR 
 - **POC:** wire round-trip, `LocalWorkspaceLoadCoordinator`, `RemoteWorkspaceLoadCoordinator`, 2 service coordinator-injection tests, `ResolveDependentUris` integration. Full cross-file E2E deferred.
 - **PR #503:**
   - `ReferencesThroughWorkerTopology.node.test.ts` — cross-file location counts through the live worker topology (the named 6.13 deliverable).
-  - `referenceEnrichmentRecipe.node.test.ts` — handler recipe end-to-end at service level; proves the declaring-file step is load-bearing.
+  - `referenceEnrichmentRecipe.node.test.ts` — handler recipe end-to-end at service level; proves the declaring-file step is load-bearing. _(Outdated: this test no longer exists in the repo.)_
   - `apex-find-references.spec.ts` — Playwright E2E (intra-file, cross-file, no-results, responsiveness) + `findReferences()`/`closePeek()` on `ApexEditorPage`.
   - `overloadSeparation.test.ts`, `signatureKeying.test.ts`, qualifier-scoped resolution, `ReferencesProcessingService.test.ts` locals-only regression.
 

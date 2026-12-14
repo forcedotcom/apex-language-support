@@ -6,20 +6,35 @@ This directory contains the refactored Apex Language Server extension with a mod
 
 ### Core Modules
 
-- **`extension.ts`** - Main entry point with simplified activation/deactivation logic
-- **`index.ts`** - Barrel export file for all modules
+- **`extension.ts`** - Main entry point with simplified activation/deactivation logic; returns the public `ApexExtensionApi`
+- **`index.ts`** - Barrel export file for the extension's public modules
 - **`types.ts`** - Type definitions and interfaces
 - **`constants.ts`** - Configuration constants and enums
 
 ### Functional Modules
 
 - **`logging.ts`** - Logging system management and output channel handling
-- **`status-bar.ts`** - Status bar item creation and state management
+- **`status-bar.ts`** - Language status item creation and state management
 - **`commands.ts`** - Command registration and execution logic
 - **`configuration.ts`** - Workspace settings and configuration management
 - **`server-config.ts`** - Server and client options creation
 - **`error-handling.ts`** - Error handling, retry logic, and recovery
 - **`language-server.ts`** - Core language server lifecycle management
+- **`languageClientMiddleware.ts`** - Language client middleware (CodeLens callbacks, hover, workspace file sync)
+- **`codeLensCommandHandlers.ts`** - VS Code CodeLens callback registry exposed through `ApexExtensionApi.codeLens`
+- **`missing-artifact-handler.ts`** - Handler for server `apex/findMissingArtifact` requests (workspace and org catalog lookup)
+- **`workspace-loader.ts`**, **`workspace-load-handler.ts`**, **`workspace-find-files.ts`**, **`workspace-namespace-provenance.ts`**, **`workspaceFileSync.ts`** - Workspace discovery, batch loading, and file lifecycle sync
+- **`extensionServerOperations.ts`** - Extension-private requests (graph data, profiling)
+- **`polyfills.ts`** - Browser polyfills loaded before the extension entry point
+
+### Subdirectories
+
+- **`apexlib/`** - `apexlib:` standard library document provider
+- **`graph/`**, **`queue/`**, **`settings/`**, **`webviews/`** - Symbol graph, queue state, and performance settings webviews
+- **`logging/`** - Server log notification handling
+- **`observability/`** - Extension tracing and span collection
+- **`services/`** - Salesforce services extension integration (org metadata catalog, default org watcher)
+- **`utils/`** - Server mode and environment detection
 
 ## Module Responsibilities
 
@@ -50,7 +65,7 @@ This directory contains the refactored Apex Language Server extension with a mod
 
 ### `status-bar.ts`
 
-- Status bar item lifecycle
+- Language status item lifecycle
 - State-based status updates
 - Visual feedback management
 
@@ -68,7 +83,7 @@ This directory contains the refactored Apex Language Server extension with a mod
 
 ### `server-config.ts`
 
-- Server options creation
+- Server options creation (desktop: Node child process over stdio)
 - Client options configuration
 - Debug mode handling
 
@@ -80,7 +95,7 @@ This directory contains the refactored Apex Language Server extension with a mod
 
 ### `language-server.ts`
 
-- Language client lifecycle
+- Language client lifecycle (desktop Node client or web worker client)
 - Server start/stop/restart logic
 - State change monitoring
 
@@ -95,34 +110,36 @@ This directory contains the refactored Apex Language Server extension with a mod
 
 ## Usage
 
-The main extension file (`extension.ts`) demonstrates how to use the modular components:
+The main extension file (`extension.ts`) demonstrates how to use the modular components (simplified):
 
 ```typescript
-import { initializeLogging } from './logging';
-import { createStatusBarItem } from './status-bar';
+import { initializeExtensionLogging } from './logging';
+import { createApexServerStatusItem } from './status-bar';
 import {
   initializeCommandState,
   registerRestartCommand,
   setRestartHandler,
 } from './commands';
-import {
-  startLanguageServer,
-  restartLanguageServer,
-  stopLanguageServer,
-} from './language-server';
+import { startLanguageServer, restartLanguageServer } from './language-server';
+import { createVsCodeCodeLensCallbackRegistry } from './codeLensCommandHandlers';
 
-export function activate(context: vscode.ExtensionContext): void {
+export async function activate(
+  context: vscode.ExtensionContext,
+): Promise<ApexExtensionApi> {
+  const codeLens = createVsCodeCodeLensCallbackRegistry();
+
   // Initialize modules in order
-  initializeLogging(context);
+  initializeExtensionLogging(context);
   initializeCommandState(context);
-  createStatusBarItem(context);
+  createApexServerStatusItem(context);
 
   // Set up restart handler
-  setRestartHandler(restartLanguageServer);
+  setRestartHandler(() => restartLanguageServer(context, codeLens));
   registerRestartCommand(context);
 
   // Start the language server
-  startLanguageServer(context);
+  await startLanguageServer(context, codeLens);
+  return { client: createPublicClient(), codeLens };
 }
 ```
 

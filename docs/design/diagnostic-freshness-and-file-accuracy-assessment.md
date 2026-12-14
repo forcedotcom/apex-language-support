@@ -1,5 +1,7 @@
 # Diagnostic Freshness and File Accuracy Assessment
 
+> **Status (2026-12-14):** Partially implemented. Done: queued-enrichment refresh (W-25023964, `PrerequisiteEnrichmentService.ts`), central invalidation for accepted `UpdateSymbolSubset` write-backs, deferred-reference drains and SObject installs (W-25023963, `WorkerCoordinator.ts` `sendTracedToDataOwner` → `DiagnosticRefreshService.invalidateSemanticDiagnostics`), `diagnosticState` freshness (W-25023968), graph analysis removed from Problems (W-25023967), and the `apex/documentSemanticState` active-file status (Recommendation 6, W-25023965). Not done: invalidation for interactive compile, non-SObject Apex artifact install and validation config changes (the `validation-configuration-change` reason is declared but never emitted). Recommendation 4 is partly covered by the `LSPQueueManager` cold-read gate. For open files it awaits `AwaitSymbolReadiness` at the latest version before pool dispatch, and falls back to the local handler when that fails.
+
 ## Purpose
 
 Assess how the Apex VS Code extension can:
@@ -21,7 +23,7 @@ The server already has the foundations needed for this work:
 
 Symbol readiness and diagnostic freshness remain separate concepts, but semantic graph commits now cross a centralized invalidation boundary. The coordinator assigns a monotonic invalidation revision after accepted data-owner commits, retains mutations for observed documents, and requests one debounced refresh. W-25023968 adds per-document diagnostic freshness metadata so a cached semantic result is reusable only when its source and semantic graph revisions still match.
 
-The most immediate defect is that queued prerequisite enrichment creates, but does not execute, the Effect that emits `workspace/diagnostic/refresh`. Diagnostics can therefore remain preliminary after that asynchronous enrichment completes.
+The most immediate defect is that queued prerequisite enrichment creates, but does not execute, the Effect that emits `workspace/diagnostic/refresh`. Diagnostics can therefore remain preliminary after that asynchronous enrichment completes. _(Outdated: fixed in W-25023964; `PrerequisiteEnrichmentService.processPrerequisiteEnrichment` now runs `signalEnrichmentComplete()` when diagnostic prerequisites changed state, see `packages/lsp-compliant-services/src/services/PrerequisiteEnrichmentService.ts`.)_
 
 ## Current Flow
 
@@ -84,7 +86,7 @@ W-25023963 introduced structured invalidation events at data-owner graph commit 
 
 The accepted symbol-table write-back remains the general state-commit point:
 
-- `packages/apex-ls/src/worker.platform.shared.ts:3594-3663`.
+- `packages/apex-ls/src/worker.platform.shared.ts:3594-3663`. _(Outdated: these lines are now resource-loader init; the `UpdateSymbolSubset` handler is at `worker.platform.shared.ts` ~4059.)_
 
 Remaining coverage to add: interactive compilation, non-SObject Apex artifact installation, and validation-affecting configuration changes. SObject artifact installation remains workspace-wide because shared artifacts can affect documents other than the origin, including documents that have since closed. Dependent-URI precision can narrow graph-wide invalidations only when it can identify all affected documents.
 
@@ -110,7 +112,7 @@ This preserves immediately useful parser diagnostics while preventing them from 
 The data owner has per-URI, per-version readiness latches. They distinguish current, stale, timeout, and no-pending-compile outcomes:
 
 - `packages/apex-ls/src/worker/dataOwnerQueue.ts:165-273`;
-- `packages/apex-ls/src/worker.platform.shared.ts:3334-3439`.
+- `packages/apex-ls/src/worker.platform.shared.ts:3334-3439`. _(Outdated: the `AwaitSymbolReadiness` handler is now at `worker.platform.shared.ts` ~3960.)_
 
 When local diagnostic processing races document open, `DocumentStateCache` now waits for the exact parser snapshot through an event-driven, URI-and-version waiter. It retains a bounded timeout, then follows the normal parser-owned compilation path if no matching snapshot arrives:
 

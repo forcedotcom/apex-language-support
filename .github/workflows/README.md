@@ -8,142 +8,69 @@ This document provides a comprehensive overview of the GitHub Actions workflow s
 graph TB
     %% Triggers
     subgraph "Triggers"
-        A[Push to main] --> B[CI Workflow]
-        A --> C[Release Workflow]
+        A[Push / PR to main] --> B[CI Workflow]
         A --> D[Benchmark Workflow]
-        E[Manual Trigger] --> F[Release Workflow]
-        E --> G[Individual Workflows]
+        A --> E2E[E2E Tests]
+        S[Schedule] --> C[Nightly Release]
+        S --> PP[Promote Pre-release]
+        M[Manual Trigger] --> C
+        M --> PS[Promote Stable]
+        M --> MP[Manual Publish]
         H[PR Events] --> I[Validate PR]
-        H --> J[Automerge]
+        S --> J[Automerge]
     end
 
     %% CI Workflow
     subgraph "CI Workflow (ci.yml)"
         B --> K[Test Matrix]
         K --> L[Package Job]
-        L --> M[vsix-packages]
+        L --> MA[vsix-packages]
     end
 
-    %% Release Workflow
-    subgraph "Nightly Release Workflow (nightly.yml)"
-        C --> N[Get Packages Action]
-        F --> N
-        N --> O[Release Extensions]
-        N --> P[Determine Build Type]
+    %% Nightly
+    subgraph "Nightly Release (nightly.yml)"
+        C --> N[shared vscode-publish-extensions.yml]
+        N --> O[Bump odd minor + tag]
+        O --> R[Package]
+        R --> GR[GitHub Release]
     end
 
-    %% Extension Release Workflow
-    subgraph "Extension Release (nightly-extensions.yml)"
-        O --> Q[Determine Changes]
-        Q --> R[Package Workflow]
-        R --> S[vsix-packages]
-        Q --> T[Bump Versions]
-        T --> U[Publish VSCode]
-        T --> V[Publish OpenVSX]
-    end
-
-    %% Publish Workflows
-    subgraph "Publish Workflows"
-        U --> W[VSCode Marketplace]
-        V --> X[OpenVSX Registry]
-    end
-
-    %% Additional Workflows
-    subgraph "Additional Workflows"
-        D --> Y[Performance Benchmarks]
-        I --> Z[PR Validation]
-        J --> AA[Auto-merge PRs]
+    %% Promotion / publish
+    subgraph "Marketplace Publication"
+        PP --> VSM[VS Code Marketplace]
+        PS --> VSM
+        MP --> VT[publishVSCodeMarketplaceTrusted.yml]
+        VT --> VSM
+        PP --> OV[publishOpenVSXTrusted.yml]
+        PS --> OV
+        MP --> OV
+        OV --> X[Open VSX Registry]
+        PP --> API[publish-extension-api.yml]
+        PS --> API
+        VT --> API
     end
 
     %% Styling
     classDef trigger fill:#e1f5fe
     classDef workflow fill:#f3e5f5
-    classDef action fill:#e8f5e8
     classDef artifact fill:#fff3e0
-    classDef additional fill:#fff8e1
 
-    class A,E,H trigger
-    class B,C,D,F,G,I,J,K,L,N,O,P,Q,R,T,U,V workflow
-    class N,R,W,X action
-    class M,S artifact
-    class Y,Z,AA additional
+    class A,S,M,H trigger
+    class B,C,D,E2E,PP,PS,MP,I,J,K,L,N,R,VT,OV,API workflow
+    class MA,GR artifact
 ```
 
 ## Script Integration
 
-The workflows use TypeScript-based release scripts located in `.github/scripts/` for automation. These scripts provide:
+Extension release automation (change detection, conventional-commit bump analysis, even/odd version bumping, packaging, GitHub release creation, and marketplace publishing) runs in shared reusable workflows from [`salesforcecli/github-workflows`](https://github.com/salesforcecli/github-workflows). This repository's workflows call them with repo-specific inputs.
 
-- **Type Safety**: Full TypeScript with proper interfaces
-- **Environment Variables**: All inputs/outputs use environment variables
-- **Package Filtering**: Automatic separation of VS Code extensions and NPM packages
-- **Error Handling**: Consistent error handling with proper exit codes
+The scripts that remain in `.github/scripts/` support the paired hotfix workflows; see [`.github/scripts/README.md`](../scripts/README.md):
 
-### Script Usage in Workflows
+- `validate-extension-api-release.mjs`: Calculate and validate the independent API SemVer
+- `verify-marketplace-host.mjs`: Verify the published Marketplace host version and checksum
+- `publish-paired-api.mjs`: Publish and verify the paired API tarball on npm
 
-#### Extension Release Scripts
-
-```yaml
-# Detect changes and analyze conventional commits for bump type
-- name: Determine changes and version bumps
-  env:
-    IS_NIGHTLY: 'true'
-    VERSION_BUMP: 'auto' # overridden by commit analysis in ext-change-detector
-    PRE_RELEASE: 'true'
-    IS_PROMOTION: 'false'
-    SELECTED_EXTENSIONS: ${{ inputs.extensions }}
-  run: pnpm exec tsx .github/scripts/index.ts ext-change-detector
-
-# Bump versions (bump type flows from determine-changes output)
-- name: Bump versions and tag for selected extensions
-  env:
-    VERSION_BUMP: ${{ needs.determine-changes.outputs.version-bumps }}
-    SELECTED_EXTENSIONS: ${{ needs.determine-changes.outputs.selected-extensions }}
-    PRE_RELEASE: 'true'
-    IS_NIGHTLY: 'true'
-    IS_PROMOTION: 'false'
-  run: pnpm exec tsx .github/scripts/index.ts ext-version-bumper
-```
-
-#### NPM Release Scripts
-
-```yaml
-# Detect NPM changes
-- name: Determine changed NPM packages
-  env:
-    INPUT_BASE_BRANCH: 'main'
-  run: pnpm exec tsx .github/scripts/index.ts npm-change-detector
-
-# Select packages
-- name: Determine selected packages
-  env:
-    SELECTED_PACKAGE: ${{ github.event.inputs.packages || inputs.packages }}
-    AVAILABLE_PACKAGES: ${{ inputs.available-packages }}
-    CHANGED_PACKAGES: ${{ steps.changes.outputs.packages }}
-  run: pnpm exec tsx .github/scripts/index.ts npm-package-selector
-```
-
-### Available Scripts
-
-#### Extension Scripts (ext-\*)
-
-- `ext-change-detector`: Detect changes in VS Code extensions; analyzes conventional commits to determine bump type (major/minor/patch)
-- `ext-nightly-finder`: Find eligible nightly builds for pre-release promotion
-- `ext-package-selector`: Select VS Code extensions for release
-- `ext-release-plan`: Display extension release plan
-- `ext-version-bumper`: Bump versions for selected extensions (odd minor = nightly/pre-release, even minor = stable)
-- `ext-publish-matrix`: Determine publish matrix for extensions
-- `ext-github-releases`: Create GitHub releases for extensions
-
-#### NPM Scripts (npm-\*)
-
-- `npm-change-detector`: Detect changes in NPM packages
-- `npm-package-selector`: Select NPM packages for release
-- `npm-release-plan`: Display NPM release plan
-- `npm-package-details`: Extract package details for notifications
-
-#### Utility Scripts
-
-- `audit-logger`: Log audit events for compliance
+> **Note:** `release-npm.yml` still calls `pnpm exec tsx .github/scripts/index.ts npm-*`, but `index.ts` and the `npm-*` modules were removed from this repository.
 
 ## Workflow Details
 
@@ -159,14 +86,19 @@ The workflows use TypeScript-based release scripts located in `.github/scripts/`
 
 ```mermaid
 graph LR
-    A[Test Matrix] --> B[Package Job]
-    B --> C[vsix-packages]
+    A[Test Matrix] --> B[Test Quality]
+    A --> P[Package Job]
+    BC[Browser Compilation] --> P
+    P --> C[vsix-packages]
+    A --> CC[CI Complete]
+    BC --> CC
+    P --> CC
 
     subgraph "Test Matrix"
-        D[ubuntu-latest, lts/-1]
+        D[ubuntu-latest, 22.12.0]
         E[ubuntu-latest, lts/*]
         F[ubuntu-latest, current]
-        G[windows-latest, lts/-1]
+        G[windows-latest, 22.12.0]
         H[windows-latest, lts/*]
         I[windows-latest, current]
     end
@@ -176,42 +108,38 @@ graph LR
 
 **Key Features:**
 
-- Uses composite action `npm-install-with-retries` for reliable dependency installation
-- Runs linting, compilation, and tests with coverage
-- Merges coverage reports across matrix runs
-- Creates VSIX packages for extensions
+- Uses Corepack + `pnpm install --frozen-lockfile` for dependency installation
+- Runs linting, compilation, and tests; coverage (`test:coverage`) runs on `lts/*` and `current`, while `22.12.0` runs `pnpm run test` without coverage
+- Merges coverage reports per matrix run (`test:coverage:report`) and uploads them as artifacts
+- Runs a browser compilation integration test (`@salesforce/apex-ls` `test:browser-compilation`)
+- Creates VSIX packages for the extension via `package.yml`
+- `CI Complete` aggregates job results; Slack is notified on push failures
 
 ### 2. Nightly Release Workflow (`nightly.yml`)
 
 **Triggers:**
 
-- Manual dispatch — inputs: `branch`, `extensions`, `dry-run`
+- Manual dispatch — inputs: `branch`, `dry-run`
 - Scheduled nightly builds: Daily at 4:00 AM UTC (`0 4 * * *`)
 
 **Jobs:**
 
 ```mermaid
 graph TB
-    A[get-extensions] --> B[release-extensions]
+    A[nightly-release] --> B[salesforcecli/github-workflows vscode-publish-extensions.yml]
 ```
 
 **Purpose:** Extension-only nightly orchestrator. Nightly releases create extension GitHub Releases but do not publish to the Marketplace or npm.
 
 **Key Features:**
 
-- Discovers available VS Code extensions via `ext-package-selector`
+- Calls the shared `vscode-publish-extensions.yml` reusable workflow
 - Hardcodes `pre-release: true` and `version-bump: auto` — always a nightly
-- Schedule always passes `extensions: changed`
+- Always passes `extensions: changed`
+- Packages with `pnpm run package:packages` / `pnpm run package:packages:prerelease`
 - Concurrency group prevents overlapping runs
 
-### 3. Extension Nightly Workflow (`nightly-extensions.yml`)
-
-**Triggers:**
-
-- Called by `nightly.yml`
-- Manual dispatch
-
-**Jobs:**
+**What the shared workflow does:**
 
 ```mermaid
 graph TB
@@ -223,14 +151,10 @@ graph TB
     D --> G[publish - skipped for nightly]
 ```
 
-**Purpose:** Build, version-bump, and create GitHub Releases for nightly extension builds. Marketplace publish is skipped (matrix is always empty for nightly).
-
-**Script Integration:**
-
-- Uses `ext-change-detector` to detect changes and analyze conventional commits for bump type
-- Uses `ext-version-bumper` to bump versions (odd minor enforced for nightly)
-- Uses `ext-github-releases` to create GH releases with VSIX assets
-- Uses `ext-publish-matrix` (returns empty for nightly — no marketplace publish)
+- Detects changed extensions and analyzes conventional commits for the bump type
+- Bumps versions (odd minor enforced for nightly) and tags `v{VERSION}-nightly.{DATE}`
+- Creates GitHub Releases with the VSIX assets
+- Skips marketplace publishing (publish matrix is empty for nightly)
 
 **API coordination:** `publish-extension-api.yml` publishes the contract package only after the matching VSIX is published to the VS Code Marketplace. `publishVSCodeMarketplaceTrusted.yml` dispatches it after manual tag-based Marketplace publication. `promote-prerelease.yml` dispatches it with npm's `pre-release` dist-tag after promotion, and `promote-stable.yml` dispatches it with `latest` after stable publication.
 
@@ -242,20 +166,46 @@ If automatic API publishing fails, manually dispatch **Publish Extension API** w
 - Even minor (0.6.x, 0.8.x) → stable slot (set at promotion time)
 - `fix:` commits → patch increment; `feat:` → next odd minor; `feat!:` → major+1.1.0
 
+### 3. Promotion and Marketplace Publish Workflows
+
+#### Promote Nightly to Pre-release (`promote-prerelease.yml`)
+
+- **Triggers:** Schedule `0 7 * * 3` (Wednesdays 07:00 UTC) or manual dispatch (`min-tag-age-days`, `dry-run`)
+- Finds an eligible nightly (default ≥7 days old), gates on the `CI Complete` check, and publishes the VSIX unchanged to the VS Code Marketplace pre-release slot via the shared `vscode-promote-prerelease.yml`
+- Dispatches `publishOpenVSXTrusted.yml` and `publish-extension-api.yml` (`pre-release` dist-tag)
+
+#### Promote Pre-release to Stable (`promote-stable.yml`)
+
+- **Triggers:** Manual dispatch only (`dry-run`); the schedule is intentionally disabled
+- Repackages the latest pre-release with an even minor and publishes to the stable slot via the shared `vscode-promote-stable.yml`
+- Dispatches `publishOpenVSXTrusted.yml` and `publish-extension-api.yml` (`latest` dist-tag)
+
+#### Publish VS Code Marketplace (Trusted) (`publishVSCodeMarketplaceTrusted.yml`)
+
+- Dispatched by `manual-publish.yml` on the `version-tag` path; publishes release VSIXs with `vsce publish --oidc` (trusted publishing)
+- Then dispatches `publish-extension-api.yml`
+
+#### Publish Open VSX (Trusted) (`publishOpenVSXTrusted.yml`)
+
+- Dispatched by `promote-prerelease.yml`, `promote-stable.yml`, and `manual-publish.yml`; publishes release VSIXs with `ovsx publish --trusted-publishing` so every Open VSX publish shares one trusted-publisher identity
+
+#### Publish Extension API (`publish-extension-api.yml`)
+
+- Manual dispatch (`release_tag`, `source_ref`, `version`, `npm_dist_tag`, `dry_run`); normally dispatched by the workflows above
+- Publishes `@salesforce/apex-language-server-extension-api` via the shared `npmPublish.yml` with trusted publishing
+
 ### 4. NPM Release Workflow (`release-npm.yml`)
 
 **Triggers:**
 
-- Manual dispatch only (decoupled from nightly schedule)
+- Manual dispatch only — inputs: `packages` (default `none`) and `dry-run` (default `false`)
 
 **Purpose:** Standalone npm package publishing for packages that are not extension API contracts. The workflow removes `apex-language-server-extension-api` from its selected release matrix, including the `all` option and change-detection results. Extension API publishing is triggered only after its matching Marketplace publication.
 
 **Script Integration:**
 
-- Uses `npm-change-detector` to detect changes
-- Uses `npm-package-selector` to select packages
-- Uses `npm-release-plan` to display plans
-- Uses `npm-package-details` for notifications
+- Calls `pnpm exec tsx .github/scripts/index.ts` with `npm-change-detector`, `npm-package-selector`, `npm-release-plan`, and `npm-package-details`
+- ⚠️ `.github/scripts/index.ts` and these modules no longer exist in this repository (removed in `ff7d8e52`), so the workflow fails if run until it is migrated
 
 ### 5. Package Workflow (`package.yml`)
 
@@ -277,8 +227,8 @@ graph LR
 **Purpose:** Create VSIX files for extensions.
 
 - **CI** runs `pnpm run package:packages` (or `:prerelease`) only. Universal and web VSIX logic lives in **`packages/apex-lsp-vscode-extension`** Wireit (`package` / `package-web` and prerelease variants).
-- **Universal VSIX** (`vsce package`): desktop + browser entry points in one bundle — used for VS Code Marketplace / Open VSX, GitHub release assets, and Manual Publish.
-- **Web-target VSIX** (`vsce package --target web`, trimmed in `scripts/package-web-vsix.mjs`): internal **CBWeb** marketplace only (`nightly-extensions` `publish-to-cbweb-marketplace`). GitHub releases still attach universal VSIX files only.
+- **Universal VSIX** (`vsce package`): desktop + browser entry points in one bundle — used for VS Code Marketplace / Open VSX and Manual Publish.
+- **Web-target VSIX** (`vsce package --target web`, trimmed in `packages/apex-lsp-vscode-extension/scripts/package-web-vsix.mjs`): internal **CBWeb** marketplace only (Manual Publish with `publish-web-vsix: true`). Nightly GitHub releases attach both VSIX files; marketplace publish paths exclude `*-web-*`.
 
 ### 6. Additional Workflows
 
@@ -312,6 +262,8 @@ graph LR
 
 Manual dispatch authorizes registry and Marketplace writes for this extension-only workflow. It passes `require-approval: 'false'` to the shared publisher; no separate IDE Experience or protected Environment approval is required. Quality checks and explicit bypass inputs remain unchanged.
 
+The shared `vscode-manual-publish.yml` does not publish to either public registry itself. On the `version-tag` path, this workflow dispatches `publishVSCodeMarketplaceTrusted.yml` (for `vsce`/`all`) and `publishOpenVSXTrusted.yml` (for `ovsx`/`all`). The `source-run-id` path cannot target Open VSX.
+
 #### Performance Benchmarks (`benchmark.yml`)
 
 **Triggers:**
@@ -319,11 +271,11 @@ Manual dispatch authorizes registry and Marketplace writes for this extension-on
 - Push to main
 - Pull requests to main
 
-**Purpose:** Run LSP performance benchmarks for both supported server implementations.
+**Purpose:** Run LSP performance benchmarks for both supported server implementations (matrix `server-type: [nodeServer, jorje]` on `windows-latest`).
 
 **Features:**
 
-- Runs native Vitest benchmark suites on push and pull request
+- Runs `pnpm run test:perf` (native Vitest benchmark suites) on push and pull request
 - Uses CI-mode sampling settings
 - Fails when benchmark setup or execution fails
 - Benchmark output is available in the workflow logs
@@ -340,8 +292,7 @@ Manual dispatch authorizes registry and Marketplace writes for this extension-on
 **Features:**
 
 - Uses `salesforcecli/github-workflows` for PR validation
-- Runs linting checks
-- Ensures code quality standards
+- Runs a `code-quality` job that installs dependencies
 
 #### Automerge (`automerge.yml`)
 
@@ -364,7 +315,7 @@ Manual dispatch authorizes registry and Marketplace writes for this extension-on
 
 **Triggers:**
 
-- Scheduled (daily at 1:30 AM)
+- Scheduled (daily at 1:30 AM UTC)
 
 **Purpose:** Close stale issues and pull requests.
 
@@ -374,51 +325,31 @@ Manual dispatch authorizes registry and Marketplace writes for this extension-on
 - Marks PRs stale after 30 days, closes after 40 days
 - Exempts issues/PRs with specific labels
 
+#### E2E Tests (`e2e-tests.yml`)
+
+**Triggers:** Push to main, pull requests to main, and manual dispatch (`test_mode`: `web` default, `desktop`, or `both`).
+
+**Purpose:** Run Playwright e2e tests — web specs sharded per file in the Playwright container, and desktop (Electron) tests on Ubuntu, macOS, and Windows. See [`e2e-tests/README.md`](../../e2e-tests/README.md).
+
+#### Sync Claude Skills (`claude-skills-sync.yml`)
+
+**Triggers:** Weekly schedule (Mondays 06:00 UTC) and manual dispatch.
+
+**Purpose:** Run `scripts/sync-claude-skills.mjs` and open a PR when allowlisted skills drift from the `salesforcedx-vscode` monorepo.
+
 ## Composite Actions
 
-The workflow system uses several composite actions to reduce code duplication and improve maintainability:
+This repository defines one local composite action; the other actions used by the workflows come from `salesforcecli/github-workflows`.
 
-### 1. Get Packages (`get-packages/action.yml`)
+### 1. Set Up pnpm Workspace (`setup-pnpm/action.yml`)
 
-**Purpose:** Dynamically determines NPM packages and VS Code extensions in the monorepo.
+**Purpose:** Enables Corepack, installs Node.js 22.x with the pnpm cache, and runs `pnpm install --frozen-lockfile` after checkout. Used by the paired hotfix workflows.
 
-**Outputs:**
+### 2. Shared actions
 
-- `npm-packages`: Comma-separated list of NPM package names
-- `extensions`: Comma-separated list of VS Code extension names
-- `extension-paths`: Extension package paths for publishing (one path per extension)
-
-### 2. Download VSIX Artifacts (`download-vsix-artifacts/action.yml`)
-
-**Purpose:** Downloads and finds VSIX artifacts for publishing workflows.
-
-**Inputs:**
-
-- `artifact-name`: Name for the VSIX artifacts (default: 'vsix-packages')
-
-**Outputs:**
-
-- `vsix_files`: JSON array of VSIX file paths
-
-### 3. Publish VSIX (`publish-vsix/action.yml`)
-
-**Purpose:** Publishes VSIX files to a marketplace with dry-run support.
-
-**Inputs:**
-
-- `vsix-path`: Path to the VSIX file to publish
-- `publish-tool`: Publishing tool to use (ovsx or vsce)
-- `pat-secret`: Personal access token secret name
-- `pre-release`: Publish as pre-release version
-- `dry-run`: Run in dry-run mode
-
-### 4. NPM Install with Retries (`npm-install-with-retries/action.yml`)
-
-**Purpose:** Installs NPM dependencies with retry logic for reliability.
-
-### 5. Calculate Artifact Name (`calculate-artifact-name/action.yml`)
-
-**Purpose:** Calculates artifact names with run isolation.
+- `calculate-artifact-name`: Calculates artifact names with run isolation (`{base_name}-{run_number}-{mode}`)
+- `vscode/publish-release-vsix`: Publishes GitHub release VSIXs to the VS Code Marketplace with `vsce publish --oidc`
+- `vscode/check-ci-status`: Gates promotion on required CI checks
 
 ## Execution Scenarios
 
@@ -436,10 +367,9 @@ sequenceDiagram
     Dev->>GitHub: Merge to main
     GitHub->>CI: Trigger ci.yml
     CI->>CI: Run tests & package
-    Note over Release: Manual trigger required
-    Dev->>Release: Manual trigger nightly.yml
-    Release->>Release: Get changed packages
-    Release->>Release: Release changed extensions
+    Note over Release: Scheduled daily at 04:00 UTC (or manual)
+    Release->>Release: Detect changed extensions
+    Release->>Release: Bump, package, create nightly GitHub Release
 ```
 
 ### Scenario 2: Manual Release
@@ -450,9 +380,8 @@ sequenceDiagram
     participant Release
     participant Extensions
 
-    User->>Release: Manual trigger
-    Release->>Release: Get package lists
-    Release->>Extensions: Release specific extensions
+    User->>Release: Manual trigger (nightly.yml, manual-publish.yml, promote-stable.yml)
+    Release->>Extensions: Release or publish the extension
 ```
 
 ### Scenario 3: Performance Monitoring
@@ -466,22 +395,16 @@ sequenceDiagram
     Dev->>GitHub: Push to main
     GitHub->>Benchmark: Trigger benchmark.yml
     Benchmark->>Benchmark: Run performance tests
-    Benchmark->>GitHub: Store results
-    Benchmark->>GitHub: Alert if regression
+    Benchmark->>GitHub: Report results in workflow logs
 ```
 
 ## Package Classification
 
-### NPM Packages (6 total)
+### NPM Packages
 
-- `apex-lsp-shared`
-- `apex-parser-ast`
-- `apex-ls`
-- `lsp-compliant-services`
-- `apex-lsp-vscode-extension`
-- `apex-lsp-testbed`
-
-**Note:** NPM package releases are currently enabled and functional.
+- **Published:** `@salesforce/apex-language-server-extension-api`, by `publish-extension-api.yml` after each matching extension release.
+- **Listed as `release-npm.yml` choices:** `apex-lsp-shared`, `apex-parser-ast`, `apex-ls`, `lsp-compliant-services`, `apex-lsp-testbed`. None is published; the workflow is broken (see the note above).
+- **Internal only:** `apex-lsp-shared` and `apex-lsp-client` (`"private": true`).
 
 ### VS Code Extensions (1 total)
 
@@ -491,10 +414,10 @@ sequenceDiagram
 
 ### CI Artifacts
 
-- **Name**: `vsix-packages`
+- **Name**: `vsix-packages-{run_number}-release` (CI passes base name `vsix-packages`)
 - **Purpose**: PR-specific packaging
 - **Retention**: 5 days
-- **Contents**: VSIX files, MD5 checksum files (`.vsix.md5`), and `checksums.md5`
+- **Contents**: VSIX files, MD5 checksum files (`.vsix.md5`), `checksums.md5`, and `checksums.json`
 
 ### Release Artifacts
 
@@ -506,11 +429,11 @@ sequenceDiagram
 
 ### MD5 Checksums
 
-All VSIX extension files include MD5 checksums for verification:
+All VSIX extension files packaged by `package.yml` include MD5 checksums for verification:
 
 - **Individual checksums**: Each VSIX file has a corresponding `.vsix.md5` file alongside it
   - Format: `{hash}  {filename}` (standard MD5 checksum format)
-  - Example: `apex-lsp-vscode-extension-0.5.0.vsix.md5`
+  - Example: `apex-language-server-extension-0.5.0.vsix.md5`
 
 - **Combined checksums file**: `checksums.md5` contains all checksums in one file
   - Located at `packages/checksums.md5` in artifacts
@@ -522,7 +445,7 @@ All VSIX extension files include MD5 checksums for verification:
   - Used for workflow summary generation
 
 - **Workflow Summary**: MD5 checksums are displayed in the workflow summary as a formatted table
-  - Shows extension name, MD5 checksum (truncated), and file size
+  - Shows extension name, MD5 checksum, and file size
   - Accessible from the workflow run page
 
 **Verification:**
@@ -537,13 +460,13 @@ md5sum -c extension-name.vsix.md5
 
 ## Safety Features
 
-1. **Manual Control**: Release workflow requires manual trigger
+1. **Gated Publication**: Marketplace publication requires promotion or a manual dispatch; nightlies only create GitHub Releases
 2. **Change Detection**: Only releases packages with changes
-3. **Branch Protection**: Automatic releases only from main (when enabled)
+3. **CI Gates**: Promotions and Manual Publish check required CI results (for example `CI Complete`)
 4. **Dry-run Support**: Full dry-run capability for testing
 5. **Artifact Isolation**: PR artifacts don't interfere with releases
-6. **Performance Monitoring**: Automatic performance regression detection
-7. **Audit Logging**: All release attempts are logged for compliance
+6. **Performance Monitoring**: Benchmarks run on every push and pull request
+7. **Audit Logging**: Shared publish steps log release attempts
 
 ## Common Commands
 
@@ -567,10 +490,10 @@ gh run view <run-id>
 gh workflow run nightly.yml
 
 # Trigger with inputs
-gh workflow run nightly.yml -f extensions=changed -f dry-run=true
+gh workflow run nightly.yml -f branch=main -f dry-run=true
 
-# Trigger benchmark workflow
-gh workflow run benchmark.yml
+# Trigger stable promotion
+gh workflow run promote-stable.yml -f dry-run=true
 ```
 
 ## Troubleshooting
@@ -578,8 +501,8 @@ gh workflow run benchmark.yml
 ### Common Issues
 
 1. **Artifact not found**: Check if package workflow completed successfully
-2. **Version conflicts**: Ensure semantic-release is configured correctly
-3. **Permission errors**: Verify NPM_TOKEN and OVSX_PAT secrets are set
+2. **`release-npm.yml` fails**: It calls the deleted `.github/scripts/index.ts`; see the note above
+3. **Permission errors**: Verify `IDEE_GH_TOKEN`, `VSCE_PERSONAL_ACCESS_TOKEN`, and `NPM_TOKEN` secrets are set, and that trusted publishers are registered for the OIDC workflows
 4. **Branch issues**: Ensure workflows are called with correct branch parameter
 5. **Script errors**: Check environment variables are set correctly
 
@@ -593,7 +516,7 @@ gh workflow run benchmark.yml
 
 ## Smart Version Bumping Strategy
 
-The extension release workflow uses a smart version bumping strategy that combines **conventional commits** with **VS Code's even/odd versioning** for pre-releases vs stable releases.
+The extension release workflows (in the shared `salesforcecli/github-workflows`) use a smart version bumping strategy that combines **conventional commits** with **VS Code's even/odd versioning** for pre-releases vs stable releases.
 
 ### Version Bumping Rules
 
@@ -604,13 +527,13 @@ The extension release workflow uses a smart version bumping strategy that combin
 
 #### **Conventional Commits:**
 
-- **`fix:`** → **patch** bump (0.1.0 → 0.1.1)
-- **`feat:`** → **minor** bump (0.1.0 → 0.2.0)
-- **`BREAKING CHANGE:`** → **major** bump (1.0.0 → 2.0.0)
+- **`fix:`** → **patch** bump (0.5.3 → 0.5.4)
+- **`feat:`** → **minor** bump to the next odd minor (0.5.3 → 0.7.0)
+- **`BREAKING CHANGE:`** → **major** bump with the first odd minor (0.5.3 → 1.1.0)
 
 ### Smart Bumping Examples
 
-#### **Pre-release Mode (`pre-release: true`)**
+#### **Nightly (`nightly.yml`)**
 
 | Current Version | Conventional Commit | New Version | Explanation                   |
 | --------------- | ------------------- | ----------- | ----------------------------- |
@@ -619,14 +542,9 @@ The extension release workflow uses a smart version bumping strategy that combin
 | 0.2.0 (even)    | `feat:`             | 0.3.0 (odd) | Minor bump, jumps to next odd |
 | 0.3.0 (odd)     | `feat:`             | 0.5.0 (odd) | Minor bump, jumps to next odd |
 
-#### **Stable Release Mode (`pre-release: false`)**
+#### **Stable promotion (`promote-stable.yml`)**
 
-| Current Version | Conventional Commit | New Version  | Explanation                    |
-| --------------- | ------------------- | ------------ | ------------------------------ |
-| 0.1.0 (odd)     | `fix:`              | 0.1.1 (odd)  | Patch bump, stays odd          |
-| 0.1.0 (odd)     | `feat:`             | 0.2.0 (even) | Minor bump, jumps to next even |
-| 0.2.0 (even)    | `feat:`             | 0.4.0 (even) | Minor bump, jumps to next even |
-| 0.3.0 (odd)     | `feat:`             | 0.4.0 (even) | Minor bump, jumps to next even |
+Promotion rounds the odd minor up to the next even minor (e.g. `0.5.3` → `0.6.0`). `manual-publish.yml` accepts an optional `target-stable-version` override (valid semver with an even minor).
 
 ### Benefits
 
@@ -638,47 +556,38 @@ The extension release workflow uses a smart version bumping strategy that combin
 ### Usage
 
 ```bash
-# Pre-release with feature
-gh workflow run nightly-extensions.yml --field pre-release=true
+# Nightly (odd minor)
+gh workflow run nightly.yml
 
-# Stable release with feature
-gh workflow run nightly-extensions.yml --field pre-release=false
+# Stable (even minor)
+gh workflow run promote-stable.yml
 ```
 
 ## Current Status and Notes
 
 ### Active Features
 
-1. **Extension Releases**: Fully functional with manual triggers
+1. **Extension Releases**: Scheduled nightly GitHub Releases, weekly pre-release promotion, manual stable promotion and Manual Publish
 2. **Nightly Builds**: Active scheduled builds for `main` branch (pre-releases, daily at 4:00 AM UTC)
-3. **MD5 Checksums**: Automatic MD5 checksum generation for all VSIX files
-4. **NPM Package Releases**: Fully functional with manual triggers
-5. **Performance Benchmarks**: Active monitoring and alerting
-6. **PR Validation**: Active validation for develop branch
-7. **Automerge**: Active for labeled PRs
+3. **MD5 Checksums**: Automatic MD5 checksum generation for all VSIX files packaged by `package.yml`
+4. **NPM Package Releases**: Manual trigger via `release-npm.yml` (see the missing-scripts note above)
+5. **Performance Benchmarks**: Run on push and pull requests to main
+6. **PR Validation**: Active validation for PRs targeting `main`
+7. **Automerge**: Scheduled merges of eligible Dependabot PRs
 8. **Stale Management**: Active cleanup of stale issues/PRs
 
-### Composite Actions Benefits
+### Shared Workflows Benefits
 
-1. **Code Reduction**: ~90% reduction in duplicate code across workflows
-2. **Reusability**: Actions can be used in any workflow
+1. **Code Reduction**: Release logic lives once in `salesforcecli/github-workflows`
+2. **Reusability**: Shared workflows and actions are used across repositories
 3. **Maintainability**: Clear separation of concerns
 4. **Consistency**: All workflows use identical logic for common operations
 5. **Flexibility**: Easy to modify behavior without touching multiple files
 
-### Script Integration Benefits
-
-1. **Type Safety**: Full TypeScript with proper interfaces
-2. **Error Handling**: Consistent error handling with proper exit codes
-3. **Maintainability**: Clear function signatures and documentation
-4. **Debugging**: Better stack traces and logging
-5. **Package Filtering**: Automatic separation of extensions and NPM packages
-
 ### Future Enhancements
 
-1. **Re-enable Automatic Releases**: When ready, uncomment push triggers
-2. **Versioning**: Composite actions can be versioned independently if needed
-3. **Testing**: Add dedicated tests for composite actions and scripts
-4. **Documentation**: Expand documentation for each action and script
-5. **Validation**: Add input validation to composite actions and scripts
-6. **Additional Checksums**: Consider adding SHA256 checksums alongside MD5
+1. **Versioning**: Shared actions can be versioned independently if needed
+2. **Testing**: Extend `scripts/test-workflows.sh` coverage of workflows and scripts
+3. **Documentation**: Expand documentation for each action and script
+4. **Validation**: Add input validation to composite actions and scripts
+5. **Additional Checksums**: Consider adding SHA256 checksums alongside MD5

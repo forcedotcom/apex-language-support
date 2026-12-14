@@ -49,12 +49,10 @@ The e2e test suite validates the Apex Language Server Extension in real browser 
 
 ### Test Suite Statistics
 
-- **79 comprehensive e2e tests**
-- **5 feature-specific test files**
-- **100% LSP feature coverage**
-- **1,750+ lines of test code**
-- **Multiple browser support** (Chromium, WebKit)
-- **Cross-platform testing** (Linux, macOS, Windows)
+- **125 e2e tests** (web config, at time of writing; see the latest CI summary)
+- **16 feature-specific test files**
+- **Chromium-based browser projects** (web: `chromium-web`; desktop: VS Code Electron)
+- **Cross-platform desktop testing** (Linux, macOS, Windows)
 
 ---
 
@@ -64,11 +62,11 @@ The e2e test suite validates the Apex Language Server Extension in real browser 
 
 ```bash
 # Required
-Node.js >= 20.0.0
-pnpm >= 12.10.1 (managed through Corepack)
+Node.js ^22.12.0 or >= 24.0.0
+pnpm (version pinned in root package.json, managed through Corepack)
 
 # Optional (for desktop mode)
-Playwright browsers: chromium, webkit
+Playwright browsers: chromium
 ```
 
 ### Installation
@@ -83,7 +81,7 @@ corepack enable
 pnpm install
 
 # Install Playwright browsers
-pnpm exec playwright install chromium webkit --with-deps
+pnpm --dir e2e-tests exec playwright install --with-deps chromium
 ```
 
 ### Build Extension
@@ -102,14 +100,14 @@ pnpm run bundle
 # Run all tests (web mode, default)
 pnpm run test:e2e
 
-# Run with visual debugger
+# Run with Playwright Inspector
 pnpm run test:e2e:debug
 
 # Run in desktop mode
 pnpm run test:e2e:desktop
 
-# Run specific test file
-pnpm exec playwright test tests/apex-hover.spec.ts
+# Run specific test file (from e2e-tests/)
+pnpm exec playwright test tests/apex-hover.spec.ts --config=playwright.config.web.ts
 ```
 
 ---
@@ -179,7 +177,7 @@ pnpm run test:e2e:desktop:debug   # Pauses on failure
 # Run all tests (web mode)
 pnpm run test:e2e
 
-# Run in debug mode (headed, slow motion)
+# Run in debug mode (Playwright Inspector)
 pnpm run test:e2e:debug
 
 # Run in visual mode (interactive UI)
@@ -198,7 +196,7 @@ pnpm exec playwright test --config=playwright.config.web.ts --grep "should navig
 # Web mode browsers
 pnpm run test:e2e:web:chromium
 
-# Desktop mode browsers
+# Desktop mode scripts (all use the same desktop-electron project)
 pnpm run test:e2e:desktop:chromium
 pnpm run test:e2e:desktop:webkit
 ```
@@ -206,17 +204,17 @@ pnpm run test:e2e:desktop:webkit
 ### Environment Variables
 
 ```bash
-# Enable debug mode
-DEBUG_MODE=1 pnpm run test:e2e
+# Enable debug mode (from e2e-tests/)
+DEBUG_MODE=1 pnpm exec playwright test --config=playwright.config.web.ts
 
 # CI mode (automatically detected)
 CI=1 pnpm run test:e2e
 
 # Sequential execution (used for --last-failed retry in CI)
-E2E_SEQUENTIAL=1 pnpm exec playwright test --last-failed
+E2E_SEQUENTIAL=1 pnpm exec playwright test --config=playwright.config.web.ts --last-failed
 
-# Disable retries (used for try-run in CI)
-E2E_NO_RETRIES=1 pnpm run test:e2e
+# Disable desktop retries
+E2E_NO_RETRIES=1 pnpm run test:e2e:desktop
 ```
 
 ### Advanced Options
@@ -227,12 +225,6 @@ pnpm exec playwright test --config=playwright.config.web.ts --workers=4
 
 # Run with trace recording
 pnpm exec playwright test --config=playwright.config.web.ts --trace=on
-
-# Run with screenshots
-pnpm exec playwright test --config=playwright.config.web.ts --screenshot=on
-
-# Run with video recording
-pnpm exec playwright test --config=playwright.config.web.ts --video=on
 
 # Run specific project (web)
 pnpm exec playwright test --config=playwright.config.web.ts --project=chromium-web
@@ -298,7 +290,6 @@ test('example', async ({
 **BasePage:**
 
 - `waitForWorkbenchLoad()`
-- `openCommandPalette()`
 - `executeCommand()`
 - `goToLine()`
 
@@ -371,7 +362,7 @@ test('should navigate through class hierarchy', async ({
   hoverHelper,
 }) => {
   await test.step('Open file and populate outline', async () => {
-    await apexEditor.openFile('inheritance.cls');
+    await apexEditor.openFile('AccountHandler.cls');
     await outlineView.open();
     await outlineView.waitForSymbols(1);
   });
@@ -450,18 +441,18 @@ test('should not leak memory', async ({ page, apexEditor }) => {
 # Open Playwright Inspector
 pnpm run test:e2e:debug
 
-# Debug specific test
-pnpm exec playwright test tests/apex-hover.spec.ts --debug
+# Debug specific test (from e2e-tests/)
+pnpm exec playwright test tests/apex-hover.spec.ts --config=playwright.config.web.ts --debug
 
 # Debug in headed mode
-pnpm exec playwright test --headed
+pnpm exec playwright test --config=playwright.config.web.ts --headed
 ```
 
 ### Trace Viewer
 
 ```bash
 # Run with trace
-pnpm exec playwright test --trace=on
+pnpm exec playwright test --config=playwright.config.web.ts --trace=on
 
 # View trace
 pnpm exec playwright show-trace trace.zip
@@ -469,7 +460,7 @@ pnpm exec playwright show-trace trace.zip
 
 ### Screenshots and Videos
 
-Tests automatically capture on failure:
+Locally, web tests capture screenshots and videos on failure and traces on first retry (in CI all three are always on):
 
 - Screenshots: `e2e-tests/test-results/`
 - Videos: `e2e-tests/test-results/`
@@ -515,15 +506,15 @@ Tests run automatically on:
 
 **Web Mode (Default):**
 
-- Runs on: `ubuntu-latest`
+- Runs on: `ubuntu-latest` (Playwright container image)
 - Browser: `chromium`
-- Parallelized by test file in CI
+- Parallelized by test file in CI (one job per spec in the matrix)
 
 **Desktop Mode (Manual):**
 
 - Runs on: `ubuntu-latest`, `macos-latest`, `windows-latest`
 - Browser: `chromium`
-- Trigger: Workflow dispatch with `test_mode: desktop`
+- Trigger: Workflow dispatch with `test_mode: desktop` or `both`
 
 ### Manual Trigger
 
@@ -561,11 +552,11 @@ on:
 
 ### PR Comments
 
-Test results automatically posted as PR comments with:
+When tests fail, error, or do not run, the workflow posts the summary as a PR comment with:
 
 - Pass/fail summary
 - Test counts
-- Link to full report
+- Passing rate by file
 - Artifacts link
 
 ---
@@ -612,7 +603,7 @@ Test results automatically posted as PR comments with:
    - Wait for specific conditions
 
 3. **Run Tests in Parallel:**
-   - Default for web mode
+   - Default locally (`fullyParallel`); CI web runs use one worker per spec job
    - Use `--workers=N` flag
    - Faster CI/CD
 
@@ -658,7 +649,7 @@ Test results automatically posted as PR comments with:
 pnpm run compile && pnpm run bundle
 
 # Install/update browsers
-pnpm exec playwright install --with-deps
+pnpm --dir e2e-tests exec playwright install --with-deps chromium
 
 # Clear test artifacts
 rm -rf e2e-tests/test-results e2e-tests/playwright-report
@@ -675,13 +666,13 @@ pnpm run test:e2e
 
 ```bash
 # Install browsers with dependencies
-pnpm exec playwright install --with-deps chromium webkit
+pnpm --dir e2e-tests exec playwright install --with-deps chromium
 
 # macOS: Grant accessibility permissions
 # System Preferences → Security & Privacy → Privacy → Accessibility
 
 # Linux: Install dependencies
-sudo pnpm exec playwright install-deps
+sudo pnpm --dir e2e-tests exec playwright install-deps
 ```
 
 ### Tests Timeout
@@ -720,11 +711,11 @@ await outlineView.waitForSymbols(1, 10000); // Good
 **Solution:**
 
 ```bash
-# Reduce parallel workers
-pnpm exec playwright test --workers=1
+# Reduce parallel workers (from e2e-tests/)
+pnpm exec playwright test --config=playwright.config.web.ts --workers=1
 
 # Run tests serially
-pnpm exec playwright test --fully-parallel=false
+E2E_SEQUENTIAL=1 pnpm exec playwright test --config=playwright.config.web.ts
 
 # Increase Node.js memory
 NODE_OPTIONS=--max-old-space-size=4096 pnpm run test:e2e
@@ -761,9 +752,10 @@ pnpm run compile && pnpm run bundle
 
 - [apex-extension-core.spec.ts](tests/apex-extension-core.spec.ts) - Core activation (8 tests)
 - [apex-outline.spec.ts](tests/apex-outline.spec.ts) - Outline view (11 tests)
-- [apex-hover.spec.ts](tests/apex-hover.spec.ts) - Hover (19 tests)
-- [apex-goto-definition.spec.ts](tests/apex-goto-definition.spec.ts) - Go-to-def (25 tests)
+- [apex-hover.spec.ts](tests/apex-hover.spec.ts) - Hover (21 tests)
+- [apex-goto-definition.spec.ts](tests/apex-goto-definition.spec.ts) - Go-to-def (20 tests)
 - [apex-lsp-integration.spec.ts](tests/apex-lsp-integration.spec.ts) - LSP integration (16 tests)
+- See [README.md](README.md#directory-structure) for the remaining spec files (completions, references, rename, extract, and more)
 
 ### External Links
 
@@ -777,10 +769,8 @@ pnpm run compile && pnpm run bundle
 
 **Test Suite Capabilities:**
 
-- ✅ 79 comprehensive e2e tests
-- ✅ 100% LSP feature coverage
+- ✅ 125 e2e tests across 16 spec files
 - ✅ Web and desktop mode support
-- ✅ Cross-browser testing
 - ✅ Performance benchmarking
 - ✅ Memory profiling
 - ✅ CI/CD integration

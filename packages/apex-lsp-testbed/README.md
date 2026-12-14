@@ -10,15 +10,19 @@ Uses SDK's `createHeadlessClient` for real server connections; `MockRpcConnectio
 
 ## Prerequisites
 
-- Node.js 18 or later
-- npm 7 or later
+- Node.js `^22.12.0 || >=24.0.0` (repository `engines` requirement)
+- pnpm (the repository uses pnpm workspaces)
 - Java 11 or later (required for the jorje server implementation)
 
 ## Installation
 
+`@salesforce/apex-lsp-testbed` is an internal workspace package. It is not
+published to npm; it is built and run from within this monorepo, and its
+internal dependencies resolve through the pnpm workspace (`workspace:*`).
+
 ```bash
-npm install
-npm run build
+pnpm install
+pnpm run compile
 ```
 
 ## Usage
@@ -31,25 +35,30 @@ The testbed provides several ways to launch and test language servers:
 # Start with demo server (mock implementation)
 npm run start:demo
 
-# Start with jorje server (Java implementation)
+# Start with jorje server (Java implementation, dreamhouse-lwc workspace)
 npm run start:jorje
 
-# Start with nodeServer (Node.js implementation)
-npm run start:node
+# Start with nodeServer (apex-ls, dreamhouse-lwc workspace)
+npm run start:apex-ls
 
-# Start with webServer (Web implementation)
-npm run start:web
-
-# Enable verbose logging for any server
+# Enable verbose logging
 npm run start:demo:verbose
 npm run start:jorje:verbose
-npm run start:node:verbose
-npm run start:web:verbose
 
-# Start the jorje server with debug suspend enabled (for Java debugging)
+# Start the jorje server with the Node inspector enabled
 npm run start:jorje:debug
 npm run start:jorje:debug:verbose
+
+# Suspend the Java process until a JDWP debugger attaches
+npm run start:jorje:debug:suspend
+npm run start:jorje:debug:verbose:suspend
 ```
+
+There are no `start:node` or `start:web` scripts; run other server types directly
+with `node ./out/cli.js --server <type>`.
+
+All `start:*` scripts pass `--interactive`. Interactive mode is no longer
+supported: the CLI prints the server capabilities and exits.
 
 ### Using with a Test Workspace
 
@@ -63,10 +72,7 @@ npm run start:jorje -- --workspace /path/to/your/apex/project
 npm run start:demo -- --workspace /path/to/your/apex/project
 
 # Start nodeServer with a local workspace
-npm run start:node -- --workspace /path/to/your/apex/project
-
-# Start webServer with a local workspace
-npm run start:web -- --workspace /path/to/your/apex/project
+node ./out/cli.js --server nodeServer --workspace /path/to/your/apex/project
 
 # Start jorje server with a GitHub repository as workspace
 npm run start:jorje -- --workspace https://github.com/username/repo.git
@@ -75,7 +81,7 @@ npm run start:jorje -- --workspace https://github.com/username/repo.git
 npm run start:jorje:verbose -- --workspace /path/to/your/apex/project
 ```
 
-**Note:** The `--` separator is required when passing arguments to npm scripts. This passes the `--workspace` parameter to the underlying script rather than to npm itself.
+**Note:** The `--` separator is required when passing arguments to npm scripts. This passes the `--workspace` parameter to the underlying script rather than to npm itself. The `start:jorje*` and `start:apex-ls` scripts already pass a dreamhouse-lwc `--workspace`; a second `--workspace` overrides it.
 
 #### Workspace Handling
 
@@ -90,9 +96,11 @@ Usage: apex-lsp-testbed [options]
 Options:
   -s, --server <type>      Server type to launch (demo, jorje, nodeServer, or webServer)
   -v, --verbose            Enable verbose logging
-  -i, --interactive        Start in interactive mode
+  -i, --interactive        Start in interactive mode (now prints capabilities and exits)
   -w, --workspace <path>   Path to test workspace or GitHub URL
   --suspend                Suspend the Java process for debugging (JDWP port: 2739)
+  -t, --tests <tests>      Comma-separated list of tests to run
+  -b, --benchmark          Run tests with Benchmark
   -h, --help               Show this help message
 
 Workspace Examples:
@@ -149,7 +157,7 @@ const client = new ApexLspTestClient(core, initResult);
 To modify or extend the testbed:
 
 1. Make changes to the source files in `src/`
-2. Run `npm run build` to compile the changes
+2. Run `npm run compile` to compile the changes
 3. Test with `npm run start:demo` or `npm run start:jorje`
 
 ### Test Commands
@@ -158,18 +166,23 @@ To modify or extend the testbed:
 - `npm run test:integration` runs integration tests.
 - `npm run test:accuracy` runs semantic-accuracy tests separately from the
   integration suite.
+- `npm run test:quality` runs the trace-replay request/response quality tests
+  (`test/**/*.quality.ts`).
+- `npm run test:perf` runs the Vitest benchmarks (see `test/performance/README.md`).
 
 ## Java Debugging
 
-To debug the Java-based language server (jorje), you can use the `--suspend` flag or the convenience scripts with `debug` suffix:
+To debug the Java-based language server (jorje), use the `--suspend` flag or the `start:jorje:debug:suspend` convenience scripts:
 
 ```bash
-# Start jorje server with Java debugging enabled
-npm run start:jorje:debug
+# Start jorje server and wait for a Java debugger to attach
+npm run start:jorje:debug:suspend
 
-# Start jorje server with Java debugging and verbose logging
-npm run start:jorje:debug:verbose
+# Same, with verbose logging
+npm run start:jorje:debug:verbose:suspend
 ```
+
+The `start:jorje:debug` and `start:jorje:debug:verbose` scripts start the testbed CLI under the Node inspector (`--inspect`); the launcher then enables JDWP on port 2739 without suspending.
 
 When started with the `--suspend` flag, the Java process will wait for a debugger to attach before continuing execution. You can connect to the Java process with any JDWP-compatible debugger (like IntelliJ IDEA, Eclipse, or Visual Studio Code with Java extensions) using port 2739.
 
@@ -181,11 +194,11 @@ When started with the `--suspend` flag, the Java process will wait for a debugge
 
 3. **Permission Issues**: Ensure the Java executable has proper execute permissions, especially on macOS and Linux systems.
 
-4. **JAR File Not Found**: If the apex-jorje-lsp.jar file cannot be found, check that it exists in the expected location or provide a custom path using the --jarPath option.
+4. **JAR File Not Found**: If the apex-jorje-lsp.jar file cannot be found, check that it exists in the expected location (`src/resources/apex-jorje-lsp.jar`) or pass a custom path through the `jarPath` option of `createJavaServerOptions` (there is no `--jarPath` CLI flag).
 
 ### Debugging with IntelliJ IDEA
 
-1. Run the server with suspend: `npm run start:jorje:debug`
+1. Run the server with suspend: `npm run start:jorje:debug:suspend`
 2. In IntelliJ IDEA, go to Run -> Debug... -> Remote JVM Debug
 3. Configure the connection with host `localhost` and port `2739`
 4. Click "Debug" to connect to the suspended Java process
@@ -202,7 +215,7 @@ When started with the `--suspend` flag, the Java process will wait for a debugge
      "port": "2739"
    }
    ```
-2. Run the server with suspend: `npm run start:jorje:debug`
+2. Run the server with suspend: `npm run start:jorje:debug:suspend`
 3. Go to Run and Debug in VS Code and select "Attach to Apex Language Server"
 4. Click the play button to connect to the suspended Java process
 
@@ -217,7 +230,7 @@ When started with the `--suspend` flag, the Java process will wait for a debugge
 
 ## Configuration Options
 
-The following configuration options are available:
+The following jorje launcher options (`JavaLSOptions` in `src/servers/jorje/javaServerLauncher.ts`) are available:
 
 | Option                       | Description                                   | Default                               |
 | ---------------------------- | --------------------------------------------- | ------------------------------------- |
@@ -232,10 +245,10 @@ The following configuration options are available:
 
 ## SDK Client
 
-This package uses `@salesforce/apex-lsp-client` for all server communication. The `ApexLspTestClient` wrapper provides a convenient testing API:
+This package uses `@salesforce/apex-lsp-client` for all server communication. The `ApexLspTestClient` wrapper provides a convenient testing API. The package has no root entry point; import test utilities from `src/test-utils`:
 
 ```typescript
-import { ApexLspTestClient } from '@salesforce/apex-lsp-testbed';
+import { ApexLspTestClient } from '../src/test-utils';
 ```
 
 ## License

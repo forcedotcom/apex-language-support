@@ -6,8 +6,8 @@ Thank you for your interest in contributing to the Apex Language Support project
 
 Before you begin, ensure your development environment meets these requirements:
 
-- **Node.js**: v20.0.0 or higher (v22.x recommended)
-- **pnpm**: v12.10.1 (managed through Corepack)
+- **Node.js**: v22.12.0 or higher on 22.x, or v24.0.0 or higher (`engines` in `package.json`)
+- **pnpm**: v12.26.0 (pinned in `packageManager`, managed through Corepack)
 - Git
 
 ## Development Environment Setup
@@ -40,17 +40,20 @@ The project is organized as a **pnpm workspace monorepo** with multiple intercon
 ```
 packages/
 ├── apex-parser-ast/              # Core AST parsing functionality
-├── apex-lsp-shared/             # Centralized logging utilities
+├── apex-lsp-shared/             # Shared utilities (logging, settings, priorities, protocol types)
 ├── lsp-compliant-services/       # Standard LSP protocol implementations
 ├── apex-ls/                      # Language server implementation
+├── apex-lsp-client/              # Language client utilities
+├── apex-language-server-extension-api/ # Public extension API contract
 ├── apex-lsp-vscode-extension/    # VS Code extension (desktop & web)
-└── apex-lsp-testbed/             # Testing utilities and benchmarks
+├── apex-lsp-testbed/             # Testing utilities and benchmarks
+└── esbuild-presets/              # Shared esbuild configuration
 ```
 
 ### Layer Architecture
 
 1. **Foundation Layer**:
-   - `apex-lsp-shared`: Centralized logging across all packages
+   - `apex-lsp-shared`: Shared utilities (logging, settings, priorities, protocol types) across all packages
    - `apex-parser-ast`: Core parsing, AST generation, and symbol analysis
 
 2. **Service Layer**:
@@ -60,6 +63,8 @@ packages/
    - `apex-ls`: Language server implementation for Node.js, browser, and web worker environments
 
 4. **Client Layer**:
+   - `apex-lsp-client`: Language client utilities
+   - `apex-language-server-extension-api`: Public API contract for other extensions
    - `apex-lsp-vscode-extension`: VS Code extension for both desktop and web environments
 
 5. **Testing Layer**:
@@ -70,8 +75,8 @@ packages/
 #### Root Configuration
 
 - **`package.json`**: Monorepo configuration, workspace definitions, root scripts, and Wireit task configuration
-- **`tsconfig.json`**: TypeScript project references and path mappings
-- **`tsconfig.base.json`**: Shared TypeScript compiler options
+- **`tsconfig.json`**: Root TypeScript config (extends `tsconfig.base.json`)
+- **`tsconfig.base.json`**: Shared TypeScript compiler options, project references, and path mappings
 - **`vitest.config.mts`**: Root Vitest configuration for testing
 - **`eslint.config.mjs`**: ESLint configuration for code quality
 - **`.prettierrc`**: Code formatting rules
@@ -95,7 +100,7 @@ packages/
 1. **Wireit**: Monorepo build system with intelligent caching and parallel execution
 2. **TypeScript**: Primary language with strict type checking
 3. **esbuild**: Fast TypeScript bundler used across the monorepo
-4. **Jest**: Testing framework with coverage reporting
+4. **Vitest**: Testing framework with coverage reporting
 5. **ESLint + Prettier**: Code quality and formatting
 
 ### Build Pipeline Overview
@@ -155,16 +160,16 @@ lsp-compliant-services (services)
          ↓
 apex-ls (unified server)
          ↓
-apex-lsp-*-client packages (clients)
+apex-lsp-client (client)
          ↓
-apex-lsp-vscode-extension* (extensions)
+apex-lsp-vscode-extension (extension)
 ```
 
 ### 2. Build Targets by Package
 
 Each package supports these build targets:
 
-- **`precompile`**: Generate resources, copy files, prepare for compilation
+- **`precompile`**: Generate resources, copy files, prepare for compilation (only packages that need it, such as `apex-parser-ast` and the extension)
 - **`compile`**: TypeScript compilation to JavaScript + declaration files
 - **`bundle`**: Create optimized bundles using esbuild
 - **`package`**: Create distributable packages (extensions only)
@@ -175,23 +180,19 @@ Each package supports these build targets:
 
 ### 3. Special Build Configurations
 
-#### VS Code Extensions
+#### VS Code Extension
+
+The extension bundles the `apex-ls` server at build time (`packages/apex-lsp-vscode-extension/package.json`):
 
 ```json
-"apex-language-server-extension#bundle": {
-  "dependsOn": ["compile", "@salesforce/apex-ls#bundle"],
-  "outputs": ["extension/**", "bundle/**", "server-bundle/**"]
+"bundle": {
+  "command": "tsx esbuild.config.ts",
+  "dependencies": ["compile", "../esbuild-presets:compile", "../apex-ls:bundle"],
+  "output": ["dist/**", "server-bundle/**"]
 }
 ```
 
-#### Web Extensions
-
-```json
-"apex-language-server-extension-web#compile": {
-  "dependsOn": ["precompile", "^compile"],
-  "outputs": ["out/**", "*.tsbuildinfo"]
-}
-```
+The same extension package produces both VSIX variants: `package` (universal desktop + browser VSIX) and `package-web` (web-target VSIX), plus `-prerelease` variants of each.
 
 ## Intra-Module Dependencies
 
@@ -202,30 +203,35 @@ graph TD
     A[apex-lsp-shared] --> B[apex-parser-ast]
     A --> C[lsp-compliant-services]
     A --> E[apex-ls]
+    A --> D[apex-lsp-client]
 
     B --> C
     B --> E
 
     C --> E
 
-    E --> H[apex-lsp-vscode-extension]
+    D --> H[apex-lsp-vscode-extension]
+    C --> H
+    A --> H
+    X[apex-language-server-extension-api] --> H
+    E -. bundled at build time .-> H
 
     B --> K[apex-lsp-testbed]
-    C --> K
     D --> K
+    A --> K
 ```
 
 ### TypeScript Path Mappings
 
-The root `tsconfig.json` defines path mappings for cross-package imports:
+The root `tsconfig.base.json` defines path mappings for cross-package imports (pointing at each package's compiled `out/` directory):
 
 ```json
 {
   "paths": {
-    "@salesforce/apex-lsp-shared": ["packages/apex-lsp-shared/src"],
-    "@salesforce/apex-lsp-parser-ast": ["packages/apex-parser-ast/src"],
+    "@salesforce/apex-lsp-shared": ["packages/apex-lsp-shared/out"],
+    "@salesforce/apex-lsp-parser-ast": ["packages/apex-parser-ast/out"],
     "@salesforce/apex-lsp-compliant-services": [
-      "packages/lsp-compliant-services/src"
+      "packages/lsp-compliant-services/out"
     ]
     // ... other mappings
   }
@@ -237,7 +243,7 @@ The root `tsconfig.json` defines path mappings for cross-package imports:
 #### Core Dependencies
 
 - **@apexdevtools/apex-parser**: External Apex parser
-- **antlr4ts**: Parser runtime for ANTLR-generated parsers
+- **antlr4**: Parser runtime for ANTLR-generated parsers
 - **vscode-languageserver**: LSP protocol implementation
 - **vscode-languageserver-textdocument**: Document handling utilities
 
@@ -319,7 +325,7 @@ pnpm --filter apex-language-server-extension run package
 Each package generates TypeScript declaration files (`.d.ts`) to provide type information for consumers:
 
 - Generated during the `compile` phase
-- Located in the `dist/` directory of each package
+- Located in the `out/` directory of most packages (see each package's `types` field)
 - Referenced by the `types` field in each package's `package.json`
 - Enable IntelliSense and type checking for package consumers
 
@@ -373,13 +379,14 @@ commit is accepted.
 
 ### Scopes
 
-The scope specifies the part of the codebase your change affects. For this project, valid scopes include:
+The scope specifies the part of the codebase your change affects. The `commit-msg` hook only accepts the scopes listed in `commitlint.config.cjs`:
 
-- **apex-parser-ast**: Changes to the parser/AST package
-- **lsp-compliant-services**: Changes to standard LSP services
-- **apex-ls**: Changes to the language server
-- **apex-lsp-vscode-extension**: Changes to VS Code extension
-- **apex-lsp-testbed**: Changes to testing infrastructure
+- **apex-lsp-parser-ast**: Changes to the parser/AST package
+- **apex-lsp-client**: Changes to the language client package
+- **apex-lsp-compliant-services**: Changes to standard LSP services
+- **apex-lsp-extension**: Changes to the VS Code extension
+- **apex-lsp-web**: Changes to web-specific support
+- **infra**: Infrastructure changes
 - **docs**: Documentation changes
 - **build**: Build system changes
 - **ci**: CI/CD changes

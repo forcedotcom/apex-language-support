@@ -6,10 +6,10 @@ This directory contains data-driven LSP functional tests that allow for scripted
 
 The LSP tests are structured as follows:
 
-- `scripts/` - JSON files containing LSP test scripts defining request/response sequences
-- `__snapshots__/` - Snapshot files for verification of LSP responses
-- `results/` - Logs and results from test runs
-- `lsp-functional-tests.test.ts` - Jest test runner for LSP scripts
+- `scripts/` - JSON files containing LSP test scripts defining request/response sequences (currently `completion.lsp-test.json`)
+- `src/test-utils/LspTestRunner.ts` and `src/test-utils/LspTestFixture.ts` - Runner and fixture that execute scripts and manage snapshots (default snapshot directory: `__snapshots__/` under the working directory)
+
+No test file currently runs the scripts in `scripts/` automatically.
 
 ## How It Works
 
@@ -22,21 +22,19 @@ The LSP testing framework uses the following components:
 
 ## Running the Tests
 
-To run the LSP tests:
+To run the testbed tests (Vitest):
 
 ```bash
 # Run all tests
 npm test
 
-# Run with snapshot update
-UPDATE_SNAPSHOTS=true npm test
-
 # Run only specific tests
 npm test -- --testNamePattern="Completion"
-
-# Specify a different server
-LSP_SERVER_PATH=path/to/server npm test
 ```
+
+Snapshot updates and the server under test are configured through
+`LspTestRunner` options (`updateSnapshots`, `serverPath`), not environment
+variables.
 
 ## Test Scripts
 
@@ -88,9 +86,9 @@ The framework includes utilities to record LSP interactions and generate test sc
 import { RequestResponseCapturingMiddleware } from '../src/test-utils';
 import { generateTestScript } from '../src/test-utils/generateTestScript';
 
-// In your test/demo code:
+// In your test/demo code (client is an ApexLspTestClient):
 const middleware = new RequestResponseCapturingMiddleware();
-middleware.install(connection);
+middleware.installOnClient(client);
 
 // After your test operations:
 generateTestScript({

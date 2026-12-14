@@ -1,6 +1,6 @@
 # LSP Accuracy Tests
 
-This directory contains accuracy tests that validate LSP request/response behavior against real trace data.
+This directory contains accuracy tests that validate LSP request/response behavior against real trace data (`lsp-requests.quality.ts`, run with `npm run test:quality`) and semantic error diagnostics (`semantic-errors.test.ts`, run with `npm run test:accuracy`).
 
 ## Overview
 
@@ -64,13 +64,15 @@ This will:
 ### 3. Add to Test Fixtures
 
 ```bash
-# Copy the normalized data to the fixtures directory
-cp normalized-trace.json test/fixtures/
+# The quality test reads test/fixtures/ls-sample-trace.log.json
+cp normalized-trace.json test/fixtures/ls-sample-trace.log.json
 ```
+
+The test also normalizes the trace at runtime (`normalizeTraceData` in `src/test-utils/traceDataUtils.ts`), so the checked-in fixture may still contain absolute paths.
 
 ### 4. Update Test Configuration
 
-Add your new request type to the `REQUEST_GROUPS` configuration in `lsp-requests.test.ts`:
+Add your new request type to the `REQUEST_GROUPS` configuration in `lsp-requests.quality.ts`:
 
 ```typescript
 const REQUEST_GROUPS: RequestGroupConfig[] = [
@@ -132,14 +134,14 @@ If document symbol requests return `null`:
 node scripts/normalize-trace-data.js my-trace.json normalized-trace.json
 
 # 3. Add to test fixtures
-cp normalized-trace.json test/fixtures/
+cp normalized-trace.json test/fixtures/ls-sample-trace.log.json
 
 # 4. Update test configuration
-# (edit lsp-requests.test.ts to include your request type)
+# (edit lsp-requests.quality.ts to include your request type)
 
 # 5. Run tests
-npm test -- test/accuracy/lsp-requests.test.ts
+npm run test:quality
 
 # 6. Update snapshots if needed
-npm test -- test/accuracy/lsp-requests.test.ts --updateSnapshot
+npm run test:quality -- --update
 ```

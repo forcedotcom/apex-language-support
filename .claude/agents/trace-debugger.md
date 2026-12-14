@@ -12,13 +12,13 @@ Before analyzing, verify capture is active. If no recent files exist, guide the 
 
 1. **Enable file capture**: `"salesforcedx-vscode-salesforcedx.enableFileTraces": true` (same namespace as other Salesforce DX VS Code settings; use this **or** `enableLocalTraces` for OTLP, not both)
 2. **Set log level**: `"apex.logLevel": "info"` (default is `error` — most logs won't appear without lowering this)
-3. **Reload window** after changing settings (layer is built at activation time)
+3. **Reload window** if a change doesn't take effect (this extension rebuilds its tracing runtime when `enableFileTraces`/`enableConsoleTraces`/`enableLocalTraces` change; other SDK-layer behavior may depend on activation)
 
 Check: `ls -lt ~/.sf/vscode-spans/ | head -1` — if empty or stale (>5 min old), prompt user to verify settings.
 
 ## Data Location
 
-`~/.sf/vscode-spans/` — JSONL files named `node-{extensionName}-{ISO-timestamp}.jsonl` (or `web-{extensionName}-{ISO-timestamp}.jsonl` for the web target) with interleaved spans and logs.
+`~/.sf/vscode-spans/` — JSONL files named `{ISO-timestamp}.jsonl` (e.g. `2026-12-14T19-57-42-308Z.jsonl`) with interleaved spans and logs from all extensions using the SDK layer.
 Find latest: `ls -lt ~/.sf/vscode-spans/ | head -5`
 
 ## Record Format

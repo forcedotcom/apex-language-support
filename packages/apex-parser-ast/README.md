@@ -1,6 +1,8 @@
-# Apex Parser & AST (`@salesforce/apex-parser-ast`)
+# Apex Parser & AST (`@salesforce/apex-lsp-parser-ast`)
 
 This package is the foundational component of the Apex Language Server responsible for parsing Apex source code and constructing an Abstract Syntax Tree (AST). This AST is a specialized `SymbolTable` that provides a structured, hierarchical representation of the code, enabling advanced language features like code completion, navigation, and semantic analysis.
+
+It is an internal workspace package, not published to npm; other packages in this monorepo depend on it via `"@salesforce/apex-lsp-parser-ast": "workspace:*"`.
 
 ## Core Concepts
 
@@ -9,11 +11,11 @@ The package is built around a few core concepts that work together to turn raw s
 - **`CompilerService`**: The main entry point and orchestrator for the parsing process. It manages the entire pipeline, from receiving the source code to returning a final compilation result.
 - **`SymbolTable`**: The primary data structure produced by this package. It's a hierarchical collection of `ApexSymbol` objects organized by `parentId` relationships that mirrors the lexical scoping of the source code (file > class > method > block). It contains every symbol found in the file and allows for efficient lookup and scope-aware queries.
 - **`ApexSymbol`**: A generic data structure representing a single named entity in the code, such as a class, interface, method, property, or variable. Specialized versions (`TypeSymbol`, `MethodSymbol`, `VariableSymbol`, `ScopeSymbol`) extend this base structure to hold relevant metadata.
-- **`ScopeSymbol`**: A specialized `ApexSymbol` representing a lexical scope (class body, method body, block, control structure, etc.). The system defines 15 distinct scope types, each with its own subclass. Scope symbols use `parentId` relationships to establish containment hierarchies.
+- **`ScopeSymbol`**: A specialized `ApexSymbol` representing a lexical scope (class body, method body, block, control structure, etc.). A single `ScopeSymbol` class covers 16 scope types, distinguished by its `scopeType` field. Scope symbols use `parentId` relationships to establish containment hierarchies.
 - **Parser Listeners**: Classes that subscribe to events emitted by the ANTLR parser as it traverses the parse tree. The key listeners include:
   - `ApexSymbolCollectorListener`: The full listener that collects symbols and references, using a stack-based approach to track scopes during parsing and builds the `SymbolTable` with proper parent-child relationships.
   - `ApexReferenceCollectorListener`: A dedicated listener for capturing symbol references independently of symbol declaration.
-  - Layered Listeners (`PublicAPISymbolListener`, `ProtectedSymbolListener`, `PrivateSymbolListener`): Specialized listeners for progressive symbol collection based on visibility levels.
+  - Layered listeners (`VisibilitySymbolListener`, parameterized by `'public-api'`, `'protected'`, or `'private'`; plus `StructureListener`, `BlockContentListener`, and `FullSymbolCollectorListener`): Specialized listeners for progressive symbol collection based on visibility levels.
 - **`ResourceLoader`**: A singleton service that manages the Standard Apex Library using an in-memory file system (memfs). It provides access to compiled symbol tables and source code for standard Apex classes like `System`, `Database`, `Schema`, etc.
 
 ## Architecture and Workflow
@@ -27,7 +29,7 @@ The package uses a classic compiler front-end architecture based on the ANTLR pa
 3.  **Tree Traversal**: A `ParseTreeWalker` traverses the generated parse tree node by node.
 4.  **Event-Driven Analysis**: As the walker visits each node (e.g., a class declaration), it triggers the corresponding method on the provided listener (e.g., `enterClassDeclaration`).
 5.  **Symbol Table Construction**: The `ApexSymbolCollectorListener` responds to these events using a stack-based scope tracking system:
-    - When entering a scope (like a class), it creates both the semantic symbol (e.g., `ClassSymbol`) and a block symbol (e.g., `ClassScopeSymbol`), then pushes the block symbol onto a scope stack
+    - When entering a scope (like a class), it creates the semantic symbol (e.g., a `TypeSymbol` for the class) and reuses or creates the matching block symbol (a `ScopeSymbol` with `scopeType: 'class'`), then pushes the block symbol onto a scope stack
     - When finding a symbol (like a method), it creates the symbol and adds it to the `SymbolTable` with the current scope from the stack, establishing parent-child relationships via `parentId`
     - When leaving a scope, it pops the block symbol from the stack
     - All symbols are stored in the `SymbolTable` with containment determined by `parentId` relationships, not explicit scope containers
@@ -39,7 +41,7 @@ The scope symbol system provides a hierarchical representation of lexical scopin
 
 ### Scope Types
 
-Every lexical scope is represented by a `ScopeSymbol` instance with one of 15 scope types:
+Every lexical scope is represented by a `ScopeSymbol` instance with one of 16 scope types (`ScopeType` in `src/types/symbol.ts`):
 
 - **`'file'`**: Root scope representing the entire file
 - **`'class'`**: Body scope for classes, interfaces, enums, and triggers
@@ -62,7 +64,7 @@ enterClassDeclaration(ctx: ClassDeclarationContext): void {
   const classSymbol = this.createTypeSymbol(...);
   this.symbolTable.addSymbol(classSymbol, this.getCurrentScopeSymbol());
 
-  const blockSymbol = this.createBlockSymbol('block1', 'class', location, parentScope, className);
+  const blockSymbol = this.createBlockSymbol(this.generateBlockName('class'), 'class', location, parentScope, className);
   this.scopeStack.push(blockSymbol);
 }
 
@@ -88,7 +90,7 @@ File (implicit root)
 
 ### Semantic Symbols vs. Block Symbols
 
-The system distinguishes between **semantic symbols** (actual code entities like `ClassSymbol`, `MethodSymbol`) and **block symbols** (`ScopeSymbol` instances representing lexical scope containers):
+The system distinguishes between **semantic symbols** (actual code entities such as `TypeSymbol`, `MethodSymbol`) and **block symbols** (`ScopeSymbol` instances representing lexical scope containers). The names below are illustrative labels, not separate classes:
 
 - Class/Interface/Enum/Trigger: `ClassSymbol` → `ClassBlockSymbol` (block's `parentId` points to semantic symbol)
 - Method/Constructor: `MethodSymbol` → `MethodBlockSymbol` (block's `parentId` points to method symbol)
@@ -96,16 +98,16 @@ The system distinguishes between **semantic symbols** (actual code entities like
 
 ### Symbol ID Generation
 
-Symbol IDs use a stable URI-based format: `{fileUri}#{qualifiedName}{optionalSignature}{optional$prefix}`.
+Symbol IDs use a stable URI-based format: `{fileUri}#{qualifiedName}{optional#signature}{optional$prefix}`. The `$prefix` disambiguator is only added for block and variable symbols.
 
 ```
-Class:         file:///MyClass.cls#MyClass.MyClass$class
-Class block:   file:///MyClass.cls#MyClass.block1$block
-Method:        file:///MyClass.cls#MyClass.block1.myMethod$method
-Method block:  file:///MyClass.cls#MyClass.block1.myMethod.block2$block
+Class:         file:///MyClass.cls#MyClass
+Method:        file:///MyClass.cls#MyClass.MyClass.myMethod
+Class block:   file:///MyClass.cls:block:class:1:7
+Method block:  file:///MyClass.cls:block:method:2:9
 ```
 
-Qualified names are built in dot form from the scope path and symbol name. `generateSymbolId` / `generateUnifiedId` produce the `#` fragment. Anonymous blocks use a counter-based naming scheme (`block1`, `block2`), while control flow blocks use descriptive prefixes (`if_1`, `while_1`, `for_1`, etc.).
+Qualified names are built in dot form from the scope path and symbol name; `generateSymbolId` (`src/types/UriBasedIdGenerator.ts`) produces the `#` fragment. `StructureListener` runs first in every compilation path and creates every block with a deterministic location-based ID (`{fileUri}:block:{scopeType}:{line}:{column}`); later listeners reuse those blocks.
 
 ### SymbolTable Integration
 
@@ -117,7 +119,7 @@ The `SymbolTable` class manages all symbols using parentId-based containment:
 - `findSymbolInScope(scopeId, name)`: Finds a symbol by name within a specific scope
 
 ```typescript
-const classBlock = symbolTable.findSymbolById(classBlockId);
+const classBlock = symbolTable.getSymbolById(classBlockId);
 const methods = symbolTable
   .getSymbolsInScope(classBlock.id)
   .filter((s) => s.kind === SymbolKind.Method);
@@ -130,12 +132,12 @@ const methods = symbolTable
   - `listeners/`: Home to the various parser listeners:
     - `ApexSymbolCollectorListener`: The full listener that builds the symbol table
     - `ApexReferenceCollectorListener`: Dedicated listener for reference collection
-    - Layered listeners (`PublicAPISymbolListener`, `ProtectedSymbolListener`, `PrivateSymbolListener`): Progressive symbol collection
+    - Layered listeners (`VisibilitySymbolListener` for `'public-api'`/`'protected'`/`'private'`; the `'full'` layer uses `ApexSymbolCollectorListener` in `'full'` mode plus `BlockContentListener`; `StructureListener` establishes block structure first): Progressive symbol collection
     - `ApexErrorListener`: Collects syntax errors
   - `references/`: Reference resolution services:
     - `ApexReferenceResolver.ts`: Standalone service for resolving references to symbols
 - `src/types/`: Defines the core data model for the AST.
-  - `symbol.ts`: Defines the `ApexSymbol` hierarchy and the `SymbolTable` / `SymbolScope` classes.
+  - `symbol.ts`: Defines the `ApexSymbol` hierarchy and the `SymbolTable` / `ScopeSymbol` classes.
   - `typeInfo.ts`: Defines structures for representing type information.
 - `src/semantics/`: Contains modules for performing semantic analysis and validation on the AST after it's built.
   - `validation/`: 2-tier semantic validation system:
@@ -144,24 +146,22 @@ const methods = symbolTable
     - `ValidationResult.ts`: Structured validation results with location-aware errors
     - `ValidatorInitialization.ts`: Validator registration and initialization
     - `ArtifactLoadingHelper.ts`: Cross-file type resolution and artifact loading
-    - `validators/`: 55 validator implementations (43 TIER 1, 12 TIER 2)
-  - `i18n/`: Internationalization support for error messages:
-    - `messageInstance.ts`: Message formatting using @salesforce/vscode-i18n
-  - `generated/`: Auto-generated TypeScript modules (ignored by git, do not edit):
-    - `ErrorCodes.ts`: Error code constants for linting detection of unused codes
-  - `resources/`: Source data files (tracked in git):
-    - `messages/messages_en_US.properties`: Source message file copied from Jorje
-  - `generated/`: Auto-generated TypeScript modules (ignored by git, do not edit):
-    - `messages_en_US.ts`: English messages from Jorje (generated from .properties)
+    - `validators/`: 56 registered validators (44 TIER 1, 12 TIER 2)
+- `src/i18n/`: Internationalization support for error messages:
+  - `messageInstance.ts`: Message formatting using @salesforce/vscode-i18n
+- `src/resources/`: Source data files (tracked in git):
+  - `messages/messages_en_US.properties`: Source message file copied from Jorje
+  - `messages/messages_apex_ls.properties`: Language-server-specific messages
+  - `builtins/`, `StandardApexLibrary/`: Standard Apex Library sources (see below)
 - `src/utils/`: Contains utility classes including the `ResourceLoader` for managing the Standard Apex Library.
   - `resourceLoader.ts`: Singleton service that manages standard Apex classes using memfs for in-memory file storage.
-- `src/generated/`: Contains the lexer and parser code automatically generated by ANTLR from a grammar file (not present in this repo, but a standard part of the build process).
+- `src/generated/`: Auto-generated TypeScript modules (ignored by git, do not edit), e.g. `ErrorCodes.ts` (error code constants for linting detection of unused codes) and `messages_en_US.ts` (English messages generated from the .properties file). The ANTLR lexer and parser come from the `@apexdevtools/apex-parser` dependency.
 - `src/index.ts`: The public API entry point for the package, exporting all consumable classes and types.
 
 ## Dependencies
 
 - `@apexdevtools/apex-parser`: For parsing Apex code
-- `antlr4ts`: ANTLR runtime for TypeScript
+- `antlr4`: ANTLR runtime
 
 ## Usage
 
@@ -307,13 +307,13 @@ The package provides a comprehensive **2-tier semantic validation system** that 
 - **`ErrorCodes`**: Generated error code constants enabling linting detection of unused codes
 - **`localizeTyped`**: Type-safe message formatting using @salesforce/vscode-i18n
 - **`ArtifactLoadingHelper`**: Service for loading missing type definitions across files
-- **55 Validators**: 43 TIER 1 + 12 TIER 2
+- **56 Validators**: 44 TIER 1 + 12 TIER 2
 
 See [SEMANTIC_VALIDATION_STATUS.md](./SEMANTIC_VALIDATION_STATUS.md) for the complete validator list and error code coverage.
 
 ### TIER 1 (IMMEDIATE) Validators
 
-Fast, same-file validations. Examples include `SourceSizeValidator`, `TopLevelTypeFilenameValidator` (top-level class, interface, or enum name must match its `.cls` filename), `ParameterLimitValidator` (max 32), `EnumLimitValidator` (max 100), `DuplicateMethodValidator`, `ConstructorNamingValidator`, `AbstractMethodBodyValidator`, `InnerTypeValidator`, plus 35 more.
+Fast, same-file validations. Examples include `SourceSizeValidator`, `TopLevelTypeFilenameValidator` (top-level class, interface, or enum name must match its `.cls` filename), `ParameterLimitValidator` (max 32), `EnumLimitValidator` (max 100), `DuplicateMethodValidator`, `ConstructorNamingValidator`, `AbstractMethodBodyValidator`, `InnerTypeValidator`, plus 36 more.
 
 ### TIER 2 (THOROUGH) Validators
 
@@ -371,7 +371,7 @@ sequenceDiagram
     participant PrerequisiteOrchestrationService
     participant LayerEnrichmentService
     participant ValidatorRegistry
-    participant TIER1Validators as TIER 1 Validators<br/>(43 validators)
+    participant TIER1Validators as TIER 1 Validators<br/>(44 validators)
     participant TIER2Validators as TIER 2 Validators<br/>(12 validators)
     participant ArtifactLoadingHelper
     participant MissingArtifactResolutionService
@@ -384,7 +384,7 @@ sequenceDiagram
 
     DocumentProcessingService->>CompilerService: compileLayered(['public-api'])
     CompilerService->>CompilerService: Lexer → Parser → Parse Tree
-    CompilerService->>CompilerService: Apply PublicAPISymbolListener
+    CompilerService->>CompilerService: Apply VisibilitySymbolListener(public-api)
     CompilerService-->>DocumentProcessingService: SymbolTable (detailLevel: 'public-api')
 
     Note over DocumentProcessingService: Cache SymbolTable + Parse Tree<br/>Fast initial processing complete
@@ -395,7 +395,7 @@ sequenceDiagram
 
     Note over DiagnosticProcessingService: Initialize validators<br/>(static, one-time)
     DiagnosticProcessingService->>ValidatorRegistry: initializeValidators()
-    ValidatorRegistry->>ValidatorRegistry: Register 55 validators<br/>(43 TIER 1, 12 TIER 2)
+    ValidatorRegistry->>ValidatorRegistry: Register 56 validators<br/>(44 TIER 1, 12 TIER 2)
 
     DiagnosticProcessingService->>LSPQueueManager: submitNotification('prerequisiteEnrichment')
     DiagnosticProcessingService-->>Client: Parser diagnostics from cached snapshot
@@ -409,8 +409,9 @@ sequenceDiagram
         Note over PrerequisiteOrchestrationService: Need enrichment for validation
         PrerequisiteOrchestrationService->>LayerEnrichmentService: enrichFiles([uri], 'full', 'same-file')
         LayerEnrichmentService->>LayerEnrichmentService: Reuse cached parse tree (no re-parsing!)
-        LayerEnrichmentService->>CompilerService: Apply ProtectedSymbolListener
-        LayerEnrichmentService->>CompilerService: Apply PrivateSymbolListener
+        LayerEnrichmentService->>CompilerService: Apply VisibilitySymbolListener(protected)
+        LayerEnrichmentService->>CompilerService: Apply VisibilitySymbolListener(private)
+        LayerEnrichmentService->>CompilerService: Apply full layer (ApexSymbolCollectorListener 'full' + BlockContentListener)
         LayerEnrichmentService->>LayerEnrichmentService: Update all symbols._detailLevel = 'full'
         LayerEnrichmentService-->>PrerequisiteOrchestrationService: Enriched SymbolTable
     end
@@ -424,7 +425,7 @@ sequenceDiagram
     rect rgb(200, 230, 255)
         Note over DiagnosticProcessingService,TIER1Validators: TIER 1: IMMEDIATE Validation<br/>(<500ms, same-file only)
         DiagnosticProcessingService->>ValidatorRegistry: runValidatorsForTier(IMMEDIATE, table, options)
-        ValidatorRegistry->>TIER1Validators: Execute 43 validators
+        ValidatorRegistry->>TIER1Validators: Execute 44 validators
 
         loop For each TIER 1 validator
             TIER1Validators->>TIER1Validators: Validate symbols<br/>(SourceSize, ParameterLimit, EnumLimit, etc.)
@@ -553,14 +554,14 @@ The library is located in `src/resources/StandardApexLibrary/` organized by name
 
 **CRITICAL WARNING: DO NOT REMOVE STDLIB FOUNDATION CLASSES**
 
-The following 15 classes in `src/resources/builtins/` are **essential build inputs** merged into `StandardApexLibrary/System/` during ZIP creation: `Blob`, `Boolean`, `Date`, `DateTime`, `Decimal`, `Double`, `Id`, `Integer`, `List`, `Long`, `Map`, `Object`, `Set`, `String`, `Time`. These provide the foundation for type resolution of primitive types and collections. Removing them will break type checking, code completion, and symbol resolution.
+The hand-crafted classes in `src/resources/builtins/` are **essential build inputs** that override the generated stubs during ZIP creation: `Blob`, `Continuation`, `Integer`, `Long`, `Object`, `RestContext`, and `RestResponse` are merged into `StandardApexLibrary/System/`, `DMLOptions` into `Database/`, and `DescribeSObjectResult` into `Schema/`. They cover members the public docs omit or the stub scraper gets wrong. Removing them will break type checking, code completion, and symbol resolution. (`Boolean`, `Date`, `Datetime`, `Decimal`, `Double`, `Id`, `List`, `Map`, `Set`, `String`, and `Time` have been retired from `builtins/` and now come from the generated stubs in `StandardApexLibrary/System/`.)
 
 **Source file structure:**
 
 ```
 src/resources/
-├── builtins/                    # Hand-crafted foundation classes
-│   ├── Blob.cls, Integer.cls, Long.cls, Object.cls, DateTime.cls
+├── builtins/                    # Hand-crafted override classes
+│   ├── Blob.cls, Integer.cls, Long.cls, Object.cls, DMLOptions.cls, ...
 └── StandardApexLibrary/
     ├── System/                  # From public docs (builtins override at build)
     │   ├── Boolean.cls, Date.cls, Decimal.cls, Double.cls, ...
@@ -569,22 +570,24 @@ src/resources/
     └── [other namespaces...]
 ```
 
-The build script (`scripts/generate-zip.mjs`) merges `builtins/` into `StandardApexLibrary/System/` in the output ZIP. Edit foundation stubs only in `builtins/`, not in `StandardApexLibrary/System/`.
+The build script (`scripts/generate-zip.mjs`) merges `builtins/` into the matching namespace folder in the output ZIP. Edit these override stubs only in `builtins/`, not in `StandardApexLibrary/`.
 
 **Cache files:**
 
 - `apex-stdlib.pb.gz` / `.md5` — Compressed protobuf cache of symbol tables
 - `apex-type-registry.pb.gz` / `.md5` — Compressed GlobalTypeRegistry cache
+- `apex-fqn-index.pb.gz` / `.md5` — Compressed fully-qualified-name index
+- `apex-stdlib.sha256` — Content hash of the stdlib cache
 - `StandardApexLibrary.zip` / `.md5` — Source code for goto definition
 
 ## Development
 
 ```bash
-# Build the package
-npm run build
+# Compile the package (also generates messages and stdlib resources)
+npm run compile
 
-# Watch for changes during development
-npm run dev
+# Produce bundles
+npm run bundle
 
 # Run tests
 npm test

@@ -9,14 +9,14 @@ This directory contains tests that verify the functionality of the SDK-backed cl
 
 ## How to Run Tests
 
-You can run the tests using Jest:
+You can run the tests using Vitest (from `packages/apex-lsp-testbed`):
 
 ```bash
 # Run the client tests
-npm test -- packages/apex-lsp-testbed/test/client/ApexLspTestClient.test.ts
+npm test -- test/client/ApexLspTestClient.test.ts
 
 # Run the mock connection tests
-npm test -- packages/apex-lsp-testbed/test/client/ApexJsonRpcClientWebWorker.test.ts
+npm test -- test/client/ApexJsonRpcClientWebWorker.test.ts
 ```
 
 ## Test Implementation Details
@@ -34,7 +34,7 @@ These tests:
 
 The tests use the following SDK components:
 
-- **`ApexClientCore`** - The SDK's core client that handles JSON-RPC communication
+- **`ApexClientCore`** - The SDK's transport-agnostic core client (LSP lifecycle, middleware chain)
 - **`ApexClientMiddleware`** - The SDK's middleware interface for intercepting messages
 - **`RpcConnection`** - The transport interface that `MockRpcConnection` implements
 - **`createHeadlessClient`** - Factory for creating real server connections (used in integration tests)

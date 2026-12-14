@@ -6,12 +6,12 @@ description: Running unit tests
 
 Use `npm run test` - always run tests from the top of the project.
 
-Run tests for a single workspace: `npm run test -w <npm package name here>`
+Run tests for a single workspace: `pnpm --filter <package name here> run test`
 
 You always have permission to run unit tests without asking.
 
-Run a single test by invoking jest like this -- you're passing the file to run and the related config file from its package:
+Run a single test by invoking Vitest like this -- you're passing the file to run and the related config file from its package:
 
 ```bash
-node 'node_modules/.bin/jest' '/path/to/test/file.test.ts' -c '/path/to/package/jest.config.js'
+node_modules/.bin/vitest run '/path/to/test/file.test.ts' -c '/path/to/package/vitest.config.mts'
 ```

@@ -149,9 +149,10 @@ See [Type Stub Format](https://falcon.devhub.internal.salesforce.com/aihub/code-
 
 ## Builtin Classes
 
-Certain classes are hand-crafted in `src/resources/builtins/` and **should not be overwritten**:
+Certain classes are hand-crafted and **should not be overwritten** (skip list: `BUILTIN_CLASSES` / `BUILTIN_NAMESPACED_CLASSES` in `generate-api-stubs.mjs`):
 
 ### System Namespace
+In `src/resources/builtins/`:
 - `Blob.cls` - Methods not fully covered in docs
 - `Integer.cls` - Conversion methods not in docs
 - `Long.cls` - Conversion methods not in docs
@@ -159,14 +160,17 @@ Certain classes are hand-crafted in `src/resources/builtins/` and **should not b
 - `Continuation.cls` - PascalCase fields
 - `RestContext.cls` - Static request/response fields
 - `RestResponse.cls` - statusCode casing
+- `Exception.cls` - API returns "Exception extends Exception" (circular inheritance)
+
+Kept in `src/resources/StandardApexLibrary/System/`:
 - `List.cls`, `Map.cls`, `Set.cls` - API type names include generic parameters
-- `System.cls`, `Url.cls`, `String.cls`, `Exception.cls` - API output conflicts with required hand-crafted behavior
+- `System.cls`, `URL.cls`, `String.cls` - API output conflicts with required hand-crafted behavior
 
 ### Other Namespaces
 - `Database/DMLOptions.cls` - PascalCase fields, inner class structure
 - `Schema/DescribeSObjectResult.cls` - Correct Map/List return types
 
-The generation script automatically skips these files. `generate-stdlib-cache.mjs` has a separate builtin list for files physically stored in `builtins/`; keep the two lists aligned for those hand-crafted overrides. The generator additionally preserves `List`, `Map`, `Set`, `System`, `Url`, `String`, and `Exception` in `StandardApexLibrary` without adding them to the cache builtin list.
+The generation script automatically skips these files. `generate-stdlib-cache.mjs` has a separate builtin list for files physically stored in `builtins/`; keep the two lists aligned for those hand-crafted overrides. The generator additionally preserves `List`, `Map`, `Set`, `System`, `Url`, `String`, and `Exception` without adding them to the cache builtin list (`Exception.cls` lives in `builtins/`; the others live in `StandardApexLibrary/System/`).
 
 ## Name Demangling
 
@@ -188,7 +192,7 @@ Demangled: List<SObject> translateToSObjects(String sObjectType)
 
 **Current (Web Scraping):** ~2,600 types from 53 namespaces
 
-**API-Based:** Generated stubs for the 53 namespaces in `TARGET_NAMESPACES`. A full fetch may capture additional namespaces, but those JSON files are not bundled or added to the type registry until their namespace is configured as a target.
+**API-Based:** Generated stubs for the 50 namespaces in `TARGET_NAMESPACES` (`scripts/api-stub-config.mjs`). A full fetch may capture additional namespaces, but those JSON files are not bundled or added to the type registry until their namespace is configured as a target.
 
 ## Troubleshooting
 
