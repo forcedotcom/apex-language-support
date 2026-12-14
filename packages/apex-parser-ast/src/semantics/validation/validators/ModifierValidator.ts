@@ -6,6 +6,10 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
+import {
+  isAnonymousApexFileName,
+  isTriggerFileName,
+} from '../../../parser/apexSourceParse';
 import { Effect } from 'effect';
 import type {
   SymbolTable,
@@ -102,6 +106,13 @@ function findContainingType(
   return parent;
 }
 
+/** Unit type implied by the file name alone (no containing type symbol). */
+function unitTypeForFileName(fileUri: string): UnitType {
+  if (isTriggerFileName(fileUri)) return 'TRIGGER';
+  if (isAnonymousApexFileName(fileUri)) return 'ANONYMOUS';
+  return 'CLASS';
+}
+
 /**
  * Get the unit type for a type symbol (used for MODIFIER_ILLEGAL_DEFINING_TYPE)
  */
@@ -113,9 +124,7 @@ function getUnitTypeForSymbol(
   if (isInterfaceSymbol(typeSymbol)) return 'INTERFACE';
   if (isEnumSymbol(typeSymbol)) return 'ENUM';
   if (isClassSymbol(typeSymbol)) return 'CLASS';
-  if (fileUri.endsWith('.trigger')) return 'TRIGGER';
-  if (fileUri.endsWith('.apex')) return 'ANONYMOUS';
-  return 'CLASS';
+  return unitTypeForFileName(fileUri);
 }
 
 /**
@@ -733,11 +742,7 @@ export const ModifierValidator: Validator = {
           const containingType = findContainingType(symbol, allSymbols);
           const definingUnitType = containingType
             ? getUnitTypeForSymbol(containingType, fileUri)
-            : fileUri.endsWith('.trigger')
-              ? 'TRIGGER'
-              : fileUri.endsWith('.apex')
-                ? 'ANONYMOUS'
-                : 'CLASS';
+            : unitTypeForFileName(fileUri);
 
           // MODIFIER_ILLEGAL_DEFINING_TYPE: annotation not allowed on this unit type
           const allowedTypes = ANNOTATION_ALLOWED_UNIT_TYPES.get(annBaseName);

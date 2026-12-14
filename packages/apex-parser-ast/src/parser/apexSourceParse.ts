@@ -27,6 +27,10 @@ export type ApexParseRoot =
  */
 export const ANONYMOUS_APEX_PREFIX_LENGTH = 1;
 
+/** True when `fileName` denotes a trigger (parsed with the `triggerUnit` rule). */
+export const isTriggerFileName = (fileName: string): boolean =>
+  fileName.endsWith('.trigger');
+
 /** True when `fileName` denotes anonymous Apex (parsed as a wrapped block). */
 export const isAnonymousApexFileName = (fileName: string): boolean =>
   fileName.endsWith('.apex');
@@ -60,7 +64,7 @@ export const prepareApexParse = (
   fileContent: string,
   fileName: string,
 ): PreparedApexParse => {
-  const isTrigger = fileName.endsWith('.trigger');
+  const isTrigger = isTriggerFileName(fileName);
   const isAnonymous = isAnonymousApexFileName(fileName);
   const lexer = ApexParserFactory.createLexer(
     isAnonymous ? `{${fileContent}}` : fileContent,

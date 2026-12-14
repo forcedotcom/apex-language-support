@@ -136,6 +136,23 @@ export interface LayeredCompilationOptions extends CompilationOptions {
   enforceDependencies?: boolean; // Auto-include dependencies (default: true)
 }
 
+/**
+ * Walk a listener over a root parse tree. Anonymous Apex (.apex) is parsed as
+ * a bare `block` root, which the walker never reports as an anonymous unit, so
+ * fire the unit hooks here for listeners that implement them.
+ */
+const walkRoot = (
+  listener: Parameters<typeof ApexParseTreeWalker.DEFAULT.walk>[0] &
+    AnonymousUnitHooks,
+  parseTree: CompilationUnitContext | TriggerUnitContext | BlockContext,
+): void => {
+  const anonymousRoot =
+    parseTree instanceof BlockContext ? parseTree : undefined;
+  if (anonymousRoot) listener.enterAnonymousUnit?.(anonymousRoot);
+  ApexParseTreeWalker.DEFAULT.walk(listener, parseTree);
+  if (anonymousRoot) listener.exitAnonymousUnit?.();
+};
+
 export class CompilerService {
   private projectNamespace?: string;
   private readonly logger = getLogger();
@@ -177,23 +194,6 @@ export class CompilerService {
     const parseTree = parse();
 
     return { fileName, parseTree, errorListener, tokenStream };
-  }
-
-  /**
-   * Walk a listener over a root parse tree. Anonymous Apex (.apex) is parsed as
-   * a bare `block` root, which the walker never reports as an anonymous unit, so
-   * fire the unit hooks here for listeners that implement them.
-   */
-  private walkRoot(
-    listener: Parameters<typeof ApexParseTreeWalker.DEFAULT.walk>[0] &
-      AnonymousUnitHooks,
-    parseTree: CompilationUnitContext | TriggerUnitContext | BlockContext,
-  ): void {
-    const anonymousRoot =
-      parseTree instanceof BlockContext ? parseTree : undefined;
-    if (anonymousRoot) listener.enterAnonymousUnit?.(anonymousRoot);
-    ApexParseTreeWalker.DEFAULT.walk(listener, parseTree);
-    if (anonymousRoot) listener.exitAnonymousUnit?.();
   }
 
   public compile<T>(
@@ -258,7 +258,7 @@ export class CompilerService {
         ApexParseTreeWalker.DEFAULT.walk(structureListener, parseTree);
       }
 
-      this.walkRoot(listener, parseTree);
+      walkRoot(listener, parseTree);
 
       // Optionally collect references using dedicated listener
       const collectReferences = options.collectReferences === true;
@@ -280,7 +280,7 @@ export class CompilerService {
         }
 
         // Walk parse tree again to collect references
-        this.walkRoot(referenceCollector, parseTree);
+        walkRoot(referenceCollector, parseTree);
 
         // Optionally resolve references
         if (resolveReferences) {
@@ -648,7 +648,7 @@ export class CompilerService {
         }
 
         // Walk the same parse tree with this listener
-        this.walkRoot(listener, parseTree);
+        walkRoot(listener, parseTree);
 
         this.logger.debug(
           () =>
@@ -737,7 +737,7 @@ export class CompilerService {
         }
 
         // Walk parse tree again to collect references
-        this.walkRoot(referenceCollector, parseTree);
+        walkRoot(referenceCollector, parseTree);
 
         // Optionally resolve references
         if (resolveReferences) {

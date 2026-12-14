@@ -7,10 +7,7 @@
  */
 
 import { Effect } from 'effect';
-import { CommonTokenStream } from 'antlr4';
 import {
-  ApexParser,
-  ApexParserFactory,
   ApexParseTreeWalker,
   CompilationUnitContext,
   TriggerUnitContext,
@@ -20,6 +17,7 @@ import {
   TypeRefContext,
   CastExpressionContext,
 } from '@apexdevtools/apex-parser';
+import { parseApexSource } from '../../../parser/apexSourceParse';
 import type { SymbolTable, SymbolLocation } from '../../../types/symbol';
 import { inTypeSymbolGroup } from '../../../utils/symbolNarrowing';
 import type {
@@ -176,10 +174,10 @@ export const InstanceofValidator: Validator = {
         tree = parseTree as
           CompilationUnitContext | TriggerUnitContext | BlockContext;
       } else if (sourceContent) {
-        const lexer = ApexParserFactory.createLexer(sourceContent);
-        const tokenStream = new CommonTokenStream(lexer);
-        const parser = new ApexParser(tokenStream);
-        tree = parser.compilationUnit();
+        tree = parseApexSource(
+          sourceContent,
+          symbolTable.getFileUri() || 'unknown.cls',
+        );
       } else {
         return { isValid: true, errors: [], warnings: [] };
       }

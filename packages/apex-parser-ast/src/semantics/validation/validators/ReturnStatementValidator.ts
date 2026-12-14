@@ -47,7 +47,10 @@ import {
 } from './ExpressionValidator';
 import { ISymbolManager } from '../ArtifactLoadingHelper';
 import type { ISymbolManager as ISymbolManagerInterface } from '../../../types/ISymbolManager';
-import { parseApexSource } from '../../../parser/apexSourceParse';
+import {
+  isTriggerFileName,
+  parseApexSource,
+} from '../../../parser/apexSourceParse';
 
 /**
  * Helper function to create SymbolLocation from parse tree context
@@ -324,7 +327,7 @@ export const ReturnStatementValidator: Validator = {
 
       const sourceContent = options.sourceContent;
       const fileUri = symbolTable.getFileUri() || 'unknown.cls';
-      const isTriggerFile = fileUri.endsWith('.trigger');
+      const isTriggerFile = isTriggerFileName(fileUri);
 
       try {
         // Get all methods from symbol table to identify void methods
