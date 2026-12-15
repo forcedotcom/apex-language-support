@@ -102,6 +102,8 @@ import {
   ensureWorkspaceLoaded,
   isWorkspaceLoaded,
   isWorkspaceLoading,
+  awaitWorkspaceLoadSettled,
+  REFERENCES_WORKSPACE_LOAD_WAIT_MS,
   getDiagnosticRefreshService,
   decodeFindMissingArtifactResult,
   SEMANTIC_TOKEN_LEGEND,
@@ -661,6 +663,37 @@ export class LCSAdapter {
   }
 
   /**
+   * Wait (bounded, cancellable) for an in-flight workspace load before a
+   * workspace-wide read. A timeout or cancellation is non-fatal: the request
+   * proceeds and the data owner reports whatever it could not cover as
+   * incomplete.
+   */
+  private async awaitReferencesWorkspaceLoad(
+    token: CancellationToken,
+  ): Promise<void> {
+    if (!isWorkspaceLoading()) return;
+    const controller = new AbortController();
+    const sub = token.onCancellationRequested(() => controller.abort());
+    try {
+      const outcome = await Effect.runPromise(
+        awaitWorkspaceLoadSettled(REFERENCES_WORKSPACE_LOAD_WAIT_MS),
+        { signal: controller.signal },
+      );
+      if (outcome === 'timeout') {
+        this.logger.debug(
+          () =>
+            'Workspace load still running after references wait budget; ' +
+            'returning partial result',
+        );
+      }
+    } catch {
+      // Cancelled: the queued request observes the same token.
+    } finally {
+      sub.dispose();
+    }
+  }
+
+  /**
    * Read graph data from the graph that owns workspace symbols. With worker
    * topology enabled that is the data-owner worker; the coordinator-local
    * symbol manager is intentionally empty. Retain the local processor only for
@@ -864,11 +897,13 @@ export class LCSAdapter {
         ): Promise<Location[] | null> => {
           // References are read from the data owner's symbol tables, which hold
           // every workspace class only once the workspace is loaded. Trigger a
-          // load here (coordinator owns the connection), fire-and-forget like
-          // implementation: the first cold request returns the cursor file's
-          // occurrences (marked partial), and a repeat after the load
-          // completes returns the full result.
+          // load here (coordinator owns the connection), then wait, bounded,
+          // for it to finish so the first cold request returns the full result.
+          // The coordinator marks the load in flight synchronously in the
+          // trigger, so this cannot race the data owner's session start. If
+          // the budget elapses the request proceeds and the result is partial.
           await this.triggerWorkspaceLoadIfNeeded('references');
+          await this.awaitReferencesWorkspaceLoad(token);
           return this.handleLspRequest(
             LSP_SPAN_NAMES.REFERENCES,
             'textDocument/references',

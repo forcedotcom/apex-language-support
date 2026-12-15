@@ -14,7 +14,7 @@ import {
   WorkspaceLoadCompleteParams,
   WorkspaceLoadReason,
 } from '@salesforce/apex-lsp-shared';
-import { Effect, Ref } from 'effect';
+import { Effect, Option, Ref } from 'effect';
 
 /**
  * The slice of {@link Connection} that the workspace-load notification path
@@ -278,9 +278,69 @@ export function hasWorkspaceLoadFailed(): boolean {
 }
 
 /**
+ * Outcome of {@link awaitWorkspaceLoadSettled}.
+ * - `settled`: the load finished (successfully or not) or none is in flight.
+ * - `timeout`: the budget elapsed while a load was still in flight.
+ * - `skipped`: a previous wait in this load lifecycle already timed out.
+ */
+export type WorkspaceLoadWaitOutcome = 'settled' | 'timeout' | 'skipped';
+
+const WORKSPACE_LOAD_POLL_MS = 50;
+
+/**
+ * How long Find All References waits for a cold workspace load before
+ * answering with the partial result. Kept well under the 15s `references`
+ * request timeout in ServiceConfiguration, which starts only after this wait.
+ */
+export const REFERENCES_WORKSPACE_LOAD_WAIT_MS = 8000;
+
+/** Set once a bounded wait timed out, so later requests do not wait again. */
+const waitTimedOutRef = Effect.runSync(Ref.make(false));
+
+/**
+ * Wait (bounded) for an in-flight workspace load to finish.
+ *
+ * The coordinator flips `isLoading` synchronously inside
+ * {@link ensureWorkspaceLoaded}, before the fire-and-forget notification is
+ * sent, so a request that triggers the load and then calls this is never
+ * racing the data owner's own session start. `isLoading` clears when the
+ * client's `apex/workspaceLoadComplete` / `workspaceLoadFailed` notification
+ * arrives, which the client sends only after every batch (and the data-owner
+ * deferred-reference drain) has been acknowledged.
+ *
+ * The wait happens at most once per load lifecycle: a client that never
+ * answers the load request (it leaves `isLoading` latched) must not stall
+ * every later request. Never invents results; on timeout the caller proceeds
+ * with whatever the data owner holds and reports it as incomplete.
+ *
+ * @param budgetMs Maximum time to wait
+ */
+export function awaitWorkspaceLoadSettled(
+  budgetMs: number,
+): Effect.Effect<WorkspaceLoadWaitOutcome> {
+  return Effect.gen(function* () {
+    if (yield* Ref.get(waitTimedOutRef)) return 'skipped' as const;
+    const isLoading = Ref.get(isLoadingRef);
+    const settled = yield* Effect.gen(function* () {
+      while (yield* isLoading) {
+        yield* Effect.sleep(`${WORKSPACE_LOAD_POLL_MS} millis`);
+      }
+      return true as const;
+    }).pipe(
+      Effect.timeoutOption(`${budgetMs} millis`),
+      Effect.map(Option.isSome),
+    );
+    if (settled) return 'settled' as const;
+    yield* Ref.set(waitTimedOutRef, true);
+    return 'timeout' as const;
+  });
+}
+
+/**
  * Reset the workspace load state (useful for testing)
  */
 export function reset(): void {
+  Effect.runSync(Ref.set(waitTimedOutRef, false));
   Effect.runSync(Ref.set(isLoadedRef, false));
   Effect.runSync(Ref.set(isLoadingRef, false));
   Effect.runSync(Ref.set(hasFailedRef, false));
