@@ -88,7 +88,6 @@ export * from './services/WorkspaceLoadCoordinator';
 export {
   createWorkerAssistancePort,
   type WorkerAssistancePort,
-  type FindOccurrenceCandidatesParams,
   type FindOccurrenceCandidatesResult,
   type FindReferenceOccurrencesParams,
   type FindReferenceOccurrencesResult,

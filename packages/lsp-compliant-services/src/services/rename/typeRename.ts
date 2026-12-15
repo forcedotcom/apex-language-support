@@ -538,9 +538,7 @@ export async function resolveTypeRename(
 
     let scan: FindOccurrenceCandidatesResult | null | undefined;
     try {
-      scan = await port.findOccurrenceCandidates({
-        symbolName: typeName,
-      });
+      scan = await port.findOccurrenceCandidates();
     } catch (err) {
       return decline(
         `Cannot verify references to '${typeName}': the workspace document ` +

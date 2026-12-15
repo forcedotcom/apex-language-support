@@ -1480,10 +1480,7 @@ function createDispatcher(
           );
         }
         case 'FindOccurrenceCandidates': {
-          const pfc = params as { symbolName: string };
-          return sendTracedToDataOwner(
-            new FindOccurrenceCandidates({ symbolName: pfc.symbolName }),
-          );
+          return sendTracedToDataOwner(new FindOccurrenceCandidates({}));
         }
         case 'FindReferenceOccurrences': {
           const pfr = params as {

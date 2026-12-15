@@ -1091,9 +1091,7 @@ export class ResolveDependentUris extends Schema.TaggedClass<ResolveDependentUri
 
 export class FindOccurrenceCandidates extends Schema.TaggedClass<FindOccurrenceCandidates>()(
   'FindOccurrenceCandidates',
-  {
-    symbolName: Schema.String,
-  },
+  {},
 ) {
   static readonly success = Schema.Struct({
     candidates: Schema.Array(

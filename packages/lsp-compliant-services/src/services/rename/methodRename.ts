@@ -503,9 +503,7 @@ export async function resolveMethodRename(
     // same correctness rationale as resolveFieldRename.
     let scan: FindOccurrenceCandidatesResult | null | undefined;
     try {
-      scan = await port.findOccurrenceCandidates({
-        symbolName: target.name,
-      });
+      scan = await port.findOccurrenceCandidates();
     } catch (err) {
       const message =
         `Cannot verify references to '${target.name}': the workspace document ` +

@@ -555,9 +555,7 @@ export async function resolveFieldRename(
     // cursor file is overridden with the live buffer for fidelity below.
     let scan: FindOccurrenceCandidatesResult | null | undefined;
     try {
-      scan = await port.findOccurrenceCandidates({
-        symbolName: target.name,
-      });
+      scan = await port.findOccurrenceCandidates();
     } catch (err) {
       // The full stored-document set could not be obtained (query failure). We
       // cannot verify the workspace is free of references to the field, so we

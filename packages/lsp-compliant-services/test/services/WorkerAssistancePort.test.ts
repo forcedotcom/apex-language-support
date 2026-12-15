@@ -10,11 +10,7 @@ import { createWorkerAssistancePort } from '../../src/services/assistance/Worker
 
 describe('createWorkerAssistancePort', () => {
   it.each([
-    [
-      'findOccurrenceCandidates',
-      'dataOwner:FindOccurrenceCandidates',
-      { symbolName: 'Foo' },
-    ],
+    ['findOccurrenceCandidates', 'dataOwner:FindOccurrenceCandidates', {}],
     [
       'findReferenceOccurrences',
       'dataOwner:FindReferenceOccurrences',

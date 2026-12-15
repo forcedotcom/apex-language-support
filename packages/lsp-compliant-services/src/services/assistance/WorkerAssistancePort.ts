@@ -22,10 +22,6 @@ import type { AssistanceProxy } from '../WorkspaceLoadCoordinator';
  * `?.` / `?? []` handling is unchanged. Every call is blocking and rejects when
  * the assistance bus fails; callers own the fallback/decline policy.
  */
-export interface FindOccurrenceCandidatesParams {
-  readonly symbolName: string;
-}
-
 export interface FindOccurrenceCandidatesResult {
   readonly candidates?: Array<{ uri: string; content: string }>;
 }
@@ -89,9 +85,9 @@ export interface ResolveMethodRenameFamilyResult {
 export interface WorkerAssistancePort {
   /** Raw bus call, for cross-file substrate queries (`QuerySymbolByName`). */
   readonly transport: AssistanceProxy;
-  findOccurrenceCandidates(
-    params: FindOccurrenceCandidatesParams,
-  ): Promise<FindOccurrenceCandidatesResult | null | undefined>;
+  findOccurrenceCandidates(): Promise<
+    FindOccurrenceCandidatesResult | null | undefined
+  >;
   findReferenceOccurrences(
     params: FindReferenceOccurrencesParams,
   ): Promise<FindReferenceOccurrencesResult | null | undefined>;
@@ -108,8 +104,8 @@ export const createWorkerAssistancePort = (
   transport: AssistanceProxy,
 ): WorkerAssistancePort => ({
   transport,
-  findOccurrenceCandidates: (params) =>
-    transport('dataOwner:FindOccurrenceCandidates', params, true) as Promise<
+  findOccurrenceCandidates: () =>
+    transport('dataOwner:FindOccurrenceCandidates', {}, true) as Promise<
       FindOccurrenceCandidatesResult | null | undefined
     >,
   findReferenceOccurrences: (params) =>
