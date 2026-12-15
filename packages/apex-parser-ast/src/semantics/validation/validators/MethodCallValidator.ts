@@ -7,10 +7,8 @@
  */
 
 import { Effect } from 'effect';
-import { CommonTokenStream, ParserRuleContext } from 'antlr4';
+import { ParserRuleContext } from 'antlr4';
 import {
-  ApexParser,
-  ApexParserFactory,
   ApexParseTreeWalker,
   CompilationUnitContext,
   TriggerUnitContext,
@@ -57,6 +55,7 @@ import {
 } from '../../../utils/contextTypeGuards';
 import { ReferenceContext } from '../../../types/symbolReference';
 import { extractBaseTypeForResolution } from '../utils/typeUtils';
+import { parseApexSource } from '../../../parser/apexSourceParse';
 
 /**
  * Information about a new expression found in the parse tree
@@ -489,24 +488,7 @@ export const MethodCallValidator: Validator = {
         if (options.parseTree) {
           parseTree = options.parseTree;
         } else {
-          const isTrigger = fileUri.endsWith('.trigger');
-          const isAnonymous = fileUri.endsWith('.apex');
-          const contentToParse = isAnonymous
-            ? `{${sourceContent}}`
-            : sourceContent;
-
-          const lexer = ApexParserFactory.createLexer(contentToParse);
-          const tokenStream = new CommonTokenStream(lexer);
-          const parser = new ApexParser(tokenStream);
-          // Use DefaultErrorStrategy to continue parsing despite syntax errors
-
-          if (isTrigger) {
-            parseTree = parser.triggerUnit();
-          } else if (isAnonymous) {
-            parseTree = parser.block();
-          } else {
-            parseTree = parser.compilationUnit();
-          }
+          parseTree = parseApexSource(sourceContent, fileUri);
         }
 
         // Walk the parse tree to find new expressions and method calls

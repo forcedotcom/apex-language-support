@@ -7,10 +7,7 @@
  */
 
 import { Effect } from 'effect';
-import { CommonTokenStream } from 'antlr4';
 import {
-  ApexParser,
-  ApexParserFactory,
   ApexParseTreeWalker,
   CompilationUnitContext,
   TriggerUnitContext,
@@ -32,6 +29,7 @@ import { localizeTyped } from '../../../i18n/messageInstance';
 import { ErrorCodes } from '../../../generated/ErrorCodes';
 import { BaseApexParserListener } from '../../../parser/listeners/BaseApexParserListener';
 import type { ParserRuleContext } from 'antlr4';
+import { parseApexSource } from '../../../parser/apexSourceParse';
 
 /**
  * Helper function to create SymbolLocation from parse tree context
@@ -172,23 +170,7 @@ export const UnreachableStatementValidator: Validator = {
           parseTree = options.parseTree;
         } else {
           // Fallback to parsing source content
-          const isTrigger = fileUri.endsWith('.trigger');
-          const isAnonymous = fileUri.endsWith('.apex');
-          const contentToParse = isAnonymous
-            ? `{${sourceContent}}`
-            : sourceContent;
-
-          const lexer = ApexParserFactory.createLexer(contentToParse);
-          const tokenStream = new CommonTokenStream(lexer);
-          const parser = new ApexParser(tokenStream);
-
-          if (isTrigger) {
-            parseTree = parser.triggerUnit();
-          } else if (isAnonymous) {
-            parseTree = parser.block();
-          } else {
-            parseTree = parser.compilationUnit();
-          }
+          parseTree = parseApexSource(sourceContent, fileUri);
         }
 
         // Walk the parse tree to find unreachable statements

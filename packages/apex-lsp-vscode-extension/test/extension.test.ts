@@ -30,13 +30,16 @@ vi.mock('../src/language-server', () => ({
   startLanguageServer: vi.fn().mockResolvedValue(undefined),
   restartLanguageServer: vi.fn().mockResolvedValue(undefined),
   stopLanguageServer: vi.fn().mockResolvedValue(undefined),
+  isDocumentSemanticStateSupported: vi.fn().mockReturnValue(false),
   getClient: vi.fn().mockReturnValue(null), // Return null to simulate no existing client
 }));
 
 import * as vscode from 'vscode';
 import { activate, deactivate } from '../src/extension';
-import { getOrgArtifactFileSystem } from '../src/services/org-artifact-fs';
-import { getClient } from '../src/language-server';
+import {
+  getClient,
+  isDocumentSemanticStateSupported,
+} from '../src/language-server';
 
 // Import mocked functions
 
@@ -90,6 +93,28 @@ describe('Apex Language Server Extension ()', () => {
 
     await expect(activate(mockContext)).resolves.toEqual(
       expect.objectContaining({ client: expect.anything() }),
+    );
+  });
+
+  it('does not create semantic status when the server does not provide it', async () => {
+    vi.mocked(isDocumentSemanticStateSupported).mockReturnValue(false);
+
+    await activate(mockContext);
+
+    expect(vscode.languages.createLanguageStatusItem).not.toHaveBeenCalledWith(
+      'apex-ls-ts.documentSemanticStatus',
+      { language: 'apex' },
+    );
+  });
+
+  it('creates semantic status when the initialized server provides it', async () => {
+    vi.mocked(isDocumentSemanticStateSupported).mockReturnValue(true);
+
+    await activate(mockContext);
+
+    expect(vscode.languages.createLanguageStatusItem).toHaveBeenCalledWith(
+      'apex-ls-ts.documentSemanticStatus',
+      { language: 'apex' },
     );
   });
 
@@ -155,20 +180,6 @@ describe('Apex Language Server Extension ()', () => {
 
     await deactivate();
     expect(true).toBe(true);
-  });
-
-  it('clears org artifacts on deactivation so a restart cannot leak them', async () => {
-    const fileSystem = getOrgArtifactFileSystem();
-    fileSystem.materializeSource({
-      kind: 'apex-class',
-      name: 'OldOrgClass',
-      source: 'global class OldOrgClass {}',
-    });
-    expect(fileSystem.size).toBe(1);
-
-    await deactivate();
-
-    expect(fileSystem.size).toBe(0);
   });
 
   it('sets log level from workspace settings', async () => {

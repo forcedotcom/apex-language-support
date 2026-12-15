@@ -101,6 +101,13 @@ export const APEX_METHODS = {
     kind: 'notification',
     devModeOnly: false,
   },
+  documentSemanticState: {
+    method: 'apex/documentSemanticState',
+    direction: 'serverToClient',
+    kind: 'notification',
+    devModeOnly: false,
+    capabilityKey: 'documentSemanticStateProvider',
+  },
   workspaceLoadComplete: {
     method: 'apex/workspaceLoadComplete',
     direction: 'clientToServer',

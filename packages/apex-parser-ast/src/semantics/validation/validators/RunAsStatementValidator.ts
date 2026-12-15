@@ -7,10 +7,7 @@
  */
 
 import { Effect } from 'effect';
-import { CommonTokenStream } from 'antlr4';
 import {
-  ApexParser,
-  ApexParserFactory,
   ApexParseTreeWalker,
   CompilationUnitContext,
   TriggerUnitContext,
@@ -39,6 +36,7 @@ import type { ParserRuleContext } from 'antlr4';
 import { ISymbolManager } from '../ArtifactLoadingHelper';
 import { isStandardTypeAlias } from '../utils/standardTypeIdentity';
 import { callArgumentSemantic } from '../../../utils/contextTypeGuards';
+import { parseApexSource } from '../../../parser/apexSourceParse';
 
 /**
  * Helper function to create SymbolLocation from parse tree context
@@ -184,27 +182,9 @@ export const RunAsStatementValidator: Validator = {
           parseTree = options.parseTree;
         } else {
           // Fallback to parsing source content
-          const isTrigger = fileUri.endsWith('.trigger');
-          const isAnonymous = fileUri.endsWith('.apex');
-          const contentToParse = isAnonymous
-            ? `{${sourceContent ?? ''}}`
-            : (sourceContent ?? '');
-
-          const lexer = ApexParserFactory.createLexer(contentToParse);
-          const tokenStream = new CommonTokenStream(lexer);
-          const parser = new ApexParser(tokenStream);
-
-          // Suppress error listeners to avoid console noise
-          parser.removeErrorListeners();
-          lexer.removeErrorListeners();
-
-          if (isTrigger) {
-            parseTree = parser.triggerUnit();
-          } else if (isAnonymous) {
-            parseTree = parser.block();
-          } else {
-            parseTree = parser.compilationUnit();
-          }
+          parseTree = parseApexSource(sourceContent ?? '', fileUri, {
+            suppressErrorListeners: true,
+          });
         }
 
         // Walk the parse tree to collect runAs statement information

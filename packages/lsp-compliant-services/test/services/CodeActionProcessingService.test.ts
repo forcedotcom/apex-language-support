@@ -476,6 +476,46 @@ describe('CodeActionProcessingService', () => {
       expect(edits?.[1].range).toEqual(params.range);
     });
 
+    // Anonymous Apex is parsed as `{<source>}`; the edits must still target the
+    // raw document on every line, not one character to the right.
+    it.each([
+      { selection: '1 + 2', line: 0, start: 12, end: 17 },
+      { selection: '3 + 4', line: 1, start: 12, end: 17 },
+    ])(
+      'replaces exactly the line-$line selection in an anonymous Apex script',
+      async ({ selection, line, start, end }) => {
+        const apexUri = 'file:///test/Script.apex';
+        const source = 'Integer x = 1 + 2;\nInteger y = 3 + 4;';
+        const doc = TextDocument.create(apexUri, 'apex', 1, source);
+        const offset = source.indexOf(selection);
+        const range: Range = {
+          start: doc.positionAt(offset),
+          end: doc.positionAt(offset + selection.length),
+        };
+        (mockStorage.getDocument as Mock).mockResolvedValue(doc);
+
+        const result = await service.processCodeAction({
+          textDocument: { uri: apexUri },
+          range,
+          context: { diagnostics: [], only: undefined, triggerKind: 1 },
+        });
+        const edits = findAction(result, 'Extract local variable')?.edit
+          ?.changes?.[apexUri];
+
+        expect(edits).toHaveLength(2);
+        expect(edits?.[0].newText).toBe(`Integer v1 = ${selection};\n`);
+        expect(edits?.[0].range).toEqual({
+          start: { line, character: 0 },
+          end: { line, character: 0 },
+        });
+        expect(edits?.[1].newText).toBe('v1');
+        expect(edits?.[1].range).toEqual({
+          start: { line, character: start },
+          end: { line, character: end },
+        });
+      },
+    );
+
     it('infers a constructed (new) type for Extract local variable', async () => {
       // Story 01.1: `new Account()` -> Account, replacing the Object placeholder.
       const source = [

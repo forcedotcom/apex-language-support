@@ -7,7 +7,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { getDebuggerCommandUri } from '../../src/commands/ApexDebuggerCommands';
+import {
+  getDebuggerCommandUri,
+  getEvictableUriScheme,
+} from '../../src/commands/ApexDebuggerCommands';
 
 describe('getDebuggerCommandUri', () => {
   it('accepts exactly one URI string argument', () => {
@@ -21,6 +24,21 @@ describe('getDebuggerCommandUri', () => {
     (arguments_) => {
       expect(() => getDebuggerCommandUri(arguments_)).toThrow(
         'requires exactly one document URI string argument',
+      );
+    },
+  );
+});
+
+describe('getEvictableUriScheme', () => {
+  it('accepts the registered org metadata scheme', () => {
+    expect(getEvictableUriScheme(['sf-org-metadata'])).toBe('sf-org-metadata');
+  });
+
+  it.each([undefined, [], [42], ['file'], ['sf-org-metadata', 'extra']])(
+    'rejects an invalid eviction command argument list: %p',
+    (arguments_) => {
+      expect(() => getEvictableUriScheme(arguments_)).toThrow(
+        'requires exactly one registered URI scheme',
       );
     },
   );

@@ -87,6 +87,11 @@ export class DocumentDeleteProcessingService implements IDocumentDeleteProcessor
     return this.lifecycleService().createFiles(uris);
   }
 
+  /** Remove artifacts accepted for a registered URI scheme. */
+  public evictUriScheme(scheme: string): Promise<FileOperationOutcome> {
+    return this.lifecycleService().evictUriScheme(scheme);
+  }
+
   private lifecycleService(): FileLifecycleService {
     return new FileLifecycleService({
       symbolManager: this.symbolManager,

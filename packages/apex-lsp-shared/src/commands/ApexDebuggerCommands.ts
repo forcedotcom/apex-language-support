@@ -12,6 +12,34 @@ export const APEX_DEBUGGER_COMMANDS = {
   exceptionBreakpoints: 'apex.debugger.exceptionBreakpoints',
 } as const;
 
+/** Server commands used by the client to maintain language-server document state. */
+export const APEX_LANGUAGE_SERVER_COMMANDS = {
+  evictUriScheme: 'apex.languageServer.evictUriScheme',
+} as const;
+
+/** Registered schemes accepted by {@link APEX_LANGUAGE_SERVER_COMMANDS.evictUriScheme}. */
+export const EVICTABLE_URI_SCHEMES = ['sf-org-metadata'] as const;
+
+export type EvictableUriScheme = (typeof EVICTABLE_URI_SCHEMES)[number];
+
+/** Decode the one registered URI-scheme argument accepted by the eviction command. */
+export const getEvictableUriScheme = (
+  arguments_: unknown,
+): EvictableUriScheme => {
+  if (
+    !Array.isArray(arguments_) ||
+    arguments_.length !== 1 ||
+    typeof arguments_[0] !== 'string' ||
+    !EVICTABLE_URI_SCHEMES.includes(arguments_[0] as EvictableUriScheme)
+  ) {
+    throw new Error(
+      'Apex language-server eviction command requires exactly one registered ' +
+        `URI scheme: ${EVICTABLE_URI_SCHEMES.join(', ')}`,
+    );
+  }
+  return arguments_[0] as EvictableUriScheme;
+};
+
 /** Opaque debugger metadata for one Apex type declared in a source document. */
 export interface LineBreakpointInfo {
   readonly uri: string;

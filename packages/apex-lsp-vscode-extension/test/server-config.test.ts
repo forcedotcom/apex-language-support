@@ -557,7 +557,7 @@ describe('Server Config Module', () => {
       });
     });
 
-    it('synchronizes temporary Apex sources but excludes sObject renderings', () => {
+    it('does not synchronize superseded temporary artifact documents', () => {
       const clientOptions = createClientOptions({});
       const orgSelectors = (
         clientOptions.documentSelector as vscode.DocumentSelector
@@ -567,21 +567,7 @@ describe('Server Config Module', () => {
           selector.scheme === 'apex-org-artifact',
       );
 
-      expect(orgSelectors).toEqual([
-        {
-          scheme: 'apex-org-artifact',
-          language: 'apex',
-          pattern: '**/*.cls',
-        },
-        {
-          scheme: 'apex-org-artifact',
-          language: 'apex',
-          pattern: '**/*.trigger',
-        },
-      ]);
-      expect(orgSelectors).not.toContainEqual(
-        expect.objectContaining({ pattern: '**/*.sobject.json' }),
-      );
+      expect(orgSelectors).toEqual([]);
     });
 
     it('synchronizes only Apex source artifacts from the Org Catalog scheme', () => {

@@ -23,14 +23,13 @@ import {
   getWorkerServerOutputChannel,
   createSafeOutputChannel,
 } from './logging';
-import { DEBUG_CONFIG } from './constants';
+import { DEBUG_CONFIG, EXTENSION_CONSTANTS } from './constants';
 import { ServerMode } from './utils/serverUtils';
 import {
   formattedError,
   getDocumentSynchronizationSelectorsFromSettings,
   type ApexLanguageServerSettings,
 } from '@salesforce/apex-lsp-shared';
-import { getOrgArtifactSourceDocumentSelectors } from './services/org-artifact-fs';
 import type { TextDocumentFilter } from 'vscode-languageserver-protocol';
 import type { CodeLensCallbackRegistry } from '@salesforce/apex-lsp-client';
 import { createLanguageClientMiddleware } from './languageClientMiddleware';
@@ -324,10 +323,10 @@ export const createClientOptions = (
     initializationOptions,
   ) as TextDocumentFilter[];
   return {
-    documentSelector: [
-      ...baseSelectors,
-      ...getOrgArtifactSourceDocumentSelectors(),
-    ],
+    documentSelector: baseSelectors,
+    synchronize: {
+      configurationSection: EXTENSION_CONSTANTS.APEX_LS_CONFIG_SECTION,
+    },
     outputChannel: rawChannel ? createSafeOutputChannel(rawChannel) : undefined,
     errorHandler: {
       error: handleClientError,

@@ -18,6 +18,7 @@ import {
   PrimaryExpressionContext,
   StatementContext,
 } from '@apexdevtools/apex-parser';
+import { anonymousPrefixLengthOf } from '../parser/apexSourceParse';
 
 /**
  * One level of member indentation, used only as a fallback when the enclosing
@@ -261,13 +262,16 @@ const physicalLineIndentAt = (
   offset: number,
 ): string => {
   const stream = ctx.start.getInputStream();
-  if (!stream || offset <= 0) {
+  // Anonymous Apex streams begin with a synthetic `{` that is not part of the
+  // document; treat the first document character as the start of line 1.
+  const documentStart = anonymousPrefixLengthOf(ctx);
+  if (!stream || offset <= documentStart) {
     return '';
   }
 
   // Walk back to the first character of the line (just past the newline).
   let lineStart = offset;
-  while (lineStart > 0) {
+  while (lineStart > documentStart) {
     const char = stream.getText(lineStart - 1, lineStart - 1);
     if (char === '\n' || char === '\r') {
       break;
@@ -301,18 +305,29 @@ const leadingIndentOf = (statement: StatementContext): string =>
   physicalLineIndentAt(statement, statement.start.start);
 
 /**
- * 0-based character offset of the expression's first character in the source.
+ * 0-based offset of the expression's first character in the token
+ * `CharStream`. For anonymous Apex this includes the synthetic `{`; use
+ * {@link toDocumentOffset} before handing it to the LS layer.
  */
 const expressionStartOffset = (expression: ExpressionContext): number =>
   expression.start.start;
 
 /**
- * 0-based character offset just past the expression's last character (exclusive
- * end). Falls back to the start token when the stop token is unavailable (as on
- * a partially-parsed expression).
+ * 0-based `CharStream` offset just past the expression's last character
+ * (exclusive end). Falls back to the start token when the stop token is
+ * unavailable (as on a partially-parsed expression).
  */
 const expressionEndOffset = (expression: ExpressionContext): number =>
   (expression.stop ?? expression.start).stop + 1;
+
+/**
+ * Convert a token `CharStream` offset under `ctx` to a 0-based raw-document
+ * offset. Position mechanics only: anonymous Apex is parsed as `{<source>}`, so
+ * its stream offsets run {@link anonymousPrefixLengthOf} ahead of the document;
+ * class and trigger streams are the document itself.
+ */
+const toDocumentOffset = (ctx: ParserRuleContext, streamOffset: number) =>
+  streamOffset - anonymousPrefixLengthOf(ctx);
 
 /**
  * Read the verbatim source text of `expression` from the shared `CharStream`,
@@ -372,20 +387,16 @@ export const findExpressionAtRange = (
       return null;
     }
 
-    const expressionStart = expressionStartOffset(expression);
-    const expressionEnd = expressionEndOffset(expression);
+    const streamStart = expressionStartOffset(expression);
+    const streamEnd = expressionEndOffset(expression);
 
     return {
       expression,
-      statementStart: statement.start.start,
+      statementStart: toDocumentOffset(statement, statement.start.start),
       indent: leadingIndentOf(statement),
-      expressionStart,
-      expressionEnd,
-      expressionText: expressionTextOf(
-        expression,
-        expressionStart,
-        expressionEnd,
-      ),
+      expressionStart: toDocumentOffset(expression, streamStart),
+      expressionEnd: toDocumentOffset(expression, streamEnd),
+      expressionText: expressionTextOf(expression, streamStart, streamEnd),
     };
   } catch {
     // Syntax-error resilient: degrade to null, never throw.
@@ -494,7 +505,7 @@ export const findConstantExtraction = (
     }
 
     // Insert immediately after the class body's opening brace.
-    const insertOffset = openBrace.symbol.stop + 1;
+    const insertOffset = toDocumentOffset(classBody, openBrace.symbol.stop + 1);
 
     // Match the existing member indentation by measuring a real sibling: the
     // member declaration that encloses the expression sits at exactly the

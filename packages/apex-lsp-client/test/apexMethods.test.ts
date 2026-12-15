@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   APEX_METHODS,
   APEX_DEBUGGER_COMMANDS,
+  APEX_LANGUAGE_SERVER_COMMANDS,
   type Disposable,
   type FindMissingArtifactParams,
   type FindMissingArtifactResult,
@@ -123,6 +124,20 @@ describe('ApexMethods typed surface', () => {
       expect(sendReq).toHaveBeenCalledWith('workspace/executeCommand', {
         command: APEX_DEBUGGER_COMMANDS.exceptionBreakpoints,
         arguments: [uri],
+      });
+
+      await core.dispose();
+    });
+
+    it('evictUriScheme sends the language-server execute command for its scheme', async () => {
+      const core = await ApexClientCore.create(connection);
+
+      await core.evictUriScheme('sf-org-metadata');
+
+      const sendReq = connection.sendRequest as Mock;
+      expect(sendReq).toHaveBeenCalledWith('workspace/executeCommand', {
+        command: APEX_LANGUAGE_SERVER_COMMANDS.evictUriScheme,
+        arguments: ['sf-org-metadata'],
       });
 
       await core.dispose();
@@ -365,6 +380,33 @@ describe('ApexMethods typed surface', () => {
       handler!(params);
       expect(received).toHaveLength(1);
 
+      await core.dispose();
+    });
+  });
+
+  describe('onDocumentSemanticState', () => {
+    it('registered handler receives server-owned document state', async () => {
+      const core = await ApexClientCore.create(connection);
+      const received: Array<{ readonly lifecycleStage: string }> = [];
+
+      core.onDocumentSemanticState((params) => {
+        received.push(params);
+      });
+
+      const handler = connection.notificationHandlers.get(
+        APEX_METHODS.documentSemanticState.method,
+      );
+      const params = {
+        uri: 'file:///classes/Example.cls',
+        documentVersion: 3,
+        lifecycleStage: 'semantic-pending' as const,
+        detailLevel: 'private' as const,
+        currentness: 'current' as const,
+        unresolvedPrerequisites: ['symbol-enrichment'] as const,
+      };
+      handler!(params);
+
+      expect(received).toEqual([params]);
       await core.dispose();
     });
   });

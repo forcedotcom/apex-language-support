@@ -188,3 +188,69 @@ describe('parseForCodeActions', () => {
     expect(nextExtractNameForCodeAction(null)).toBeNull();
   });
 });
+
+/**
+ * Anonymous Apex is parsed as `{<source>}`, so token character offsets run one
+ * ahead of the document. The finders must report raw-document offsets.
+ */
+describe('parseForCodeActions on anonymous Apex (.apex)', () => {
+  const uri = 'file:///test/Script.apex';
+  const source = ['Integer x = 1 + 2;', 'Integer y = 3 + 4;'].join('\n');
+
+  it('reports raw-document offsets for a line-1 expression', () => {
+    const context = parseForCodeActions(source, uri);
+    const found = findExpressionForCodeAction(
+      context,
+      rangeOf(source, '1 + 2'),
+    );
+
+    expect(found).not.toBeNull();
+    expect(found!.expressionStart).toBe(12);
+    expect(found!.expressionEnd).toBe(17);
+    expect(found!.statementStart).toBe(0);
+    expect(found!.indent).toBe('');
+    expect(found!.expressionText).toBe('1 + 2');
+    expect(source.substring(found!.expressionStart, found!.expressionEnd)).toBe(
+      '1 + 2',
+    );
+  });
+
+  it('reports raw-document offsets for a line-2 expression', () => {
+    const context = parseForCodeActions(source, uri);
+    const found = findExpressionForCodeAction(
+      context,
+      rangeOf(source, '3 + 4'),
+    );
+
+    expect(found).not.toBeNull();
+    expect(found!.expressionStart).toBe(31);
+    expect(found!.expressionEnd).toBe(36);
+    expect(found!.statementStart).toBe(19);
+    expect(found!.expressionText).toBe('3 + 4');
+  });
+
+  it('measures line-1 indentation from the document, not the synthetic brace', () => {
+    const indented = '  Integer x = 1 + 2;';
+    const context = parseForCodeActions(indented, uri);
+    const found = findExpressionForCodeAction(
+      context,
+      rangeOf(indented, '1 + 2'),
+    );
+
+    expect(found).not.toBeNull();
+    expect(found!.indent).toBe('  ');
+    expect(found!.statementStart).toBe(2);
+    expect(found!.expressionStart).toBe(14);
+  });
+
+  it('keeps .cls offsets unchanged', () => {
+    const cls = 'class A { void m() { Integer x = 1 + 2; } }';
+    const context = parseForCodeActions(cls, 'file:///test/A.cls');
+    const found = findExpressionForCodeAction(context, rangeOf(cls, '1 + 2'));
+
+    expect(found).not.toBeNull();
+    expect(found!.expressionStart).toBe(33);
+    expect(found!.expressionEnd).toBe(38);
+    expect(found!.statementStart).toBe(21);
+  });
+});

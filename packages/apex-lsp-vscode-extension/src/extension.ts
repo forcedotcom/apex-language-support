@@ -19,6 +19,7 @@ import {
   createApexLanguageStatusActions,
   updateLogLevelStatusItems,
   createApexServerStatusItem,
+  createApexDocumentSemanticStatusItem,
   createProfilingToggleItem,
   registerProfilingToggleCommand,
   hideProfilingToggleItem,
@@ -42,6 +43,7 @@ import {
   restartLanguageServer,
   stopLanguageServer,
   getClient,
+  isDocumentSemanticStateSupported,
 } from './language-server';
 import type { CodeLensCallbackRegistry } from '@salesforce/apex-lsp-client';
 import {
@@ -64,10 +66,6 @@ import {
   initializeExtensionTracing,
   shutdownExtensionTracing,
 } from './observability/extensionTracing';
-import {
-  getOrgArtifactFileSystem,
-  registerOrgArtifactFileSystem,
-} from './services/org-artifact-fs';
 import { createVsCodeCodeLensCallbackRegistry } from './codeLensCommandHandlers';
 
 /**
@@ -121,7 +119,6 @@ async function activateExtension(
   const codeLens = createVsCodeCodeLensCallbackRegistry();
   // Initialize simple extension logging
   initializeExtensionLogging(context);
-  registerOrgArtifactFileSystem(context);
 
   const extensionMode =
     context.extensionMode === vscode.ExtensionMode.Development
@@ -252,6 +249,9 @@ async function activateExtension(
       'Language server client was not materialized during activation',
     );
   }
+  if (isDocumentSemanticStateSupported()) {
+    createApexDocumentSemanticStatusItem(context);
+  }
   logToOutputChannel('Language server started successfully', 'info');
 
   return {
@@ -266,6 +266,5 @@ async function activateExtension(
 export async function deactivate(): Promise<void> {
   logToOutputChannel('Deactivating Apex Language Server extension', 'info');
   await stopLanguageServer();
-  getOrgArtifactFileSystem().clear();
   await shutdownExtensionTracing();
 }

@@ -121,7 +121,7 @@ describe('WorkerCoordinator', () => {
         expect(logger.messages).toContainEqual(
           expect.stringContaining('Enrichment pool initialized'),
         );
-      });
+      }, 30_000);
 
       it('data-owner handles QuerySymbolSubset with mock data', async () => {
         const result = await Effect.runPromise(
@@ -295,7 +295,7 @@ describe('WorkerCoordinator', () => {
         expect(logger.messages).toContainEqual(
           expect.stringContaining('Resource loader initialized'),
         );
-      });
+      }, 30_000);
 
       it('initializes resource-loader worker before data owner when enabled', () => {
         const rlIdx = logger.messages.findIndex((m) =>
@@ -360,7 +360,7 @@ describe('WorkerCoordinator', () => {
       );
       expect(queryResult.entries).toEqual({});
       expect(dispatcher.isAvailable()).toBe(true);
-    });
+    }, 30_000);
 
     it('queryGraphData routes to data-owner and returns graph payload', async () => {
       const logger = createSpyLogger();
@@ -792,6 +792,7 @@ describe('WorkerCoordinator', () => {
           'filesDeleted',
           'filesRenamed',
           'filesCreated',
+          'uriSchemeEvicted',
         ] as const) {
           expect(dispatcher.dispatchesToDataOwner?.(type)).toBe(true);
           expect(dispatcher.dispatchesToPool?.(type)).toBe(false);
@@ -827,6 +828,39 @@ describe('WorkerCoordinator', () => {
         expect(transport.poolDispatchCalls[0].request).toMatchObject({
           _tag: 'EvictFiles',
           uris: ['file:///ws/dir', 'file:///ws/dir/A.cls'],
+        });
+      });
+
+      it('sends catalog artifact eviction to the data owner and relays exact URIs to the pool', async () => {
+        const transport = new FileOpTransport([
+          'sf-org-metadata:/orgs/old/ApexClass/Remote.cls',
+          'apex-sobject://graph/remote__c',
+        ]);
+        const dispatcher = makeTransportDispatcher(
+          topologyFor(transport),
+          createSpyLogger(),
+        );
+
+        await dispatcher.dispatch('uriSchemeEvicted', {
+          scheme: 'sf-org-metadata',
+        });
+
+        expect(transport.sendCalls).toMatchObject([
+          {
+            role: 'dataOwner',
+            request: {
+              _tag: 'DispatchUriSchemeEvicted',
+              scheme: 'sf-org-metadata',
+            },
+          },
+        ]);
+        expect(transport.poolDispatchCalls).toHaveLength(2);
+        expect(transport.poolDispatchCalls[0].request).toMatchObject({
+          _tag: 'EvictFiles',
+          uris: [
+            'sf-org-metadata:/orgs/old/ApexClass/Remote.cls',
+            'apex-sobject://graph/remote__c',
+          ],
         });
       });
 

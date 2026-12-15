@@ -38,9 +38,13 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
     "commands": [
       "apex.debugger.lineBreakpoints",
       "apex.debugger.exceptionBreakpoints",
+      "apex.languageServer.evictUriScheme",
     ],
   },
   "experimental": {
+    "documentSemanticStateProvider": {
+      "enabled": true,
+    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "maxCandidatesToOpen": 3,
@@ -178,9 +182,13 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
     "commands": [
       "apex.debugger.lineBreakpoints",
       "apex.debugger.exceptionBreakpoints",
+      "apex.languageServer.evictUriScheme",
     ],
   },
   "experimental": {
+    "documentSemanticStateProvider": {
+      "enabled": true,
+    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "maxCandidatesToOpen": 3,
@@ -669,6 +677,9 @@ exports[`Capabilities Alignment Tests > Client Capabilities Configuration > shou
   },
   "production": {
     "experimental": {
+      "documentSemanticStateProvider": {
+        "enabled": true,
+      },
       "findMissingArtifactProvider": {
         "enabled": true,
         "supportedModes": [
@@ -1097,6 +1108,9 @@ exports[`Capabilities Alignment Tests > Client Capabilities Configuration > shou
 exports[`Capabilities Alignment Tests > Client Capabilities Configuration > should have consistent production client capabilities > production-client-capabilities 1`] = `
 {
   "experimental": {
+    "documentSemanticStateProvider": {
+      "enabled": true,
+    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "supportedModes": [
@@ -1524,6 +1538,9 @@ exports[`Capabilities Alignment Tests > Client Capabilities Configuration > shou
 exports[`Capabilities Alignment Tests > Client Capabilities Configuration > should return correct capabilities for production mode > production-client-capabilities-via-function 1`] = `
 {
   "experimental": {
+    "documentSemanticStateProvider": {
+      "enabled": true,
+    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "supportedModes": [
@@ -1709,6 +1726,9 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
   {
     "expectedClient": {
       "experimental": {
+        "documentSemanticStateProvider": {
+          "enabled": true,
+        },
         "findMissingArtifactProvider": {
           "enabled": true,
           "supportedModes": [
@@ -1908,9 +1928,13 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
         "commands": [
           "apex.debugger.lineBreakpoints",
           "apex.debugger.exceptionBreakpoints",
+          "apex.languageServer.evictUriScheme",
         ],
       },
       "experimental": {
+        "documentSemanticStateProvider": {
+          "enabled": true,
+        },
         "findMissingArtifactProvider": {
           "enabled": true,
           "maxCandidatesToOpen": 3,
@@ -2300,9 +2324,13 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
         "commands": [
           "apex.debugger.lineBreakpoints",
           "apex.debugger.exceptionBreakpoints",
+          "apex.languageServer.evictUriScheme",
         ],
       },
       "experimental": {
+        "documentSemanticStateProvider": {
+          "enabled": true,
+        },
         "findMissingArtifactProvider": {
           "enabled": true,
           "maxCandidatesToOpen": 3,
@@ -2667,6 +2695,9 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
     },
     "production": {
       "experimental": {
+        "documentSemanticStateProvider": {
+          "enabled": true,
+        },
         "findMissingArtifactProvider": {
           "enabled": true,
           "supportedModes": [
@@ -3091,6 +3122,9 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
       },
       "production": {
         "experimental": {
+          "documentSemanticStateProvider": {
+            "enabled": true,
+          },
           "findMissingArtifactProvider": {
             "enabled": true,
             "supportedModes": [
@@ -3308,9 +3342,13 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
           "commands": [
             "apex.debugger.lineBreakpoints",
             "apex.debugger.exceptionBreakpoints",
+            "apex.languageServer.evictUriScheme",
           ],
         },
         "experimental": {
+          "documentSemanticStateProvider": {
+            "enabled": true,
+          },
           "findMissingArtifactProvider": {
             "enabled": true,
             "maxCandidatesToOpen": 3,
@@ -3445,9 +3483,13 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
           "commands": [
             "apex.debugger.lineBreakpoints",
             "apex.debugger.exceptionBreakpoints",
+            "apex.languageServer.evictUriScheme",
           ],
         },
         "experimental": {
+          "documentSemanticStateProvider": {
+            "enabled": true,
+          },
           "findMissingArtifactProvider": {
             "enabled": true,
             "maxCandidatesToOpen": 3,
@@ -3565,6 +3607,7 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
           "commands": [
             "apex.debugger.lineBreakpoints",
             "apex.debugger.exceptionBreakpoints",
+            "apex.languageServer.evictUriScheme",
           ],
         },
         "publishDiagnostics": false,
@@ -3681,9 +3724,13 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
         "commands": [
           "apex.debugger.lineBreakpoints",
           "apex.debugger.exceptionBreakpoints",
+          "apex.languageServer.evictUriScheme",
         ],
       },
       "experimental": {
+        "documentSemanticStateProvider": {
+          "enabled": true,
+        },
         "findMissingArtifactProvider": {
           "enabled": true,
           "maxCandidatesToOpen": 3,
@@ -3818,9 +3865,13 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
         "commands": [
           "apex.debugger.lineBreakpoints",
           "apex.debugger.exceptionBreakpoints",
+          "apex.languageServer.evictUriScheme",
         ],
       },
       "experimental": {
+        "documentSemanticStateProvider": {
+          "enabled": true,
+        },
         "findMissingArtifactProvider": {
           "enabled": true,
           "maxCandidatesToOpen": 3,
@@ -4024,9 +4075,13 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
       "commands": [
         "apex.debugger.lineBreakpoints",
         "apex.debugger.exceptionBreakpoints",
+        "apex.languageServer.evictUriScheme",
       ],
     },
     "experimental": {
+      "documentSemanticStateProvider": {
+        "enabled": true,
+      },
       "findMissingArtifactProvider": {
         "enabled": true,
         "maxCandidatesToOpen": 3,
@@ -4161,9 +4216,13 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
       "commands": [
         "apex.debugger.lineBreakpoints",
         "apex.debugger.exceptionBreakpoints",
+        "apex.languageServer.evictUriScheme",
       ],
     },
     "experimental": {
+      "documentSemanticStateProvider": {
+        "enabled": true,
+      },
       "findMissingArtifactProvider": {
         "enabled": true,
         "maxCandidatesToOpen": 3,
@@ -4281,6 +4340,7 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
       "commands": [
         "apex.debugger.lineBreakpoints",
         "apex.debugger.exceptionBreakpoints",
+        "apex.languageServer.evictUriScheme",
       ],
     },
     "publishDiagnostics": false,
@@ -4398,9 +4458,13 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
     "commands": [
       "apex.debugger.lineBreakpoints",
       "apex.debugger.exceptionBreakpoints",
+      "apex.languageServer.evictUriScheme",
     ],
   },
   "experimental": {
+    "documentSemanticStateProvider": {
+      "enabled": true,
+    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "maxCandidatesToOpen": 3,
@@ -4538,9 +4602,13 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
     "commands": [
       "apex.debugger.lineBreakpoints",
       "apex.debugger.exceptionBreakpoints",
+      "apex.languageServer.evictUriScheme",
     ],
   },
   "experimental": {
+    "documentSemanticStateProvider": {
+      "enabled": true,
+    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "maxCandidatesToOpen": 3,

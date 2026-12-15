@@ -236,6 +236,12 @@ Circular-dependency messages are also excluded from Problems. Reintroduce either
 
 ### 6. Report active-file semantic accuracy to the extension
 
+Completed in W-25023965: `apex/documentSemanticState` supplies server-owned
+active-document lifecycle updates to a separate extension language-status item.
+The item is created only after initialization confirms
+`capabilities.experimental.documentSemanticStateProvider.enabled === true`.
+It remains distinct from workspace ingestion readiness.
+
 Add a server-to-client notification, for example `apex/documentSemanticState`, for active or open Apex documents. It should report server-owned facts only:
 
 - URI and document version;
@@ -255,6 +261,8 @@ Use a separate active-document language-status detail from the existing workspac
 | Newer edit superseded work                 | `Analysis stale: newer edit pending`        |
 
 The UI must be observational. It must not infer semantic state from document text.
+Opening or editing the current version can report `compiling`; a save without a
+version change must not replace a settled status with `compiling`.
 
 ## Test Plan
 
@@ -277,7 +285,7 @@ Add end-to-end tests for the semantic state transition contract, not only unit t
 3. Centralize semantic-mutation invalidation and refresh signaling.
 4. Completed: add explicit diagnostic freshness metadata to document state (W-25023968).
 5. Route diagnostic requests through deterministic readiness.
-6. Add active-file semantic status in the extension.
+6. Completed in W-25023965: add active-file semantic status in the extension.
 7. Completed: remove graph-analysis findings from pull diagnostics while retaining them on graph and dependency-analysis surfaces.
 
 The first two items validate the dropped queued-enrichment Effect and the resulting single diagnostic re-pull. The remaining work makes diagnostics and file-accuracy reporting durable as lazy loading, artifact resolution, and cross-file analysis continue to evolve.

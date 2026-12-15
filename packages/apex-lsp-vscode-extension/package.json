@@ -3,7 +3,7 @@
   "displayName": "Salesforce Apex Language Server (Typescript)",
   "description": "VSCode extension for Apex Language Server",
   "icon": "resources/ApexTsIcon.png",
-  "version": "0.13.9",
+  "version": "0.13.13",
   "publisher": "salesforce",
   "sideEffects": false,
   "license": "BSD-3-Clause",
@@ -78,6 +78,102 @@
         "language": "soql",
         "scopeName": "source.soql",
         "path": "./grammars/soql.tmLanguage"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "apex",
+        "scopes": {
+          "namespace": [
+            "entity.name.tag.namespace.apex"
+          ],
+          "class": [
+            "entity.name.type.class.apex"
+          ],
+          "interface": [
+            "entity.name.type.interface.apex"
+          ],
+          "enum": [
+            "entity.name.type.enum.apex"
+          ],
+          "enumMember": [
+            "entity.name.variable.enum-member.apex"
+          ],
+          "type": [
+            "storage.type.apex"
+          ],
+          "parameter": [
+            "entity.name.variable.parameter.apex"
+          ],
+          "variable": [
+            "entity.name.variable.local.apex"
+          ],
+          "property": [
+            "variable.other.object.property.apex"
+          ],
+          "method": [
+            "entity.name.function.apex"
+          ],
+          "decorator": [
+            "storage.type.annotation.apex"
+          ],
+          "keyword": [
+            "constant.language.null.apex"
+          ],
+          "string": [
+            "string.quoted.single.apex"
+          ],
+          "number": [
+            "constant.numeric.decimal.apex"
+          ]
+        }
+      },
+      {
+        "language": "apex-anon",
+        "scopes": {
+          "namespace": [
+            "entity.name.tag.namespace.apex"
+          ],
+          "class": [
+            "entity.name.type.class.apex"
+          ],
+          "interface": [
+            "entity.name.type.interface.apex"
+          ],
+          "enum": [
+            "entity.name.type.enum.apex"
+          ],
+          "enumMember": [
+            "entity.name.variable.enum-member.apex"
+          ],
+          "type": [
+            "storage.type.apex"
+          ],
+          "parameter": [
+            "entity.name.variable.parameter.apex"
+          ],
+          "variable": [
+            "entity.name.variable.local.apex"
+          ],
+          "property": [
+            "variable.other.object.property.apex"
+          ],
+          "method": [
+            "entity.name.function.apex"
+          ],
+          "decorator": [
+            "storage.type.annotation.apex"
+          ],
+          "keyword": [
+            "constant.language.null.apex"
+          ],
+          "string": [
+            "string.quoted.single.apex"
+          ],
+          "number": [
+            "constant.numeric.decimal.apex"
+          ]
+        }
       }
     ],
     "snippets": [
@@ -866,6 +962,7 @@
         ".wireit/test-results.json"
       ],
       "files": [
+        "package.json",
         "src/**/*.ts",
         "test/**/*.ts",
         "vitest.config.mts"
@@ -880,6 +977,7 @@
         "coverage/**"
       ],
       "files": [
+        "package.json",
         "src/**/*.ts",
         "test/**/*.ts",
         "vitest.config.mts"
@@ -928,7 +1026,7 @@
     "@esbuild-plugins/node-modules-polyfill": "^0.2.2",
     "@salesforce/apex-tmlanguage": "^2.0.3",
     "@salesforce/esbuild-presets": "workspace:*",
-    "@salesforce/vscode-services": "latest",
+    "@salesforce/vscode-services": "^68.19.0",
     "@types/vscode": "^1.120.0",
     "@vscode/vsce": "^4.1.1",
     "buffer": "^6.0.3",

@@ -48,6 +48,7 @@ import {
   DispatchDocumentSave,
   DispatchDocumentClose,
   DispatchFilesDeleted,
+  DispatchUriSchemeEvicted,
   DispatchFilesRenamed,
   DispatchFilesCreated,
   EvictFiles,
@@ -166,6 +167,7 @@ import {
   type DOQueues,
   type ReadinessLatch,
 } from './worker/dataOwnerQueue.ts';
+import { documentSemanticLifecycleStage } from './worker/documentSemanticState.ts';
 import {
   completionResultForWire,
   type PositionReq,
@@ -249,6 +251,7 @@ export const AllWorkerRequests = Schema.Union([
   DispatchFilesDeleted,
   DispatchFilesRenamed,
   DispatchFilesCreated,
+  DispatchUriSchemeEvicted,
   DispatchHover,
   DispatchDefinition,
   DispatchCompletion,
@@ -908,11 +911,24 @@ export function loadSymbolDataForEnrichment(
         svc.symbolManager.getSymbolTableForFile(uri),
       );
       const currentDetail = currentTable?.getDetailLevel();
+      // Dependencies, including native SObjects installed by a concurrent
+      // missing-artifact request, live only in the authoritative data owner.
+      // The request worker's unchanged cursor table is safe to reuse, but it
+      // must not skip the owner query or it will never observe those tables.
+      // Keep the fast path only when the current cursor has no unresolved
+      // cross-file references to refresh.
+      const hasUnresolvedReferences = currentTable
+        ?.getAllReferences()
+        .some(
+          (reference) =>
+            !reference.resolvedSymbolId && !reference.resolvedTypeId,
+        );
       if (
         cached?.content === content &&
         cached.sourceVersion === options.sourceVersion &&
         cached.table === currentTable &&
-        currentDetail === 'full'
+        currentDetail === 'full' &&
+        !hasUnresolvedReferences
       ) {
         reusedLocalTables = 1;
         if (options.telemetry) {
@@ -3464,6 +3480,29 @@ const requestHandlers = {
           ),
         );
 
+        const documentState = getDocumentStateCache().getCurrentState(
+          req.textDocument.uri,
+        );
+        const diagnosticState = documentState?.diagnosticState;
+        const lifecycleStage = documentSemanticLifecycleStage(diagnosticState);
+        yield* Effect.tryPromise({
+          try: () =>
+            requestCoordinatorAssistancePromiseShared(
+              'coordinator:PublishDocumentSemanticState',
+              {
+                uri: req.textDocument.uri,
+                documentVersion: version,
+                lifecycleStage,
+                detailLevel,
+                currentness: 'current',
+                unresolvedPrerequisites:
+                  diagnosticState?.outstandingPrerequisites ?? [],
+              },
+              false,
+            ),
+          catch: () => undefined,
+        }).pipe(Effect.ignore);
+
         // Worker request scopes close as soon as their response is serialized.
         // Detach this follow-up so returning parser diagnostics cannot interrupt
         // enrichment, the accepted write-back, or the refresh signal.
@@ -5209,6 +5248,18 @@ export const workerHandlers = {
       Effect.sync(() => dataOwnerFileLifecycle(svc).createFiles(req.uris)),
   ),
 
+  DispatchUriSchemeEvicted: dataOwnerDocHandler(
+    'DispatchUriSchemeEvicted',
+    (svc, req) =>
+      Effect.gen(function* () {
+        const outcome = yield* Effect.promise(() =>
+          dataOwnerFileLifecycle(svc).evictUriScheme(req.scheme),
+        );
+        yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
+        return outcome;
+      }),
+  ),
+
   // -- Interactive compilation via the data-owner-managed Effect Worker pool ---
 
   CompileDocument: (req) =>
@@ -5309,6 +5360,22 @@ export const workerHandlers = {
                   resolveReadiness(req.uri, req.version);
                 }),
               );
+              yield* Effect.tryPromise({
+                try: () =>
+                  requestCoordinatorAssistancePromiseShared(
+                    'coordinator:PublishDocumentSemanticState',
+                    {
+                      uri: req.uri,
+                      documentVersion: req.version,
+                      lifecycleStage: 'parser-current',
+                      detailLevel: 'private',
+                      currentness: 'current',
+                      unresolvedPrerequisites: ['symbol-enrichment'],
+                    },
+                    false,
+                  ),
+                catch: () => undefined,
+              }).pipe(Effect.ignore);
               yield* Effect.annotateCurrentSpan({
                 'interactive.compile_outcome': 'compiled',
                 'interactive.cross_file_resolution_skipped':
@@ -5532,6 +5599,7 @@ export const dataOwnerWorkerHandlers = {
   DispatchFilesDeleted: workerHandlers.DispatchFilesDeleted,
   DispatchFilesRenamed: workerHandlers.DispatchFilesRenamed,
   DispatchFilesCreated: workerHandlers.DispatchFilesCreated,
+  DispatchUriSchemeEvicted: workerHandlers.DispatchUriSchemeEvicted,
 };
 
 /** Concrete handler surface owned by stateless LSP request workers. */

@@ -48,7 +48,7 @@ vi.mock('vscode', () => ({
 }));
 
 import * as vscode from 'vscode';
-import { Effect, ManagedRuntime } from 'effect';
+import { Effect, Layer, ManagedRuntime } from 'effect';
 import { logToOutputChannel } from '../src/logging';
 import {
   initializeExtensionTracing,
@@ -73,9 +73,12 @@ function makeChangeEvent(
 describe('extensionTracing', () => {
   let mockContext: vscode.ExtensionContext;
   let mockServicesApi: {
-    services: {
-      SdkLayerFor: Mock;
-      getSdkLayerConfigFromContext?: Mock;
+    v2: {
+      services: {
+        SdkLayerFor: Mock;
+        getSdkLayerConfigFromContext?: Mock;
+        prebuiltServicesDependencies: unknown;
+      };
     };
   };
 
@@ -103,7 +106,12 @@ describe('extensionTracing', () => {
     } as unknown as vscode.ExtensionContext;
 
     mockServicesApi = {
-      services: { SdkLayerFor: vi.fn().mockReturnValue({}) },
+      v2: {
+        services: {
+          SdkLayerFor: vi.fn().mockReturnValue(Layer.empty),
+          prebuiltServicesDependencies: {},
+        },
+      },
     };
 
     // Default: services extension not found
@@ -172,7 +180,7 @@ describe('extensionTracing', () => {
 
       await initializeExtensionTracing(mockContext);
 
-      expect(mockServicesApi.services.SdkLayerFor).toHaveBeenCalledWith(
+      expect(mockServicesApi.v2.services.SdkLayerFor).toHaveBeenCalledWith(
         mockContext,
       );
     });
@@ -184,7 +192,7 @@ describe('extensionTracing', () => {
         never,
         never
       >;
-      mockServicesApi.services.getSdkLayerConfigFromContext = vi
+      mockServicesApi.v2.services.getSdkLayerConfigFromContext = vi
         .fn()
         .mockReturnValue({
           extensionName: 'apex-language-server-extension',
@@ -204,9 +212,9 @@ describe('extensionTracing', () => {
       });
 
       expect(
-        mockServicesApi.services.getSdkLayerConfigFromContext,
+        mockServicesApi.v2.services.getSdkLayerConfigFromContext,
       ).toHaveBeenCalledWith(mockContext);
-      expect(mockServicesApi.services.SdkLayerFor).toHaveBeenCalledWith({
+      expect(mockServicesApi.v2.services.SdkLayerFor).toHaveBeenCalledWith({
         extensionName: 'apex-ls-worker-dataOwner',
         extensionVersion: '1.2.3',
         productFeatureId: 'apex-ls',

@@ -48,6 +48,9 @@ function createHandler(
   installSObjectArtifacts?: Parameters<
     typeof createPrimaryAssistanceHandler
   >[0]['installSObjectArtifacts'],
+  publishDocumentSemanticState?: Parameters<
+    typeof createPrimaryAssistanceHandler
+  >[0]['publishDocumentSemanticState'],
 ) {
   return createPrimaryAssistanceHandler({
     connection: {
@@ -57,6 +60,7 @@ function createHandler(
     logger,
     getResourceLoaderProxy: () => undefined,
     installSObjectArtifacts,
+    publishDocumentSemanticState,
   });
 }
 
@@ -134,5 +138,24 @@ describe('CoordinatorPrimaryAssistanceHandler', () => {
 
     expect(refresh).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
+  });
+
+  it('relays document semantic state without interpreting source text', async () => {
+    const publishDocumentSemanticState = vi.fn();
+    const state = {
+      uri: 'file:///Consumer.cls',
+      documentVersion: 4,
+      lifecycleStage: 'semantically-current' as const,
+      detailLevel: 'full' as const,
+      currentness: 'current' as const,
+      unresolvedPrerequisites: [],
+    };
+
+    await createHandler(undefined, publishDocumentSemanticState)(
+      'coordinator:PublishDocumentSemanticState',
+      state,
+    );
+
+    expect(publishDocumentSemanticState).toHaveBeenCalledWith(state);
   });
 });

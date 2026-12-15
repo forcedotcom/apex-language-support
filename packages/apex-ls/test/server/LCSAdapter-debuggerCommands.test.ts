@@ -19,9 +19,19 @@ vi.mock('@salesforce/apex-lsp-shared', async () => {
   };
 });
 
+const { dispatchUriSchemeEvicted } = vi.hoisted(() => ({
+  dispatchUriSchemeEvicted: vi.fn(),
+}));
+
+vi.mock('@salesforce/apex-lsp-compliant-services', async () => ({
+  ...(await vi.importActual('@salesforce/apex-lsp-compliant-services')),
+  dispatchUriSchemeEvicted,
+}));
+
 import { LCSAdapter } from '../../src/server/LCSAdapter';
 import {
   APEX_DEBUGGER_COMMANDS,
+  APEX_LANGUAGE_SERVER_COMMANDS,
   LSPConfigurationManager,
 } from '@salesforce/apex-lsp-shared';
 
@@ -79,6 +89,7 @@ function configureExecuteCommandRegistration(): any {
 describe('LCSAdapter debugger command routing', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    dispatchUriSchemeEvicted.mockResolvedValue(undefined);
   });
 
   it('registers and invokes debugger commands through workspace/executeCommand', async () => {
@@ -169,6 +180,64 @@ describe('LCSAdapter debugger command routing', () => {
     await expect(
       handler({ command: 'apex.removedCommand', arguments: [] }),
     ).rejects.toThrow('Unknown command: apex.removedCommand');
+  });
+
+  it('routes a registered URI scheme eviction through workspace/executeCommand', async () => {
+    const connection = configureExecuteCommandRegistration();
+    // @ts-expect-error - private constructor, protocol handler registration only
+    const adapter = new LCSAdapter({
+      connection,
+      logger: {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        log: vi.fn(),
+        alwaysLog: vi.fn(),
+      },
+    });
+    (adapter as any).runWithSpanAndRecord = vi.fn(
+      (_spanName: string, fn: () => Promise<unknown>) => fn(),
+    );
+    (adapter as any).setupProtocolHandlers();
+
+    const handler = connection.onExecuteCommand.mock.calls[0][0];
+    await expect(
+      handler({
+        command: APEX_LANGUAGE_SERVER_COMMANDS.evictUriScheme,
+        arguments: ['sf-org-metadata'],
+      }),
+    ).resolves.toBeUndefined();
+    expect(dispatchUriSchemeEvicted).toHaveBeenCalledWith('sf-org-metadata');
+  });
+
+  it('rejects an unregistered URI scheme before dispatching eviction', async () => {
+    const connection = configureExecuteCommandRegistration();
+    // @ts-expect-error - private constructor, protocol handler registration only
+    const adapter = new LCSAdapter({
+      connection,
+      logger: {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        log: vi.fn(),
+        alwaysLog: vi.fn(),
+      },
+    });
+    (adapter as any).runWithSpanAndRecord = vi.fn(
+      (_spanName: string, fn: () => Promise<unknown>) => fn(),
+    );
+    (adapter as any).setupProtocolHandlers();
+
+    const handler = connection.onExecuteCommand.mock.calls[0][0];
+    await expect(
+      handler({
+        command: APEX_LANGUAGE_SERVER_COMMANDS.evictUriScheme,
+        arguments: ['file'],
+      }),
+    ).rejects.toThrow('requires exactly one registered URI scheme');
+    expect(dispatchUriSchemeEvicted).not.toHaveBeenCalled();
   });
 
   it('routes line breakpoint metadata to the data owner', async () => {

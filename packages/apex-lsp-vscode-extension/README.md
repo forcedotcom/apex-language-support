@@ -18,6 +18,7 @@ A Visual Studio Code extension providing comprehensive Apex language support pow
 
 - **Missing Artifact Resolution**: Automatically finds and loads referenced types when needed
 - **Workspace Loading**: Batch loading of Apex files for comprehensive cross-file analysis
+- **Active-File Analysis Status**: When the initialized server confirms `documentSemanticStateProvider.enabled`, shows the current file's parser-owned semantic analysis state in the editor language status, separately from workspace loading readiness
 - **Queue-Based Processing**: Priority-based request handling for responsive editing
 - **Performance Profiling**: Built-in CPU and heap profiling for performance analysis (desktop only)
 
@@ -392,27 +393,31 @@ Configure automatic discovery and loading of missing type definitions.
 Enable automatic finding and loading of missing artifacts when go-to-definition or hover encounters an unknown type.
 
 Resolution checks the workspace first. If no workspace artifact matches, the
-desktop extension uses the currently published Salesforce services API to
-describe sObjects and query Apex class or trigger source from the active org.
-Org results are exposed through a temporary, read-only
-`apex-org-artifact:` virtual file system; they are not written into the
-workspace.
+desktop extension uses the Salesforce services extension API v2
+`OrgMetadataCatalog` to find Apex classes, triggers, and sObjects in the active
+default org. Catalog results use read-only `sf-org-metadata:` URIs and are not
+written into the workspace.
 
-For sObjects, the language server consumes the native describe payload and
+For sObjects, the language server consumes the catalog describe payload and
 builds a native symbol table. It does not compile generated faux `.cls` files.
-If there is no active org, authorization fails, source is protected, or the
-services extension is unavailable, resolution degrades to the existing
-suppressed/not-found behavior without retrying in a loop. Cached virtual
-documents are cleared in place when the target org changes and when the
-extension deactivates. Switching orgs never restarts the language server. A
-serialized sObject describe larger than 5 MiB is rejected before it crosses the
-worker boundary.
+When the catalog exposes a matching, recorded `CustomField` child,
+go-to-definition for that field opens its metadata document; otherwise it opens
+the parent sObject catalog document. A REST describe may include standard fields
+without retrievable metadata source, so a described field alone does not create
+a field-document target.
+If there is no active default org, authorization fails, source is protected, or
+the services extension or its v2 catalog is unavailable, resolution degrades to
+the existing suppressed/not-found behavior without retrying in a loop. A
+`TargetOrgRef` change to a different org ID evicts catalog-derived documents,
+symbols, and per-document caches; a username-only change does not. Eviction uses
+the language server's validated
+`workspace/executeCommand` URI-scheme eviction command, then refreshes
+diagnostics; it does not restart the language server. A serialized sObject
+describe larger than 5 MiB is rejected before it crosses the worker boundary.
 
-This services-based lookup is an interim provider. When `sf-org-data` exposes
-the planned APIs, only the client-side materialization provider should change;
-the wire payload, virtual file system, and native parser symbol-table boundary
-remain stable. Pulling a resolved org class into the workspace is intentionally
-left as a separate future feature.
+The catalog adapter isolates the services API from the wire payload and native
+parser symbol-table boundary. Pulling a resolved org class into the workspace is
+intentionally left as a separate future feature.
 
 #### `apex.findMissingArtifact.blockingWaitTimeoutMs`
 
