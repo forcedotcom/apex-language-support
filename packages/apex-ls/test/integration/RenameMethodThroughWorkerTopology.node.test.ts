@@ -181,6 +181,19 @@ const RM_CONFLICT_SRC = `public class RmConflict {
     public void gamma(String a) { }
 }`;
 
+// Case 11 (W-24842442): anonymous Apex (.apex) call sites. The script calls the
+// static method on line 1 (line-1 columns must not be shifted by the synthetic
+// `{` wrapper) and again on line 2.
+const RM_ANONUTIL_URI = 'file:///test/RmAnonUtil.cls';
+const RM_ANONUTIL_SRC = `public class RmAnonUtil {
+    public static Integer anonCompute() { return 1; }
+}`;
+const RM_ANON_SCRIPT_URI = 'file:///test/rm-anon-script.apex';
+const RM_ANON_SCRIPT_SRC = `Integer a = RmAnonUtil.anonCompute();
+System.debug(RmAnonUtil.anonCompute());
+Integer rmAnonLocal = 1;
+rmAnonLocal = rmAnonLocal + 1;`;
+
 const SOURCES: Record<string, string> = {
   [RM_BASE_URI]: RM_BASE_SRC,
   [RM_CHILD_URI]: RM_CHILD_SRC,
@@ -200,12 +213,17 @@ const SOURCES: Record<string, string> = {
   [RM_STATHIDEBASE_URI]: RM_STATHIDEBASE_SRC,
   [RM_STATHIDECHILD_URI]: RM_STATHIDECHILD_SRC,
   [RM_CONFLICT_URI]: RM_CONFLICT_SRC,
+  [RM_ANONUTIL_URI]: RM_ANONUTIL_SRC,
+  [RM_ANON_SCRIPT_URI]: RM_ANON_SCRIPT_SRC,
 };
 
 const WORKSPACE_ENTRIES = Object.entries(SOURCES).map(([uri, content]) => ({
   uri,
   content,
-  languageId: 'apex' as const,
+  // The client sends `apex-anon` for .apex scripts.
+  languageId: uri.endsWith('.apex')
+    ? ('apex-anon' as const)
+    : ('apex' as const),
   version: 1,
 }));
 
@@ -323,6 +341,11 @@ describe('renameMethod through the worker topology (W-23631132, slice 4)', () =>
       newName,
       content: SOURCES[uri],
     }) as Promise<RenameResult>;
+
+  const range = (line: number, start: number, end: number) => ({
+    start: { line, character: start },
+    end: { line, character: end },
+  });
 
   // Dispatch a single pool prepareRename with the cursor file's live buffer.
   const prepareRename = (
@@ -650,5 +673,74 @@ describe('renameMethod through the worker topology (W-23631132, slice 4)', () =>
     expect(result).not.toHaveProperty('changes');
     expect(result!.error!.code).toBe(-32602);
     expect(result!.error!.message.length).toBeGreaterThan(0);
+  }, 120_000);
+
+  it('renames a .cls static method and its call sites in a .apex script (W-24842442)', async () => {
+    // Cursor on RmAnonUtil.anonCompute declaration (LSP line 1, char 30).
+    const result = await rename(
+      RM_ANONUTIL_URI,
+      { line: 1, character: 30 },
+      'anonCalc',
+    );
+    logger.debug(`[rename-method:anon-from-cls] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [RM_ANONUTIL_URI, RM_ANON_SCRIPT_URI].sort(),
+    );
+    expect(changes[RM_ANONUTIL_URI].map((e) => e.range)).toEqual([
+      range(1, 26, 37),
+    ]);
+    // Line-1 call (columns must be the raw source columns) + line-2 call.
+    expect(changes[RM_ANON_SCRIPT_URI].map((e) => e.range)).toEqual([
+      range(0, 23, 34),
+      range(1, 24, 35),
+    ]);
+    Object.values(changes)
+      .flat()
+      .forEach((e) => expect(e.newText).toBe('anonCalc'));
+  }, 120_000);
+
+  it('renames from a call site inside a .apex script across both files (W-24842442)', async () => {
+    // Cursor on the line-1 `anonCompute` call in the .apex script (char 28).
+    const result = await rename(
+      RM_ANON_SCRIPT_URI,
+      { line: 0, character: 28 },
+      'anonCalc',
+    );
+    logger.debug(`[rename-method:anon-from-apex] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes).sort()).toEqual(
+      [RM_ANONUTIL_URI, RM_ANON_SCRIPT_URI].sort(),
+    );
+    expect(changes[RM_ANONUTIL_URI].map((e) => e.range)).toEqual([
+      range(1, 26, 37),
+    ]);
+    expect(changes[RM_ANON_SCRIPT_URI].map((e) => e.range)).toEqual([
+      range(0, 23, 34),
+      range(1, 24, 35),
+    ]);
+  }, 120_000);
+
+  it('renames a local variable in a .apex script through the topology (W-24842442)', async () => {
+    // Cursor on `rmAnonLocal` declaration (LSP line 2, char 10).
+    const result = await rename(
+      RM_ANON_SCRIPT_URI,
+      { line: 2, character: 10 },
+      'rmAnonTotal',
+    );
+    logger.debug(`[rename-local:anon] ${JSON.stringify(result)}`);
+
+    expect(result?.error).toBeUndefined();
+    const changes = result!.changes!;
+    expect(Object.keys(changes)).toEqual([RM_ANON_SCRIPT_URI]);
+    expect(changes[RM_ANON_SCRIPT_URI].map((e) => e.range)).toEqual([
+      range(2, 8, 19),
+      range(3, 0, 11),
+      range(3, 14, 25),
+    ]);
   }, 120_000);
 });

@@ -19,6 +19,8 @@ import {
   loadFixture,
 } from './helpers/validation-test-helpers';
 import { ErrorCodes } from '../../../../src/generated/ErrorCodes';
+import { ApexSymbolCollectorListener } from '../../../../src/parser/listeners/ApexSymbolCollectorListener';
+import { SymbolTable } from '../../../../src/types/symbol';
 
 describe('UnreachableStatementValidator', () => {
   let symbolManager: ApexSymbolManager;
@@ -213,4 +215,45 @@ describe('UnreachableStatementValidator', () => {
     expect(result.isValid).toBe(true);
     expect(result.errors).toHaveLength(0);
   });
+
+  // With no cached parseTree the validator re-parses sourceContent itself. For
+  // anonymous Apex that fallback tree must report raw-document columns on
+  // line 1, exactly like the main compile's tree.
+  it.each([
+    { line: 1, sourceContent: 'throw new MyEx(); Integer x = 1;', column: 18 },
+    {
+      line: 2,
+      sourceContent: 'Integer a = 0;\nthrow new MyEx(); a = 1;',
+      column: 18,
+    },
+  ])(
+    'reports the raw column for a line-$line .apex diagnostic from the fallback parse',
+    async ({ sourceContent, line, column }) => {
+      const uri = 'file:///test/Script.apex';
+      const compiled = compilerService.compile(
+        sourceContent,
+        uri,
+        new ApexSymbolCollectorListener(undefined, 'full'),
+      );
+      expect(compiled.result).toBeInstanceOf(SymbolTable);
+
+      const result = await runValidator(
+        UnreachableStatementValidator.validate(
+          compiled.result as SymbolTable,
+          createValidationOptions(symbolManager, {
+            tier: ValidationTier.IMMEDIATE,
+            allowArtifactLoading: false,
+            sourceContent,
+          }),
+        ),
+        symbolManager,
+      );
+
+      expect(result.errors).toHaveLength(1);
+      const error = result.errors[0] as any;
+      expect(error.code).toBe(ErrorCodes.UNREACHABLE_STATEMENT);
+      expect(error.location.symbolRange.startLine).toBe(line);
+      expect(error.location.symbolRange.startColumn).toBe(column);
+    },
+  );
 });

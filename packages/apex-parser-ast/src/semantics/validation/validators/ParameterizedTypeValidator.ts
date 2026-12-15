@@ -7,10 +7,7 @@
  */
 
 import { Effect } from 'effect';
-import { CommonTokenStream } from 'antlr4';
 import {
-  ApexParser,
-  ApexParserFactory,
   ApexParseTreeWalker,
   CompilationUnitContext,
   TriggerUnitContext,
@@ -36,6 +33,10 @@ import { localizeTyped } from '../../../i18n/messageInstance';
 import { ErrorCodes } from '../../../generated/ErrorCodes';
 import { BaseApexParserListener } from '../../../parser/listeners/BaseApexParserListener';
 import { createTypeInfoFromTypeRef } from '../../../parser/utils/createTypeInfoFromTypeRef';
+import {
+  isAnonymousApexFileName,
+  parseApexSource,
+} from '../../../parser/apexSourceParse';
 
 /** Apex parameterized types: List and Set expect 1 type arg; Map expects 2 */
 const PARAMETERIZED_TYPES = new Map<string, number>([
@@ -127,25 +128,14 @@ class TypeRefCollectorListener extends BaseApexParserListener<
 }
 
 /**
- * Collect type references by walking parse tree
+ * Collect type references by walking parse tree. `fileName` selects the
+ * grammar entry rule (see parseApexSource).
  */
 function collectTypeRefsFromSource(
   sourceContent: string,
-  isTrigger: boolean,
-  isAnonymous: boolean,
+  fileName: string,
 ): TypeRefWithLocation[] {
-  const lexer = ApexParserFactory.createLexer(sourceContent);
-  const tokenStream = new CommonTokenStream(lexer);
-  const parser = new ApexParser(tokenStream);
-
-  let parseTree: CompilationUnitContext | TriggerUnitContext | BlockContext;
-  if (isTrigger) {
-    parseTree = parser.triggerUnit();
-  } else if (isAnonymous) {
-    parseTree = parser.block();
-  } else {
-    parseTree = parser.compilationUnit();
-  }
+  const parseTree = parseApexSource(sourceContent, fileName);
 
   const listener = new TypeRefCollectorListener();
 
@@ -313,7 +303,14 @@ export const ParameterizedTypeValidator: Validator = {
       const typeRefs = parseTree
         ? collectTypeRefsFromParseTree(parseTree)
         : sourceContent
-          ? collectTypeRefsFromSource(sourceContent, false, false)
+          ? collectTypeRefsFromSource(
+              sourceContent,
+              // Anonymous Apex must be parsed as a wrapped block; every other
+              // file keeps its historical compilation-unit parse.
+              isAnonymousApexFileName(symbolTable.getFileUri())
+                ? symbolTable.getFileUri()
+                : 'unknown.cls',
+            )
           : [];
       for (const typeRef of typeRefs) {
         const { typeInfo, location } = typeRef;
