@@ -141,11 +141,10 @@ const leafName = (name: string): string =>
   name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : name;
 
 /** The chain node before the selected member, or undefined for a head/non-chain. */
-const chainReceiver = (
-  reference: CursorReference,
-): SymbolReference | undefined => {
+/** Chain nodes strictly before the selected member, in source order. */
+const chainPrefix = (reference: CursorReference): SymbolReference[] => {
   const chain = reference._originalChainedRef?.chainNodes;
-  if (!chain?.length) return undefined;
+  if (!chain?.length) return [];
 
   const selected = reference._chainNode ?? reference;
   const selectedRange = selected.location.identifierRange;
@@ -159,8 +158,12 @@ const chainReceiver = (
       range.endColumn === selectedRange.endColumn
     );
   });
-  return index <= 0 ? undefined : chain[index - 1];
+  return index <= 0 ? [] : chain.slice(0, index);
 };
+
+const chainReceiver = (
+  reference: CursorReference,
+): SymbolReference | undefined => chainPrefix(reference).at(-1);
 
 const referenceOwnerIds = (reference: CursorReference): Set<string> => {
   const ownerIds = new Set<string>();
@@ -300,35 +303,78 @@ async function receiverTypeBacksMethod(
         selected.location.identifierRange,
       ),
   );
-  const receiver = chainReceiver(holder ?? selected);
+  const chainHolder = holder ?? selected;
+  const prefix = chainPrefix(chainHolder);
+  const receiver = prefix.at(-1);
   if (!receiver) return true;
   if (receiver.context === ReferenceContext.KEYWORD_USAGE) return true;
-  let typeName: string | undefined;
-  if (receiver.resolvedSymbolId) {
-    const symbol = await svc.symbolManager.getSymbol(receiver.resolvedSymbolId);
-    const typed = symbol as {
-      type?: { name?: string };
-      returnType?: { name?: string };
-    } | null;
-    typeName = typed?.type?.name ?? typed?.returnType?.name;
-  } else if (
-    receiver.context === ReferenceContext.CHAIN_STEP ||
-    receiver.context === ReferenceContext.CLASS_REFERENCE
-  ) {
-    typeName = receiver.name;
-  }
-  if (!typeName) return false;
   const owner = await svc.symbolManager.getContainingType(method);
   if (!owner) return false;
-  const receiverTypes = (
-    await svc.symbolManager.findSymbolByName(leafName(typeName))
-  ).filter((c) => TYPE_KINDS.has(String(c.kind).toLowerCase()));
-  for (const type of receiverTypes) {
-    if (type.id === owner.id) return true;
-    const supers = await svc.symbolManager.findSupertypes(type);
-    if (supers.some((t) => t.id === owner.id)) return true;
+
+  // A resolved type id (when the parser stamped one) is an exact identity.
+  let exactType: ApexSymbol | null = null;
+  let qualified: string | undefined;
+  if (receiver.resolvedTypeId) {
+    exactType = await svc.symbolManager.getSymbol(receiver.resolvedTypeId);
   }
-  return false;
+  if (!exactType && receiver.resolvedSymbolId) {
+    const symbol = await svc.symbolManager.getSymbol(receiver.resolvedSymbolId);
+    const typed = symbol as {
+      type?: { name?: string; originalTypeString?: string };
+      returnType?: { name?: string; originalTypeString?: string };
+    } | null;
+    const declared = typed?.type ?? typed?.returnType;
+    // The written type (`OuterB.Dup`) keeps the qualifier that `name` drops.
+    qualified = declared?.originalTypeString || declared?.name;
+  } else if (
+    !exactType &&
+    (receiver.context === ReferenceContext.CHAIN_STEP ||
+      receiver.context === ReferenceContext.CLASS_REFERENCE)
+  ) {
+    // A type qualifier chain `OuterA.Dup.area()`: the receiver node is only
+    // `Dup`; the qualifier is the preceding nodes.
+    qualified = prefix.map((node) => node.name).join('.');
+  }
+
+  let receiverType: ApexSymbol | undefined;
+  if (exactType) {
+    receiverType = exactType;
+  } else {
+    if (!qualified) return false;
+    const wanted = qualified.replace(/<.*$/s, '').toLowerCase();
+    const sameLeaf = (
+      await svc.symbolManager.findSymbolByName(leafName(wanted))
+    ).filter((c) => TYPE_KINDS.has(String(c.kind).toLowerCase()));
+    const matches = new Map<string, ApexSymbol>();
+    for (const c of sameLeaf) {
+      if (typeMatchesQualifiedName(c, wanted)) matches.set(c.id, c);
+    }
+    // Several loaded types for the name (or none) cannot be told apart from
+    // symbol data, so fail closed rather than guess.
+    if (matches.size !== 1) return false;
+    receiverType = [...matches.values()][0];
+  }
+  if (receiverType.id === owner.id) return true;
+  const supers = await svc.symbolManager.findSupertypes(receiverType);
+  return supers.some((t) => t.id === owner.id);
+}
+
+/**
+ * True when `wanted` (lower-case, possibly dotted) names `type`: it equals the
+ * type's fully qualified name, with or without the type's namespace prefix.
+ * An unqualified `wanted` matches a top-level type only; an inner type must be
+ * written qualified.
+ */
+function typeMatchesQualifiedName(type: ApexSymbol, wanted: string): boolean {
+  const fqn = (type.fqn ?? type.name).toLowerCase();
+  if (wanted === fqn) return true;
+  const ns = (type as { namespace?: unknown }).namespace;
+  const nsName = (
+    typeof ns === 'string' ? ns : (ns as { name?: string } | null)?.name
+  )?.toLowerCase();
+  return (
+    !!nsName && (wanted === `${nsName}.${fqn}` || fqn === `${nsName}.${wanted}`)
+  );
 }
 
 /**
