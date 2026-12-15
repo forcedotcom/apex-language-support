@@ -200,12 +200,23 @@ If automatic API publishing fails, manually dispatch **Publish Extension API** w
 
 - Manual dispatch only — inputs: `packages` (default `none`) and `dry-run` (default `false`)
 
-**Purpose:** Standalone npm package publishing for packages that are not extension API contracts. The workflow removes `apex-language-server-extension-api` from its selected release matrix, including the `all` option and change-detection results. Extension API publishing is triggered only after its matching Marketplace publication.
+**Purpose:** Publishes `@salesforce/apex-lsp-shared`, `apex-lsp-parser-ast`, `apex-lsp-client` and `apex-ls` together, each with its own version. `apex-language-server-extension-api` is excluded in `.github/npm-release.json`; it is published only after its matching Marketplace publication.
 
-**Script Integration:**
+**How it works:** `release-npm.yml` is a thin caller and the trusted publisher registered on npm. It calls the reusable `npm-workspace-release.yml`, which runs `.github/scripts/npm-release.mjs`:
 
-- Calls `pnpm exec tsx .github/scripts/index.ts` with `npm-change-detector`, `npm-package-selector`, `npm-release-plan`, and `npm-package-details`
-- ⚠️ `.github/scripts/index.ts` and these modules no longer exist in this repository (removed in `ff7d8e52`), so the workflow fails if run until it is migrated
+```mermaid
+graph LR
+    A[plan] --> B[build: version, build, test, pack once]
+    B --> C[publish-level-0]
+    C --> D[publish-level-1]
+    D --> E[publish-level-2/3]
+    E --> F[tag]
+```
+
+- **Versions** come from Conventional Commits that touch a package's folder, or a folder it bundles, since its last `<unscoped-name>-v<version>` tag. Dependents whose published range no longer accepts a new version are released too.
+- **Levels:** a package publishes once the packages it needs at install time are on npm. Each package in a level is a matrix job running `npm-publish-tarball.yml`, which checks the tarball's SHA-256 and verifies its integrity on npm afterwards.
+- **Release file:** `.github/npm-release.json` records each package's runtime dependencies, bundled packages (from source maps) and level. Regenerate it with `pnpm run release:config` after changing dependencies or bundling; CI fails while it's out of date. See [Releasing the npm packages](../../docs/releasing-npm-packages.md) for what to do when packages are added, removed or rearranged.
+- **CI:** the `npm Publish Readiness` job in `ci.yml` runs `pnpm run release:readiness`, which checks the release file, packs every package and installs the tarballs into an empty project.
 
 ### 5. Package Workflow (`package.yml`)
 

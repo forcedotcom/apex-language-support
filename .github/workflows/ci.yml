@@ -162,10 +162,44 @@ jobs:
       artifact-name: vsix-packages
       dry-run: false
 
+  # Builds the npm packages, checks .github/npm-release.json against the
+  # build, packs every package and installs the tarballs into an empty
+  # project, the way npm users will get them.
+  npm-publish-readiness:
+    name: npm Publish Readiness
+    runs-on: ubuntu-latest
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          submodules: false
+
+      # No version input: pnpm/action-setup reads the packageManager field.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.x'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Test release tooling
+        run: node --test .github/scripts/test-npm-release.mjs
+
+      - name: Check release file and tarballs
+        run: pnpm run release:readiness
+
   ci-complete:
     name: CI Complete
     runs-on: ubuntu-latest
-    needs: [test, browser-compilation, package]
+    needs: [test, browser-compilation, package, npm-publish-readiness]
     if: always()
     steps:
       - name: Check all jobs result
@@ -173,6 +207,7 @@ jobs:
           TEST_RESULT: ${{ needs.test.result }}
           BROWSER_COMPILATION_RESULT: ${{ needs.browser-compilation.result }}
           PACKAGE_RESULT: ${{ needs.package.result }}
+          NPM_PUBLISH_READINESS_RESULT: ${{ needs.npm-publish-readiness.result }}
         run: |
           if [[ "$TEST_RESULT" != "success" ]]; then
             echo "Test job(s) failed"
@@ -186,13 +221,17 @@ jobs:
             echo "Package job failed"
             exit 1
           fi
+          if [[ "$NPM_PUBLISH_READINESS_RESULT" != "success" ]]; then
+            echo "npm publish readiness job failed"
+            exit 1
+          fi
           echo "All jobs succeeded"
 
   slack-notify:
     name: CI Failed Notification
-    needs: [test, browser-compilation, package]
+    needs: [test, browser-compilation, package, npm-publish-readiness]
     runs-on: ubuntu-latest
-    if: always() && github.event_name == 'push' && (needs.test.result == 'failure' || needs.browser-compilation.result == 'failure' || needs.package.result == 'failure')
+    if: always() && github.event_name == 'push' && (needs.test.result == 'failure' || needs.browser-compilation.result == 'failure' || needs.package.result == 'failure' || needs.npm-publish-readiness.result == 'failure')
     steps:
       - name: Notify Slack
         uses: slackapi/slack-github-action@v3.0.5

@@ -1,0 +1,45 @@
+{
+  "packageManager": "pnpm",
+  "exclude": ["@salesforce/apex-language-server-extension-api"],
+  "maxLevels": 4,
+  "packages": {
+    "@salesforce/apex-ls": {
+      "path": "packages/apex-ls",
+      "dependsOn": {},
+      "bundles": [
+        "@salesforce/apex-lsp-compliant-services",
+        "@salesforce/apex-lsp-parser-ast",
+        "@salesforce/apex-lsp-shared"
+      ],
+      "level": 0
+    },
+    "@salesforce/apex-lsp-client": {
+      "path": "packages/apex-lsp-client",
+      "dependsOn": {
+        "@salesforce/apex-lsp-shared": {
+          "field": "dependencies",
+          "spec": "workspace:^"
+        }
+      },
+      "bundles": [],
+      "level": 1
+    },
+    "@salesforce/apex-lsp-parser-ast": {
+      "path": "packages/apex-parser-ast",
+      "dependsOn": {
+        "@salesforce/apex-lsp-shared": {
+          "field": "dependencies",
+          "spec": "workspace:^"
+        }
+      },
+      "bundles": [],
+      "level": 1
+    },
+    "@salesforce/apex-lsp-shared": {
+      "path": "packages/apex-lsp-shared",
+      "dependsOn": {},
+      "bundles": [],
+      "level": 0
+    }
+  }
+}

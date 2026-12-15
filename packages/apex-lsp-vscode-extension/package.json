@@ -1,5 +1,6 @@
 {
   "name": "apex-language-server-extension",
+  "private": true,
   "displayName": "Salesforce Apex Language Server (Typescript)",
   "description": "VSCode extension for Apex Language Server",
   "icon": "resources/ApexTsIcon.png",

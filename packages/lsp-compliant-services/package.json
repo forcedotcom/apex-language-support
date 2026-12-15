@@ -1,5 +1,6 @@
 {
   "name": "@salesforce/apex-lsp-compliant-services",
+  "private": true,
   "version": "1.0.0",
   "description": "LSP Compliant Services for Apex Language Server",
   "main": "out/index.js",

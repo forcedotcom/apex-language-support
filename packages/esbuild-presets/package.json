@@ -1,5 +1,6 @@
 {
   "name": "@salesforce/esbuild-presets",
+  "private": true,
   "version": "0.1.0",
   "description": "Shared esbuild presets and helpers for Node, browser, and worker bundles",
   "main": "dist/index.js",
@@ -36,9 +37,6 @@
     }
   },
   "license": "BSD-3-Clause",
-  "publishConfig": {
-    "access": "public"
-  },
   "peerDependencies": {
     "esbuild": ">=0.24.0"
   },

@@ -342,7 +342,15 @@ This project uses GitHub Actions for continuous integration and releases. Extens
 
 ##### NPM Packages Release
 
-The `release-npm.yml` workflow ("Release NPM Packages") was meant to release the other workspace packages (`apex-lsp-shared`, `apex-parser-ast`, `apex-ls`, `lsp-compliant-services`, `apex-lsp-testbed`). ⚠️ It calls `.github/scripts/index.ts`, which was removed in `ff7d8e52`, so it fails if run. The extension API is published by `publish-extension-api.yml`.
+The `release-npm.yml` workflow publishes the npm packages:
+
+- **Supported Packages**: `@salesforce/apex-lsp-shared`, `apex-lsp-parser-ast`, `apex-lsp-client` and `apex-ls`. Other workspace packages are private, or (the extension API) released with the extension.
+- **Triggers**: Manual dispatch
+- **Features**:
+  - Conventional commit-based version bumping, per package
+  - Publishing level by level, so dependencies reach npm first
+  - Change detection to avoid unnecessary releases
+  - See [`docs/releasing-npm-packages.md`](docs/releasing-npm-packages.md) for releasing and for keeping `.github/npm-release.json` current
 
 ### Release Strategies
 
