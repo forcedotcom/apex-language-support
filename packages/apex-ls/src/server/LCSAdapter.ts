@@ -861,8 +861,15 @@ export class LCSAdapter {
         async (
           params: ReferenceParams,
           token: CancellationToken,
-        ): Promise<Location[] | null> =>
-          this.handleLspRequest(
+        ): Promise<Location[] | null> => {
+          // References are read from the data owner's symbol tables, which hold
+          // every workspace class only once the workspace is loaded. Trigger a
+          // load here (coordinator owns the connection), fire-and-forget like
+          // implementation: the first cold request returns the cursor file's
+          // occurrences (marked partial), and a repeat after the load
+          // completes returns the full result.
+          await this.triggerWorkspaceLoadIfNeeded('references');
+          return this.handleLspRequest(
             LSP_SPAN_NAMES.REFERENCES,
             'textDocument/references',
             params,
@@ -872,7 +879,8 @@ export class LCSAdapter {
             {
               'document.position': `${params.position.line}:${params.position.character}`,
             },
-          ),
+          );
+        },
       );
       this.logger.debug('✅ References handler registered');
     } else {

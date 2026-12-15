@@ -1081,28 +1081,18 @@ export class ResolveDependentUris extends Schema.TaggedClass<ResolveDependentUri
 }
 
 // ---------------------------------------------------------------------------
-// FindOccurrenceCandidates — find-references rebuild asks the data-owner to
-// lexically scan all stored workspace documents for files whose text mentions
-// `symbolName` (matched on word boundaries), returning candidate
-// {uri, content} pairs. This is phase-1 of find-references: a cheap textual
-// pre-filter that narrows the set of files worth parsing before the precise
-// symbol-resolution pass runs.
-//
-// `skipTextFilter` OPTS OUT of that raw-text word-boundary prefilter and returns
-// ALL stored documents. renameField sets this true: for the correctness-critical
-// rename path, candidate discovery must NOT depend on a raw-text regex prefilter
-// (a false negative would silently drop a file and leave a dangling reference
-// after the declaration renames). Phase-2 parses every returned document and
-// declines on any unprovable reference, so widening to "all stored docs" is
-// correct-by-construction. Default (undefined/false) preserves the existing
-// filtered behavior for find-references, which intentionally keeps the prefilter.
+// FindOccurrenceCandidates — rename asks the data-owner for ALL stored
+// workspace documents as candidate {uri, content} pairs. Candidate discovery
+// for the correctness-critical rename path must not depend on any prefilter (a
+// false negative would silently drop a file and leave a dangling reference
+// after the declaration renames), so every stored document is returned and the
+// caller parses each one, declining on any unprovable reference.
 // ---------------------------------------------------------------------------
 
 export class FindOccurrenceCandidates extends Schema.TaggedClass<FindOccurrenceCandidates>()(
   'FindOccurrenceCandidates',
   {
     symbolName: Schema.String,
-    skipTextFilter: Schema.optional(Schema.Boolean),
   },
 ) {
   static readonly success = Schema.Struct({
@@ -1112,6 +1102,54 @@ export class FindOccurrenceCandidates extends Schema.TaggedClass<FindOccurrenceC
   });
   static readonly failure = Schema.Struct({
     _tag: Schema.Literal('FindOccurrenceCandidatesError'),
+    message: Schema.String,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// FindReferenceOccurrences — find-references asks the data-owner for the
+// identifier ranges of genuine references to a target symbol in every stored
+// workspace document. The data owner already holds a parser-built symbol table
+// (with collected references) per document, so occurrences are read from those
+// tables: no source text crosses the wire and nothing is re-parsed. Documents
+// whose table is missing or stale (an edit not yet reflected) are awaited up to
+// `readinessBudgetMs`; any still unready are reported in `incompleteUris` so the
+// caller can mark the result partial rather than invent state.
+// ---------------------------------------------------------------------------
+
+export class FindReferenceOccurrences extends Schema.TaggedClass<FindReferenceOccurrences>()(
+  'FindReferenceOccurrences',
+  {
+    symbolName: Schema.String,
+    symbolKind: Schema.optional(Schema.String),
+    /** Documents the caller already scanned locally (e.g. the cursor file). */
+    excludeUris: Schema.Array(Schema.String),
+    /** Max time to wait for stale/missing tables to become current. */
+    readinessBudgetMs: Schema.optional(Schema.Number),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
+  },
+) {
+  static readonly success = Schema.Struct({
+    occurrences: Schema.Array(
+      Schema.Struct({
+        uri: Schema.String,
+        identifierRange: Schema.Struct({
+          startLine: Schema.Number,
+          startColumn: Schema.Number,
+          endLine: Schema.Number,
+          endColumn: Schema.Number,
+        }),
+      }),
+    ),
+    incompleteUris: Schema.Array(Schema.String),
+    documentCount: Schema.Number,
+    scannedTableCount: Schema.Number,
+    degradedTableCount: Schema.Number,
+    workspaceLoadActive: Schema.Boolean,
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('FindReferenceOccurrencesError'),
     message: Schema.String,
   });
 }
@@ -1392,6 +1430,7 @@ export const DataOwnerTags = [
   'ResolveDependentUris',
   'CheckMemberConflicts',
   'FindOccurrenceCandidates',
+  'FindReferenceOccurrences',
   'ResolveMethodRenameFamily',
   'WorkspaceBatchIngest',
   'WorkspaceBatchCompileOnDataOwner',
@@ -1483,6 +1522,7 @@ export type DataOwnerRequest =
   | ResolveDependentUris
   | CheckMemberConflicts
   | FindOccurrenceCandidates
+  | FindReferenceOccurrences
   | ResolveMethodRenameFamily
   | WorkspaceBatchIngest
   | WorkspaceBatchCompileOnDataOwner

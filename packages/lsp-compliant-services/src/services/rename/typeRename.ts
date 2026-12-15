@@ -540,7 +540,6 @@ export async function resolveTypeRename(
     try {
       scan = await port.findOccurrenceCandidates({
         symbolName: typeName,
-        skipTextFilter: true,
       });
     } catch (err) {
       return decline(

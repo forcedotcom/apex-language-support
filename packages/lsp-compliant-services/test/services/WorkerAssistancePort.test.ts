@@ -13,7 +13,17 @@ describe('createWorkerAssistancePort', () => {
     [
       'findOccurrenceCandidates',
       'dataOwner:FindOccurrenceCandidates',
-      { symbolName: 'Foo', skipTextFilter: true },
+      { symbolName: 'Foo' },
+    ],
+    [
+      'findReferenceOccurrences',
+      'dataOwner:FindReferenceOccurrences',
+      {
+        symbolName: 'Foo',
+        symbolKind: 'method',
+        excludeUris: ['file:///A.cls'],
+        readinessBudgetMs: 2000,
+      },
     ],
     [
       'checkMemberConflicts',

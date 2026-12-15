@@ -505,7 +505,6 @@ export async function resolveMethodRename(
     try {
       scan = await port.findOccurrenceCandidates({
         symbolName: target.name,
-        skipTextFilter: true,
       });
     } catch (err) {
       const message =

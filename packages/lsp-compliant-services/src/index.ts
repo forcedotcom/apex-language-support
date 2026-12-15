@@ -90,6 +90,8 @@ export {
   type WorkerAssistancePort,
   type FindOccurrenceCandidatesParams,
   type FindOccurrenceCandidatesResult,
+  type FindReferenceOccurrencesParams,
+  type FindReferenceOccurrencesResult,
   type CheckMemberConflictsParams,
   type CheckMemberConflictsResult,
   type ResolveMethodRenameFamilyParams,
@@ -100,7 +102,6 @@ export {
   exactCursorReference,
   resolveCursorSymbol,
   declaringFileForCursorSymbol,
-  scanCandidatesForOccurrences,
   targetSymbolForCursor,
   declarationLocationForCursor,
   fieldDeclarationRangeFromParse,
@@ -136,6 +137,10 @@ export {
 } from './services/rename/renameFileCapability';
 export { RenameAssistService } from './services/dataOwner/RenameAssistService';
 export { OccurrenceCandidateService } from './services/dataOwner/OccurrenceCandidateService';
+export {
+  ReferenceOccurrenceService,
+  type ReferenceReadiness,
+} from './services/dataOwner/ReferenceOccurrenceService';
 export type {
   PositionReq,
   RefsReq,

@@ -31,15 +31,17 @@ export interface IReferencesProcessor {
 }
 
 /**
- * Find-references runs a workspace-wide, two-phase scan:
- *   phase-1 (data-owner): cheap lexical prefilter of all stored workspace
- *     documents for the target name -> candidate {uri, content};
- *   phase-2: parse each candidate STANDALONE and scan its own references for
- *     genuine usages of the target — no shared-graph ingest.
+ * Find-references reads occurrences from parser-built symbol tables:
+ *   - the cursor file is recompiled at full detail (live buffer) so the TARGET
+ *     under the cursor resolves to a name + kind, and its own occurrences are
+ *     read from that table;
+ *   - the data owner already holds a symbol table with collected references
+ *     for every other workspace file, so it returns those files' occurrences
+ *     (identifier ranges only) over the assistance bus. Files whose table is
+ *     stale or missing are awaited briefly, then left out and the result is
+ *     marked partial rather than recovered from source text.
  *
- * The cursor file still needs a full-detail recompile so the TARGET under the
- * cursor resolves to a name + kind (the data owner serves public-api detail,
- * bodies stripped). The data-owner round trip goes through an injected
+ * The data-owner round trip goes through an injected
  * {@link WorkerAssistancePort}; without one (coordinator-local path) there is
  * nothing to scan and the result is empty.
  */
@@ -74,21 +76,9 @@ export class ReferencesProcessingService implements IReferencesProcessor {
       return Effect.succeed([]);
     }
     return Effect.gen(function* () {
-      // Find-references (W-23272674) runs a workspace-wide, two-phase scan:
-      //   phase-1 (data-owner): cheap lexical prefilter of all stored workspace
-      //     documents for the target name → candidate {uri, content};
-      //   phase-2: parse each candidate STANDALONE and scan its own references
-      //     for genuine usages of the target — no shared-graph ingest (see
-      //     scanCandidatesForOccurrences / memory
-      //     project-findreferences-standalone-pivot).
-      // The cursor file still needs a full-detail recompile so the TARGET under
-      // the cursor resolves to a name + kind (the data-owner serves public-api
-      // detail, bodies stripped). That single recompile is bounded and stable;
-      // the former per-candidate ingest was the unbounded cost that timed out.
-      //
-      // Stages 1-4 (recompile → resolve target → prefilter → scan) are the
-      // kind-agnostic core shared with rename (W-23631073); this handler owns
-      // only the references-specific Location[] assembly below.
+      // Recompile cursor file -> resolve target -> read cursor-file and
+      // data-owner occurrences. This handler owns only the references-specific
+      // Location[] assembly below.
       const resolved = yield* resolveOccurrencesForCursorEffect(
         host,
         port,
@@ -178,11 +168,13 @@ export class ReferencesProcessingService implements IReferencesProcessor {
           'references.declaration_requested': req.context.includeDeclaration,
           'references.declaration_found': declarationFound,
           'references.declaration_outcome': declarationOutcome,
-          // Candidate scanning owns completeness: it can return parser-owned
-          // best-effort occurrences after a partial candidate parse. This
-          // stage only assembles the LSP response, so do not overstate the
-          // request result as complete here.
-          'references.outcome': resolved ? 'assembled' : 'early',
+          // The workspace query owns completeness: files without a current
+          // symbol table are left out and reported as partial here.
+          'references.outcome': resolved
+            ? resolved.outcome === 'partial'
+              ? 'partial'
+              : 'assembled'
+            : 'early',
         });
         return locations;
       }).pipe(Effect.withSpan('references.response.assemble'));

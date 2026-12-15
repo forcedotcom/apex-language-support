@@ -138,10 +138,23 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
   private scopeStack: Stack<ApexSymbol> = new Stack<ApexSymbol>();
   private blockCounter: number = 0;
 
-  constructor(symbolTable: SymbolTable) {
+  /**
+   * @param symbolTable Table to populate.
+   * @param options.referencesOnly Collect only method-body references. No
+   *   local-variable symbols or block scopes are added, so a public-api table
+   *   keeps its declaration-only symbol set while still carrying every
+   *   parser-collected call site (find-references reads these).
+   */
+  constructor(
+    symbolTable: SymbolTable,
+    options: { referencesOnly?: boolean } = {},
+  ) {
     super();
     this.symbolTable = symbolTable;
+    this.referencesOnly = options.referencesOnly === true;
   }
+
+  private readonly referencesOnly: boolean;
 
   visitErrorNode(node: ApexErrorNode): void {
     this.observeIncompleteMemberAccessToken(node.symbol);
@@ -924,7 +937,7 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
     try {
       const typeRef = ctx.typeRef();
       const idNode = ctx.id();
-      if (typeRef && idNode) {
+      if (typeRef && idNode && !this.referencesOnly) {
         const variableName = idNode.getText();
         if (variableName) {
           const currentScope = this.getCurrentScopeSymbol(ctx);
@@ -1323,7 +1336,7 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
       const declarators =
         ctx.variableDeclarators()?.variableDeclarator_list() || [];
 
-      for (const declarator of declarators) {
+      for (const declarator of this.referencesOnly ? [] : declarators) {
         const name = declarator.id()?.getText();
         if (!name) {
           continue;
@@ -1403,6 +1416,7 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
    * create their own specific scope types via their respective enter handlers.
    */
   enterBlock(ctx: BlockContext): void {
+    if (this.referencesOnly) return;
     try {
       // Check if we're already inside a control structure scope
       // If so, this block is part of that control structure and should be a child block
@@ -1573,6 +1587,7 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
    * @param ctx The parser context
    */
   private enterScope(scopeType: ScopeType, ctx: ParserRuleContext): void {
+    if (this.referencesOnly) return;
     try {
       const name = this.generateBlockName(scopeType);
       const location = this.getLocation(ctx);
@@ -1613,6 +1628,7 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
 
   // Control structure scope handlers
   enterMethodDeclaration(ctx: MethodDeclarationContext): void {
+    if (this.referencesOnly) return;
     // Find the method symbol to reuse existing method block created by ApexSymbolCollectorListener
     const methodId = ctx.id();
     const methodName = methodId?.getText();

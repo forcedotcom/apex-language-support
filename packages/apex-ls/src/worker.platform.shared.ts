@@ -72,6 +72,7 @@ import {
   DataOwnerQuerySymbolByName,
   CheckMemberConflicts,
   FindOccurrenceCandidates,
+  FindReferenceOccurrences,
   ResolveMethodRenameFamily,
   WIRE_PROTOCOL_VERSION,
   ApexCapabilitiesManager,
@@ -99,7 +100,6 @@ import {
   exactCursorReference,
   resolveCursorSymbol,
   declaringFileForCursorSymbol,
-  scanCandidatesForOccurrences,
   targetSymbolForCursor,
   declarationLocationForCursor,
   fieldDeclarationRangeFromParse,
@@ -203,7 +203,6 @@ export {
   exactCursorReference,
   resolveCursorSymbol,
   declaringFileForCursorSymbol,
-  scanCandidatesForOccurrences,
   targetSymbolForCursor,
   declarationLocationForCursor,
   fieldDeclarationRangeFromParse,
@@ -237,6 +236,7 @@ export const AllWorkerRequests = Schema.Union([
   DataOwnerQuerySymbolByName,
   CheckMemberConflicts,
   FindOccurrenceCandidates,
+  FindReferenceOccurrences,
   ResolveMethodRenameFamily,
   CompileDocument,
   ResourceLoaderGetSymbolTable,
@@ -2655,7 +2655,13 @@ export const ensureDataOwnerServices: Effect.Effect<DataOwnerServices> =
           import('@salesforce/apex-lsp-parser-ast').ResourceLoaderService
         >;
         const svc = yield* Effect.promise(() =>
-          bootstrapDataOwnerServices(resourceLoaderLayer),
+          bootstrapDataOwnerServices(resourceLoaderLayer, {
+            isCurrent: (uri, hasTable) => symbolsAreCurrent(uri, -1, hasTable),
+            pendingLatch: (uri) => {
+              const latch = readinessLatches.get(uri);
+              return latch && !latch.settled ? latch.deferred : undefined;
+            },
+          }),
         );
         yield* Effect.logInfo('[DATA-OWNER] services bootstrapped');
         return svc;
@@ -4344,6 +4350,106 @@ export const workerHandlers = {
       ),
     ),
 
+  // Find-references workspace query: reads occurrences from the parser-built
+  // symbol tables this worker already holds, never from document text. Tables
+  // that are stale (an open/change compile is in flight) are awaited off the
+  // serial fiber, bounded by `readinessBudgetMs`, then rescanned; whatever is
+  // still not current is reported in `incompleteUris` so the caller marks the
+  // result partial. Same peek-then-wait discipline as AwaitSymbolReadiness.
+  FindReferenceOccurrences: (req) =>
+    guardRole('FindReferenceOccurrences').pipe(
+      Effect.flatMap(() =>
+        Effect.gen(function* () {
+          const startedAt = Date.now();
+          const budgetMs = req.readinessBudgetMs ?? 2000;
+          const scanAll = dataOwnerRead(
+            Effect.gen(function* () {
+              const svc = yield* ensureDataOwnerServices;
+              const scanStartedAt = Date.now();
+              const scan = yield* svc.referenceOccurrenceService.scan(req);
+              yield* Effect.annotateCurrentSpan({
+                'references.document_count': scan.documentCount,
+                'references.scanned_table_count': scan.scannedTableCount,
+                'references.occurrence_count': scan.occurrences.length,
+                'references.pending_count': scan.pending.length,
+                'references.degraded_count': scan.degradedTableCount,
+                'references.scan_ms': Date.now() - scanStartedAt,
+              });
+              return {
+                scan,
+                workspaceLoadActive:
+                  svc.symbolManager.isWorkspaceLoadSessionActive(),
+              };
+            }),
+            { spanName: 'dataOwner.references.occurrences' },
+          );
+          const first = yield* scanAll;
+          const occurrences = [...first.scan.occurrences];
+          let scannedTableCount = first.scan.scannedTableCount;
+          let degradedTableCount = first.scan.degradedTableCount;
+          const incompleteUris: string[] = [];
+
+          // Documents with no armed latch (e.g. workspace-load files that have
+          // not arrived) cannot be awaited; only latched ones are.
+          const awaitable = first.scan.pending.filter((p) => p.deferred);
+          for (const p of first.scan.pending) {
+            if (!p.deferred) incompleteUris.push(p.uri);
+          }
+
+          let waitedMs = 0;
+          if (awaitable.length > 0) {
+            const waitStartedAt = Date.now();
+            yield* Effect.forEach(
+              awaitable,
+              (p) =>
+                Deferred.await(p.deferred!).pipe(
+                  Effect.timeoutOrElse({
+                    duration: `${budgetMs} millis`,
+                    orElse: () => Effect.void,
+                  }),
+                ),
+              { concurrency: 'unbounded', discard: true },
+            );
+            waitedMs = Date.now() - waitStartedAt;
+            const retry = yield* dataOwnerRead(
+              Effect.gen(function* () {
+                const svc = yield* ensureDataOwnerServices;
+                return yield* svc.referenceOccurrenceService.scan(
+                  req,
+                  new Set(awaitable.map((p) => p.uri)),
+                );
+              }),
+              { spanName: 'dataOwner.references.occurrences.retry' },
+            );
+            occurrences.push(...retry.occurrences);
+            scannedTableCount += retry.scannedTableCount;
+            degradedTableCount += retry.degradedTableCount;
+            for (const p of retry.pending) incompleteUris.push(p.uri);
+          }
+
+          yield* Effect.annotateCurrentSpan({
+            'references.document_count': first.scan.documentCount,
+            'references.scanned_table_count': scannedTableCount,
+            'references.occurrence_count': occurrences.length,
+            'references.incomplete_count': incompleteUris.length,
+            'references.degraded_count': degradedTableCount,
+            'references.readiness_wait_ms': waitedMs,
+            'references.total_ms': Date.now() - startedAt,
+            'references.outcome':
+              incompleteUris.length > 0 ? 'partial' : 'complete',
+          });
+          return {
+            occurrences,
+            incompleteUris,
+            documentCount: first.scan.documentCount,
+            scannedTableCount,
+            degradedTableCount,
+            workspaceLoadActive: first.workspaceLoadActive,
+          };
+        }),
+      ),
+    ),
+
   CheckMemberConflicts: (req) =>
     guardRole('CheckMemberConflicts').pipe(
       Effect.flatMap(() =>
@@ -5590,6 +5696,7 @@ export const dataOwnerWorkerHandlers = {
   DataOwnerQuerySymbolByName: workerHandlers.DataOwnerQuerySymbolByName,
   CheckMemberConflicts: workerHandlers.CheckMemberConflicts,
   FindOccurrenceCandidates: workerHandlers.FindOccurrenceCandidates,
+  FindReferenceOccurrences: workerHandlers.FindReferenceOccurrences,
   ResolveMethodRenameFamily: workerHandlers.ResolveMethodRenameFamily,
   CompileDocument: workerHandlers.CompileDocument,
   DispatchDocumentOpen: workerHandlers.DispatchDocumentOpen,

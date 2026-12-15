@@ -34,6 +34,7 @@ import {
 } from './listeners/ApexCommentCollectorListener';
 import { CommentAssociator } from '../utils/CommentAssociator';
 import { SymbolKind, SymbolTable, type Range } from '../types/symbol';
+import type { SymbolReference } from '../types/symbolReference';
 import { isBlockSymbol } from '../utils/symbolNarrowing';
 import { NamespaceResolutionService } from '../namespace/NamespaceResolutionService';
 import { ApexSymbolCollectorListener } from './listeners/ApexSymbolCollectorListener';
@@ -151,6 +152,25 @@ const walkRoot = (
   if (anonymousRoot) listener.enterAnonymousUnit?.(anonymousRoot);
   ApexParseTreeWalker.DEFAULT.walk(listener, parseTree);
   if (anonymousRoot) listener.exitAnonymousUnit?.();
+};
+
+const referenceKey = (ref: SymbolReference): string => {
+  const r = ref.location.identifierRange;
+  return `${ref.name}|${ref.context}|${r.startLine}:${r.startColumn}-${r.endLine}:${r.endColumn}`;
+};
+
+/** Add `source`'s references that `target` does not already hold. */
+const mergeMissingReferences = (
+  target: SymbolTable,
+  source: SymbolTable,
+): void => {
+  const held = new Set(target.getAllReferences().map(referenceKey));
+  for (const ref of source.getAllReferences()) {
+    const key = referenceKey(ref);
+    if (held.has(key)) continue;
+    held.add(key);
+    target.addTypeReference(ref);
+  }
 };
 
 export class CompilerService {
@@ -281,6 +301,24 @@ export class CompilerService {
 
         // Walk parse tree again to collect references
         walkRoot(referenceCollector, parseTree);
+
+        // Declaration-level (Visibility) tables carry no method-body
+        // references the whole-tree pass above misses (qualified calls such
+        // as `T.m()` / `t.m()`): those are owned by BlockContentListener,
+        // which at full detail also adds locals and scopes. Run it
+        // references-only into a scratch table and merge the references the
+        // table does not already hold, so a public-api table records every
+        // parser-collected call site (find-references reads them) without
+        // gaining body symbols or duplicate references.
+        if (listener instanceof VisibilitySymbolListener) {
+          const scratch = new SymbolTable();
+          const bodyReferences = new BlockContentListener(scratch, {
+            referencesOnly: true,
+          });
+          bodyReferences.setCurrentFileUri(fileName);
+          walkRoot(bodyReferences, parseTree);
+          mergeMissingReferences(symbolTable, scratch);
+        }
 
         // Optionally resolve references
         if (resolveReferences) {

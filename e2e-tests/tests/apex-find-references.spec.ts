@@ -7,6 +7,29 @@
  */
 
 import { test, expect } from '../fixtures/apexFixtures';
+import type { ApexEditorPage } from '../pages/ApexEditorPage';
+
+/**
+ * Find-references reads unopened workspace files from the data owner's symbol
+ * tables, which exist only once the workspace is loaded. The first request on
+ * a cold workspace triggers that load and returns the cursor file's
+ * occurrences only (a repeat after the load completes returns the full
+ * result), so retry until the count settles.
+ */
+const findReferencesAfterWorkspaceLoad = async (
+  apexEditor: ApexEditorPage,
+  expected: number,
+): Promise<number> => {
+  let count = await apexEditor.findReferences();
+  await apexEditor.closePeek();
+  for (let attempt = 0; attempt < 5 && count !== expected; attempt++) {
+    await apexEditor.waitForWorkspaceReady();
+    count = await apexEditor.findReferences();
+    if (count === expected) break;
+    await apexEditor.closePeek();
+  }
+  return count;
+};
 
 /**
  * E2E tests for Apex Find All References (W-22692429 / 6.13).
@@ -75,6 +98,49 @@ test.describe('Apex Find All References', () => {
       // The declaration plus the cross-file usages in CrossFileCaller.
       expect(count).toBeGreaterThan(0);
       console.log(`✅ Cross-file find-references returned ${count} entries`);
+      await apexEditor.closePeek();
+    });
+  });
+
+  test('finds call sites in an unopened workspace file', async ({
+    apexEditor,
+  }) => {
+    await test.step('Open only the declaring file', async () => {
+      // FindRefsCaller.cls is never opened: its call sites (in a public
+      // method and a private helper) must come from the workspace index.
+      await apexEditor.openFile('FindRefsTarget.cls');
+      await apexEditor.waitForLanguageServerReady();
+      // Workspace ingestion is what makes the unopened caller's table
+      // available; without it the data owner has nothing to read.
+      await apexEditor.waitForWorkspaceReady();
+    });
+
+    await test.step('Find references from the method declaration', async () => {
+      // Inside `findRefsCompute` on line 6 (1-based).
+      await apexEditor.goToPosition(6, 30);
+      const count = await findReferencesAfterWorkspaceLoad(apexEditor, 3);
+      // The declaration plus the two real call sites; the comment and string
+      // literal mentioning the name are not references.
+      expect(count).toBe(3);
+      await apexEditor.closePeek();
+    });
+  });
+
+  test('finds every cross-file usage without a hover warm-up', async ({
+    apexEditor,
+  }) => {
+    await test.step('Open only the declaring file', async () => {
+      await apexEditor.openFile('CrossFileUtility.cls');
+      await apexEditor.waitForLanguageServerReady();
+      await apexEditor.waitForWorkspaceReady();
+    });
+
+    await test.step('Find references to the utility class', async () => {
+      // Inside `CrossFileUtility` on its class declaration line (line 6).
+      await apexEditor.goToPosition(6, 20);
+      const count = await findReferencesAfterWorkspaceLoad(apexEditor, 5);
+      // The declaration plus the four usages in CrossFileCaller.
+      expect(count).toBe(5);
       await apexEditor.closePeek();
     });
   });

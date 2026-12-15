@@ -525,6 +525,7 @@ export {
   ResolveDependentUris,
   CheckMemberConflicts,
   FindOccurrenceCandidates,
+  FindReferenceOccurrences,
   ResolveMethodRenameFamily,
   EnsureWorkspaceLoaded,
   WorkspaceBatchIngest,

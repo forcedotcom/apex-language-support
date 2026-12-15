@@ -12,7 +12,7 @@
  *
  *   - A close ends the editor session, not the file: a workspace document keeps
  *     its stored text on the data owner, so stored-document scans
- *     (FindOccurrenceCandidates → rename / find-references) still see it.
+ *     (FindOccurrenceCandidates → rename) still see it.
  *     In-memory-only buffers (untitled:) are dropped.
  *   - A change queued before a close cannot resurrect the URI afterwards:
  *     the debounced change is cancelled, and a change already in flight is
@@ -99,7 +99,6 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
   ): Promise<string | undefined> => {
     const res = (await dispatcher.queryDataOwner('FindOccurrenceCandidates', {
       symbolName,
-      skipTextFilter: true,
     })) as { candidates: Array<{ uri: string; content: string }> };
     return res.candidates.find((c) => c.uri === uri)?.content;
   };

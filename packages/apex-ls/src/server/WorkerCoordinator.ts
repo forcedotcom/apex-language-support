@@ -32,6 +32,7 @@ import {
   ResolveDependentUris,
   CheckMemberConflicts,
   FindOccurrenceCandidates,
+  FindReferenceOccurrences,
   ResolveMethodRenameFamily,
   WIRE_PROTOCOL_VERSION,
   WorkspaceBatchIngest,
@@ -1479,14 +1480,24 @@ function createDispatcher(
           );
         }
         case 'FindOccurrenceCandidates': {
-          const pfc = params as {
+          const pfc = params as { symbolName: string };
+          return sendTracedToDataOwner(
+            new FindOccurrenceCandidates({ symbolName: pfc.symbolName }),
+          );
+        }
+        case 'FindReferenceOccurrences': {
+          const pfr = params as {
             symbolName: string;
-            skipTextFilter?: boolean;
+            symbolKind?: string;
+            excludeUris: string[];
+            readinessBudgetMs?: number;
           };
           return sendTracedToDataOwner(
-            new FindOccurrenceCandidates({
-              symbolName: pfc.symbolName,
-              skipTextFilter: pfc.skipTextFilter,
+            new FindReferenceOccurrences({
+              symbolName: pfr.symbolName,
+              symbolKind: pfr.symbolKind,
+              excludeUris: pfr.excludeUris,
+              readinessBudgetMs: pfr.readinessBudgetMs,
             }),
           );
         }
@@ -1618,6 +1629,7 @@ function executeDataOwnerRpc(
     DataOwnerQuerySymbolByName: client.DataOwnerQuerySymbolByName,
     CheckMemberConflicts: client.CheckMemberConflicts,
     FindOccurrenceCandidates: client.FindOccurrenceCandidates,
+    FindReferenceOccurrences: client.FindReferenceOccurrences,
     ResolveMethodRenameFamily: client.ResolveMethodRenameFamily,
     CompileDocument: client.CompileDocument,
     DispatchDocumentOpen: client.DispatchDocumentOpen,

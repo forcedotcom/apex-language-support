@@ -9,7 +9,7 @@
 /**
  * Cursor / occurrence resolution substrate: given a cursor position over an
  * already-loaded symbol table, resolve the symbol under it, classify a
- * reference, locate a declaration, scan occurrence candidates, and disambiguate
+ * reference, locate a declaration, and disambiguate
  * declaration ranges from a standalone parse.
  *
  * These operate on the symbol manager passed in (svc) and pure parse data — no
@@ -18,17 +18,12 @@
  */
 
 import {
-  CompilerService,
-  FullSymbolCollectorListener,
   SymbolKind,
-  SymbolTable,
-  findOccurrencesInFile,
   isExplicitTypeReferenceContext,
   type ApexSymbol,
   type ISymbolManager,
   type SymbolReference,
 } from '@salesforce/apex-lsp-parser-ast';
-import { getLogger } from '@salesforce/apex-lsp-shared';
 
 /** The slice of the request services that cursor resolution reads. */
 export type SymbolManagerHost = { readonly symbolManager: ISymbolManager };
@@ -318,95 +313,6 @@ export type CursorOccurrence = {
   uri: string;
   identifierRange: OccurrenceRange;
 };
-
-/**
- * Phase-2 of find-references (W-23272674, standalone-scan pivot): given the
- * candidate files surfaced by the phase-1 lexical prefilter, parse EACH ONE at
- * full detail into its OWN throwaway SymbolTable and scan that table for
- * genuine code references to the target — WITHOUT ingesting anything into the
- * shared ApexSymbolManager.
- *
- * This replaces the former shared-graph approach (recompile each candidate via
- * `addSymbolTable`, then read the reverse index). That path was proven
- * infeasible: `addSymbolTable`'s cost scales with total loaded graph size, so a
- * single small candidate cost ~8s against a loaded workspace and blew the
- * request timeout. A standalone parse+scan is ~40x faster (parse ~160ms + scan
- * ~1ms per file) and, because comments and string literals never parse as
- * references, inherently rejects the false positives that make the IDE's native
- * text search noisy. See memory project-findreferences-standalone-pivot.
- *
- * @returns Flat list of occurrence matches across all candidates (parser
- *   coordinates: 1-based line, 0-based column).
- */
-export async function scanCandidatesForOccurrences(
-  candidates: Array<{ uri: string; content: string }>,
-  target: { name: string; kind?: string },
-  metrics?: {
-    uniqueScanCount: number;
-    contentChars: number;
-    failureCount: number;
-    parserMs: number;
-    occurrenceScanMs: number;
-  },
-): Promise<CursorOccurrence[]> {
-  const out: CursorOccurrence[] = [];
-
-  // De-dupe candidate URIs so a file mentioned twice is scanned once.
-  const seen = new Set<string>();
-  for (const candidate of candidates) {
-    if (seen.has(candidate.uri)) continue;
-    seen.add(candidate.uri);
-    if (metrics) {
-      metrics.uniqueScanCount++;
-      metrics.contentChars += candidate.content.length;
-    }
-    let phaseStart = performance.now();
-    let parsing = true;
-    let failed = false;
-    try {
-      const table = new SymbolTable();
-      const listener = new FullSymbolCollectorListener(table);
-      const result = new CompilerService().compile(
-        candidate.content,
-        candidate.uri,
-        listener,
-        { collectReferences: true, resolveReferences: true },
-      );
-      const compiledTable =
-        result?.result instanceof SymbolTable ? result.result : undefined;
-      // Compilation catches internal failures and may also return a recovered
-      // table. Count unreliable results, but retain the existing best-effort
-      // parser-owned occurrences (including a partially populated listener).
-      failed =
-        !compiledTable ||
-        (result?.errors.length ?? 0) > 0 ||
-        compiledTable.getMetadata().hasErrors === true ||
-        compiledTable.getMetadata().parseCompleteness === 'incomplete';
-      const st = compiledTable ?? table;
-      if (metrics) metrics.parserMs += performance.now() - phaseStart;
-      parsing = false;
-      phaseStart = performance.now();
-      const matches = findOccurrencesInFile(st, candidate.uri, target);
-      for (const m of matches) {
-        out.push({ uri: m.uri, identifierRange: m.identifierRange });
-      }
-    } catch (err) {
-      failed = true;
-      // A candidate that fails to parse contributes no matches rather than
-      // failing the whole request; the others still resolve.
-      getLogger().warn(
-        () => `[REFERENCES] phase2 scan failed for ${candidate.uri}: ${err}`,
-      );
-    } finally {
-      if (metrics) {
-        if (failed) metrics.failureCount++;
-        if (parsing) metrics.parserMs += performance.now() - phaseStart;
-        else metrics.occurrenceScanMs += performance.now() - phaseStart;
-      }
-    }
-  }
-  return out;
-}
 
 /**
  * Resolve the target symbol under the cursor to its NAME and kind, for the
