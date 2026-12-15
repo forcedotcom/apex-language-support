@@ -13,9 +13,10 @@ _Avoid_: enrichment worker, pool worker, lspRequest worker
 
 **Data-owner worker**:
 The single stateful worker that owns the authoritative workspace graph at
-public-api detail (method bodies stripped) plus all raw file content, and never
-evicts. Serves dependent-discovery (`dataOwner:ResolveDependentUris`) and
-symbol-fetch requests. All its work runs on one serial fiber (reads drained,
+public-api detail (declarations plus body references, no locals/scopes) plus raw
+file content, and never evicts. Serves find-references occurrences
+(`dataOwner:FindReferenceOccurrences`), rename candidates and symbol-fetch
+requests. All its work runs on one serial fiber (reads drained,
 then one write), so heavy compute must not run here. Log prefix
 `apex-worker-dataOwner`; assistance namespace `dataOwner:`.
 _Avoid_: graph owner, symbol store
@@ -53,32 +54,31 @@ data-owner through the typed `WorkerAssistancePort` that apex-ls injects in
 ## Dependent discovery
 
 **In-body caller**:
-A file that calls the target symbol only inside a method body. Invisible in the
-public-api graph (bodies stripped), so it can only be found by content-prefilter.
+A file that calls the target symbol only inside a method body. Public-api tables
+hold declaration symbols plus parser-collected method-body references (a
+references-only `BlockContentListener` pass merged in `compilerService.compile`);
+no locals/scopes. So in-body callers are found from stored tables.
+
+**Stored-table discovery**:
+Find-references runs `findOccurrencesInFile` on the data-owner over stored
+symbol tables (`FindReferenceOccurrences` / `ReferenceOccurrenceService`). No
+source text is read. Stale/missing tables are awaited ~2s, then the result is
+reported partial.
+
+**Candidate discovery (rename)**:
+`FindOccurrenceCandidates` returns ALL stored docs, unfiltered. Rename-only: a
+false negative would dangle a reference, so no prefilter.
 
 **Graph-walk discovery**:
-Finding callers via `findReferencesTo` over the public-api reverse index. Only
-surfaces edges that survive body-stripping (type/supertype/signature); misses
-in-body callers. For find-references this is insufficient by design — slated for
-removal in favor of workspace-wide content-prefilter.
-
-**Content-prefilter discovery**:
-Finding callers by word-boundary regex (`\bsymbolName\b`) over raw stored file
-content. The only source that surfaces in-body callers.
-
-**Full-detail recompile**:
-Compiling a discovered caller at full detail and ingesting it (`addSymbolTable`)
-so its in-body `METHOD_CALL` edges enter the graph and count as references. The
-data-owner ships each caller's raw content so the request-pool worker can do
-this. Distinct from discovery (which files call the target) — this materializes
-those callers' in-body edges.
+Finding callers via `findReferencesTo` over the public-api reverse index.
+Surfaces only type/supertype/signature edges; not used for find-references.
 
 ## Reference resolution
 
 **Reference resolution**:
 The final step (`ReferencesProcessingService.processReferences`): map cursor
 position → target symbol, enumerate references to it from the populated reverse
-index. Runs after discovery + full-detail recompile.
+index. Runs after stored-table discovery.
 
 **Self reference**:
 The declaration site of the target symbol. Included as a location when

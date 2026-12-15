@@ -1771,9 +1771,8 @@ function buildDataOwnerMessage(
         version: p.document?.version ?? 0,
         // Full-text sync: the change event carries the entire updated document,
         // so document.getText() is the authoritative post-change content. The
-        // data-owner stores this as the file's text (used by text-based scans
-        // like find-references' lexical prefilter) rather than a blank
-        // placeholder (W-23272674).
+        // data-owner stores this as the file's text (served to rename
+        // candidate discovery) rather than a blank placeholder (W-23272674).
         content: p.document?.getText?.() ?? p.text ?? '',
         sessionEpoch: p.sessionEpoch,
       });

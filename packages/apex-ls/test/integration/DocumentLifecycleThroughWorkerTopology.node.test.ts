@@ -195,12 +195,6 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
 
     // The stored text survives the close (old behaviour: deleted).
     expect(await storedContent(uri, 'KeptTarget')).toBe(src);
-    // Without the raw-text-skip flag too (find-references prefilter path).
-    const prefiltered = (await dispatcher.queryDataOwner(
-      'FindOccurrenceCandidates',
-      { symbolName: 'KeptTarget' },
-    )) as { candidates: Array<{ uri: string }> };
-    expect(prefiltered.candidates.map((c) => c.uri)).toContain(uri);
   }, 60_000);
 
   it('drops an untitled (in-memory-only) buffer on close', async () => {

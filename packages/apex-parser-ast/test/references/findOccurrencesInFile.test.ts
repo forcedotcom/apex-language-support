@@ -26,7 +26,7 @@ const parse = (code: string, uri: string): SymbolTable => {
   return table;
 };
 
-describe('findOccurrencesInFile (find-references phase-2 standalone scan)', () => {
+describe('findOccurrencesInFile (parser-owned occurrence scan of a symbol table)', () => {
   it('finds exactly the qualified static method call sites, de-duplicated', () => {
     const uri = 'file:///t/GeocodingServiceTest.cls';
     const code = `private class GeocodingServiceTest {

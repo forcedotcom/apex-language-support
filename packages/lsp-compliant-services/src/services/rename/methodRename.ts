@@ -499,7 +499,7 @@ export async function resolveMethodRename(
     const overrideSites = family?.overrideSites ?? [];
     const familyArityAmbiguous = family?.targetArityAmbiguous === true;
 
-    // Stage 5b: candidate discovery — ALL stored docs (no raw-text prefilter),
+    // Stage 5b: candidate discovery — ALL stored docs (unfiltered),
     // same correctness rationale as resolveFieldRename.
     let scan: FindOccurrenceCandidatesResult | null | undefined;
     try {

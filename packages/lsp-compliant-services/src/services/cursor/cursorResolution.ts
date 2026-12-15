@@ -317,7 +317,7 @@ export type CursorOccurrence = {
 /**
  * Resolve the target symbol under the cursor to its NAME and kind, for the
  * workspace-wide find-references rebuild. Only name+kind are needed here — no
- * declaring-file lookup, type prefetch, or dependent loading (phase-2 does the
+ * declaring-file lookup, type prefetch, or dependent loading (the data-owner occurrence scan does the
  * symbolic match). The cursor is resolved from its exact parser reference and
  * semantic identity; ambiguous name-only matches produce no target.
  *

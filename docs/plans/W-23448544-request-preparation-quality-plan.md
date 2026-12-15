@@ -202,8 +202,8 @@ requirements before implementation.
 | Rename           | Full                            | Live required              | Workspace                  | Strict       | Yes for cursor               |
 | Workspace Symbol | Public API                      | None                       | Workspace index            | Strict       | Not applicable               |
 
-References retains its specialized lexical-prefilter and standalone-candidate
-scan. Generalization should reuse cursor preparation without forcing references
+References retains its specialized workspace scan over stored symbol tables
+(`FindReferenceOccurrences`; no source text is read). Generalization should reuse cursor preparation without forcing references
 through a hover-shaped dependency strategy.
 
 ## Implementation Plan

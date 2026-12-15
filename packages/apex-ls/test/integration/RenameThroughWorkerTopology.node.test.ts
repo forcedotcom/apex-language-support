@@ -1183,8 +1183,8 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
     }, 120_000);
 
     it('renames despite an unrelated unparseable file that never mentions the field (W-23631084 review)', async () => {
-      // renameField now scans EVERY stored doc (no raw-text prefilter). The
-      // phase-2 "broken candidate → decline" guard is narrowed by a LEXER check:
+      // renameField now scans EVERY stored doc (no candidate filtering). The
+      // per-candidate "broken candidate → decline" guard is narrowed by a LEXER check:
       // a syntactically-broken file that does not even tokenize the field name
       // cannot reference it and must NOT block the rename. Here BrokenUnrelated
       // fails to parse and never mentions `total`, so Account.total still renames.
