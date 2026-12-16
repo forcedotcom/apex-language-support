@@ -7,6 +7,7 @@
  */
 
 import { Effect } from 'effect';
+import { vi } from 'vitest';
 import {
   ApexSymbolManager,
   CompilerService,
@@ -63,9 +64,11 @@ const setup = async (
       symbolManager.addSymbolTable(compilePublicApi(f.content, f.uri), f.uri),
     );
   }
+  // Stored text versions; tests bump one to model text stored after the table.
+  const storedVersions = new Map(stored.map((uri) => [uri, 1]));
   const storage = {
     getAllDocumentVersions: async () =>
-      stored.map((uri) => ({ uri, version: 1 })),
+      [...storedVersions].map(([uri, version]) => ({ uri, version })),
   };
   const storageManager = {
     getStorage: () => storage,
@@ -79,7 +82,7 @@ const setup = async (
       pendingLatch: () => undefined,
     },
   });
-  return { service, symbolManager, current };
+  return { service, symbolManager, current, storedVersions };
 };
 
 const scan = async (
@@ -178,6 +181,70 @@ describe('ReferenceOccurrenceService', () => {
     expect(retry.scannedTableCount).toBe(1);
   });
 
+  it('reports a table older than the stored text as pending, then rescans it after the commit', async () => {
+    const edited = CALLER_SRC.replace(
+      'Target.compute();',
+      '\n\nTarget.compute();',
+    );
+    const { service, symbolManager, storedVersions } = await setup([
+      { uri: CALLER, content: CALLER_SRC },
+    ]);
+    storedVersions.set(CALLER, 2);
+
+    const first = await scan(service, {
+      symbolName: 'compute',
+      symbolKind: 'method',
+    });
+    expect(first.pending.map((p) => p.uri)).toEqual([CALLER]);
+    expect(first.occurrences).toEqual([]);
+    expect(first.scannedTableCount).toBe(0);
+
+    await Effect.runPromise(
+      symbolManager.addSymbolTable(compilePublicApi(edited, CALLER), CALLER, 2),
+    );
+    const retry = await scan(
+      service,
+      { symbolName: 'compute', symbolKind: 'method' },
+      new Set([CALLER]),
+    );
+    expect(retry.pending).toEqual([]);
+    expect(starts(retry)).toEqual(['13:11', '6:7']);
+  });
+
+  it('reports a table newer than the stored text as pending (version reset)', async () => {
+    const { service, storedVersions } = await setup([
+      { uri: CALLER, content: CALLER_SRC },
+    ]);
+    storedVersions.set(CALLER, 0);
+
+    const result = await scan(service, {
+      symbolName: 'compute',
+      symbolKind: 'method',
+    });
+
+    expect(result.pending.map((p) => p.uri)).toEqual([CALLER]);
+    expect(result.occurrences).toEqual([]);
+  });
+
+  it('treats a table with no recorded version as unproven', async () => {
+    const { service, symbolManager } = await setup([
+      { uri: CALLER, content: CALLER_SRC },
+    ]);
+    const table = await symbolManager.getSymbolTableForFile(CALLER);
+    const metadata = table!.getMetadata();
+    vi.spyOn(table!, 'getMetadata').mockReturnValue({
+      ...metadata,
+      documentVersion: undefined,
+    } as unknown as typeof metadata);
+
+    const result = await scan(service, {
+      symbolName: 'compute',
+      symbolKind: 'method',
+    });
+
+    expect(result.pending.map((p) => p.uri)).toEqual([CALLER]);
+  });
+
   it('counts a table with parse errors as degraded but still uses its occurrences', async () => {
     const broken = [
       'public class Broken {',
@@ -229,7 +296,7 @@ describe('ReferenceOccurrenceService', () => {
       '  }',
       '}',
     ].join('\n');
-    const { service, symbolManager } = await setup([
+    const { service, symbolManager, storedVersions } = await setup([
       { uri: CALLER, content: v1 },
     ]);
     const before = await scan(service, {
@@ -240,7 +307,9 @@ describe('ReferenceOccurrenceService', () => {
     expect(before.degradedTableCount).toBe(0);
 
     // A re-parse of edited source carries a newer document version; same-version
-    // registrations merge and keep earlier occurrence references.
+    // registrations merge and keep earlier occurrence references. The stored
+    // text moved to v2 too, so the v2 table is the current one.
+    storedVersions.set(CALLER, 2);
     await Effect.runPromise(
       symbolManager.addSymbolTable(compilePublicApi(v2, CALLER), CALLER, 2),
     );

@@ -14,6 +14,8 @@ export interface OccurrencesWithReadiness<First extends FirstPass> {
   readonly occurrences: ReferenceOccurrenceScan['occurrences'];
   readonly scannedTableCount: number;
   readonly degradedTableCount: number;
+  /** Incomplete documents whose table existed but did not match the stored text. */
+  readonly staleTableCount: number;
   /** Documents that were not current after the first pass and the wait. */
   readonly incompleteUris: readonly string[];
   readonly waitedMs: number;
@@ -50,6 +52,7 @@ export const collectOccurrencesWithReadiness = <First extends FirstPass, E, R>({
     let scannedTableCount = first.scan.scannedTableCount;
     let degradedTableCount = first.scan.degradedTableCount;
     const incompleteUris: string[] = [];
+    let staleTableCount = 0;
 
     // Only documents with something to await are waited on: an armed latch
     // (open/change compile) or an ingest marker (workspace text stored, its
@@ -58,7 +61,10 @@ export const collectOccurrencesWithReadiness = <First extends FirstPass, E, R>({
     // as incomplete straight away.
     const awaitable = first.scan.pending.filter((p) => p.deferred);
     for (const p of first.scan.pending) {
-      if (!p.deferred) incompleteUris.push(p.uri);
+      if (!p.deferred) {
+        incompleteUris.push(p.uri);
+        if (p.stale) staleTableCount++;
+      }
     }
 
     let waitedMs = 0;
@@ -80,7 +86,10 @@ export const collectOccurrencesWithReadiness = <First extends FirstPass, E, R>({
       occurrences.push(...retry.occurrences);
       scannedTableCount += retry.scannedTableCount;
       degradedTableCount += retry.degradedTableCount;
-      for (const p of retry.pending) incompleteUris.push(p.uri);
+      for (const p of retry.pending) {
+        incompleteUris.push(p.uri);
+        if (p.stale) staleTableCount++;
+      }
     }
 
     return {
@@ -88,6 +97,7 @@ export const collectOccurrencesWithReadiness = <First extends FirstPass, E, R>({
       occurrences,
       scannedTableCount,
       degradedTableCount,
+      staleTableCount,
       incompleteUris,
       waitedMs,
     };

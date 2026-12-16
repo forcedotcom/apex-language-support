@@ -30,6 +30,7 @@ const scan = (
   documentCount: 0,
   scannedTableCount: 0,
   degradedTableCount: 0,
+  staleTableCount: 0,
   ...overrides,
 });
 
@@ -145,5 +146,33 @@ describe('collectOccurrencesWithReadiness', () => {
     expect(value.incompleteUris).toEqual(['file:///t/Nope.cls']);
     expect(value.waitedMs).toBe(0);
     expect(rescan).not.toHaveBeenCalled();
+  });
+
+  it('counts stale tables that remain incomplete, before and after the wait', async () => {
+    const stuck = Deferred.makeUnsafe<void, never>();
+    const rescan = vi.fn((): Effect.Effect<ReferenceOccurrenceScan> =>
+      Effect.succeed(
+        scan({
+          pending: [{ uri: 'file:///t/StillStale.cls', stale: true }],
+        }),
+      ),
+    );
+    const value = await Effect.runPromise(
+      collectOccurrencesWithReadiness({
+        firstPass: Effect.succeed({
+          scan: scan({
+            pending: [
+              { uri: 'file:///t/Stale.cls', stale: true },
+              { uri: 'file:///t/Missing.cls' },
+              { uri: 'file:///t/StillStale.cls', deferred: stuck, stale: true },
+            ],
+          }),
+        }),
+        rescan,
+        budgetMs: 10,
+      }),
+    );
+    expect(value.incompleteUris).toHaveLength(3);
+    expect(value.staleTableCount).toBe(2);
   });
 });

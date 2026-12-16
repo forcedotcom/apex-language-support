@@ -4450,6 +4450,7 @@ export const workerHandlers = {
             occurrences,
             scannedTableCount,
             degradedTableCount,
+            staleTableCount,
             incompleteUris,
             waitedMs,
           } = yield* collectOccurrencesWithReadiness({
@@ -4471,6 +4472,7 @@ export const workerHandlers = {
             'references.occurrence_count': occurrences.length,
             'references.incomplete_count': incompleteUris.length,
             'references.degraded_count': degradedTableCount,
+            'references.stale_table_count': staleTableCount,
             'references.readiness_wait_ms': waitedMs,
             'references.total_ms': Date.now() - startedAt,
             'references.outcome': classifyReferencesOutcome({

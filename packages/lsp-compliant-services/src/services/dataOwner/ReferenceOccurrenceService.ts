@@ -16,7 +16,11 @@ import type { ApexStorageManager } from '../../storage/ApexStorageManager';
 
 /** How the data owner decides whether a stored table reflects the document. */
 export interface ReferenceReadiness {
-  /** Whether the table for `uri` is current (present and not awaiting merge). */
+  /**
+   * Whether the table for `uri` is not known to be awaiting a merge. This is
+   * necessary but not sufficient: the scan also requires the table's document
+   * version to equal the stored document's version.
+   */
   readonly isCurrent: (uri: string, hasTable: boolean) => boolean;
   /** The latch a pending compile will resolve, when one is armed. */
   readonly pendingLatch: (
@@ -28,6 +32,8 @@ export interface PendingDocument {
   readonly uri: string;
   /** Present when an open/change compile is in flight and can be awaited. */
   readonly deferred?: Deferred.Deferred<void, never>;
+  /** A table exists but does not match the stored text (not merely absent). */
+  readonly stale?: boolean;
 }
 
 export interface ReferenceOccurrenceScan {
@@ -45,6 +51,11 @@ export interface ReferenceOccurrenceScan {
   readonly documentCount: number;
   readonly scannedTableCount: number;
   readonly degradedTableCount: number;
+  /**
+   * Pending documents whose table existed but did not match the stored text
+   * (version differs or is unrecorded). Their ranges are never returned.
+   */
+  readonly staleTableCount: number;
 }
 
 const YIELD_EVERY = 200;
@@ -53,8 +64,12 @@ const YIELD_EVERY = 200;
  * Data-owner side of find-references: reads genuine reference occurrences from
  * the parser-built symbol tables the data owner already holds for every stored
  * workspace document. No source text is read or interpreted; only identifier
- * ranges leave the data owner. Tables that are missing or stale are reported
- * as pending so the caller can wait for them or mark the result incomplete.
+ * ranges leave the data owner. A table is scanned only when it is provably the
+ * one built from the stored text: its document version must equal the stored
+ * version (strictly: an older table lags newer text, a newer one means the
+ * version counter was reset) and the readiness hook must not know of a pending
+ * compile. Anything else is reported as pending, its ranges dropped, so the
+ * caller can wait for it or mark the result incomplete.
  */
 export class ReferenceOccurrenceService {
   constructor(
@@ -87,9 +102,10 @@ export class ReferenceOccurrenceService {
       const pending: PendingDocument[] = [];
       let scannedTableCount = 0;
       let degradedTableCount = 0;
+      let staleTableCount = 0;
       let visited = 0;
 
-      for (const { uri } of documents) {
+      for (const { uri, version } of documents) {
         if (excluded.has(uri)) continue;
         if (onlyUris && !onlyUris.has(uri)) continue;
         if (++visited % YIELD_EVERY === 0) yield* Effect.yieldNow;
@@ -97,8 +113,20 @@ export class ReferenceOccurrenceService {
         const table = yield* Effect.promise(() =>
           symbolManager.getSymbolTableForFile(uri),
         );
-        if (!table || !readiness.isCurrent(uri, true)) {
-          pending.push({ uri, deferred: readiness.pendingLatch(uri) });
+        const tableMatchesStoredText =
+          table !== undefined &&
+          table.getMetadata().documentVersion === version;
+        if (
+          !table ||
+          !tableMatchesStoredText ||
+          !readiness.isCurrent(uri, true)
+        ) {
+          if (table && !tableMatchesStoredText) staleTableCount++;
+          pending.push({
+            uri,
+            deferred: readiness.pendingLatch(uri),
+            stale: table !== undefined && !tableMatchesStoredText,
+          });
           continue;
         }
 
@@ -128,6 +156,7 @@ export class ReferenceOccurrenceService {
         documentCount: documents.length,
         scannedTableCount,
         degradedTableCount,
+        staleTableCount,
       };
       return result;
     });
