@@ -103,6 +103,8 @@ import {
   isWorkspaceLoaded,
   isWorkspaceLoading,
   awaitWorkspaceLoadSettled,
+  type WorkspaceLoadTriggerOutcome,
+  type WorkspaceLoadWaitOutcome,
   REFERENCES_WORKSPACE_LOAD_WAIT_MS,
   getDiagnosticRefreshService,
   decodeFindMissingArtifactResult,
@@ -599,6 +601,9 @@ export class LCSAdapter {
     }
   }
 
+  /** Budget for the cold-load wait; a field so tests can shorten it. */
+  private referencesWorkspaceLoadWaitMs = REFERENCES_WORKSPACE_LOAD_WAIT_MS;
+
   private async handleLspRequest<
     P extends { textDocument: { uri: string } },
     R,
@@ -646,12 +651,11 @@ export class LCSAdapter {
    */
   private async triggerWorkspaceLoadIfNeeded(
     reason?: WorkspaceLoadReason,
-  ): Promise<void> {
-    if (isWorkspaceLoaded() || isWorkspaceLoading()) {
-      return;
-    }
+  ): Promise<WorkspaceLoadTriggerOutcome> {
+    if (isWorkspaceLoaded()) return 'already-loaded';
+    if (isWorkspaceLoading()) return 'in-flight';
     try {
-      await Effect.runPromise(
+      return await Effect.runPromise(
         ensureWorkspaceLoaded(this.connection, this.logger, undefined, reason),
       );
     } catch (error) {
@@ -659,6 +663,7 @@ export class LCSAdapter {
         () =>
           `Workspace load trigger failed (non-fatal): ${formattedError(error)}`,
       );
+      return 'send-failed';
     }
   }
 
@@ -670,13 +675,12 @@ export class LCSAdapter {
    */
   private async awaitReferencesWorkspaceLoad(
     token: CancellationToken,
-  ): Promise<void> {
-    if (!isWorkspaceLoading()) return;
+  ): Promise<WorkspaceLoadWaitOutcome | 'cancelled'> {
     const controller = new AbortController();
     const sub = token.onCancellationRequested(() => controller.abort());
     try {
       const outcome = await Effect.runPromise(
-        awaitWorkspaceLoadSettled(REFERENCES_WORKSPACE_LOAD_WAIT_MS),
+        awaitWorkspaceLoadSettled(this.referencesWorkspaceLoadWaitMs),
         { signal: controller.signal },
       );
       if (outcome === 'timeout') {
@@ -686,8 +690,10 @@ export class LCSAdapter {
             'returning partial result',
         );
       }
+      return outcome;
     } catch {
       // Cancelled: the queued request observes the same token.
+      return 'cancelled';
     } finally {
       sub.dispose();
     }
@@ -902,8 +908,13 @@ export class LCSAdapter {
           // The coordinator marks the load in flight synchronously in the
           // trigger, so this cannot race the data owner's session start. If
           // the budget elapses the request proceeds and the result is partial.
-          await this.triggerWorkspaceLoadIfNeeded('references');
-          await this.awaitReferencesWorkspaceLoad(token);
+          // Only wait when a completion notification can still arrive: a
+          // suppressed or failed trigger never sets a load in flight.
+          const trigger = await this.triggerWorkspaceLoadIfNeeded('references');
+          const wait =
+            trigger === 'requested' || trigger === 'in-flight'
+              ? await this.awaitReferencesWorkspaceLoad(token)
+              : 'not-needed';
           return this.handleLspRequest(
             LSP_SPAN_NAMES.REFERENCES,
             'textDocument/references',
@@ -913,6 +924,8 @@ export class LCSAdapter {
             null,
             {
               'document.position': `${params.position.line}:${params.position.character}`,
+              'references.workspace_load_trigger': trigger,
+              'references.workspace_load_wait': wait,
             },
           );
         },

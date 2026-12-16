@@ -50,6 +50,25 @@ export interface IWorkspaceLoadCoordinator {
 }
 
 /**
+ * Result of the notification send step.
+ * - `sent`: the notification was handed to the connection.
+ * - `suppressed`: the client capabilities say it does not handle the request.
+ * - `send-failed`: the connection threw while sending.
+ */
+export type WorkspaceLoadSendOutcome = 'sent' | 'suppressed' | 'send-failed';
+
+/**
+ * What {@link ensureWorkspaceLoaded} did.
+ * - `already-loaded` / `in-flight`: no notification sent, state unchanged.
+ * - `requested`: a load was requested; the client will answer with
+ *   `workspaceLoadComplete` / `workspaceLoadFailed`.
+ * - `suppressed` / `send-failed`: nothing reached the client, so no
+ *   completion will ever arrive and the load state was rolled back.
+ */
+export type WorkspaceLoadTriggerOutcome =
+  'already-loaded' | 'in-flight' | 'requested' | 'suppressed' | 'send-failed';
+
+/**
  * Worker → coordinator assistance bus call. Structurally matches the
  * `requestCoordinatorAssistancePromise` exported by the worker platform;
  * the worker bootstrap supplies that function when constructing a
@@ -68,6 +87,12 @@ export type AssistanceProxy = (
 const isLoadedRef = Effect.runSync(Ref.make(false));
 const isLoadingRef = Effect.runSync(Ref.make(false));
 const hasFailedRef = Effect.runSync(Ref.make(false));
+/**
+ * Set once a bounded wait timed out, so later requests do not wait again.
+ * Cleared when a load finishes (complete or failed), on a new trigger, and
+ * by {@link reset}.
+ */
+const waitTimedOutRef = Effect.runSync(Ref.make(false));
 
 /**
  * Send workspace load request notification to client (pure Effect)
@@ -76,14 +101,14 @@ const hasFailedRef = Effect.runSync(Ref.make(false));
  * @param connection Connection for server-client communication
  * @param logger Logger for debug/error messages
  * @param workDoneToken Optional progress token from client
- * @returns Effect that sends notification and returns immediately
+ * @returns Effect yielding whether the notification was sent
  */
 function sendRequestWorkspaceLoadNotification(
   connection: WorkspaceLoadConnection,
   logger: LoggerInterface,
   workDoneToken?: ProgressToken,
   reason?: WorkspaceLoadReason,
-): Effect.Effect<void, never, never> {
+): Effect.Effect<WorkspaceLoadSendOutcome, never, never> {
   return Effect.gen(function* () {
     const notificationStartTime = Date.now();
     const tokenStatus = workDoneToken ? 'present' : 'none';
@@ -103,7 +128,7 @@ function sendRequestWorkspaceLoadNotification(
             '[WORKSPACE-LOAD] Suppressing apex/requestWorkspaceLoad' +
             ' — client did not advertise requestWorkspaceLoadProvider',
         );
-        return;
+        return 'suppressed' as const;
       }
     } catch (e) {
       // getInstance() creates instance if absent — this only fires if the
@@ -125,7 +150,7 @@ function sendRequestWorkspaceLoadNotification(
       logger.error(
         () => `[WORKSPACE-LOAD] Failed to send request notification: ${error}`,
       );
-      return;
+      return 'send-failed' as const;
     }
 
     const notificationDuration = Date.now() - notificationStartTime;
@@ -133,6 +158,7 @@ function sendRequestWorkspaceLoadNotification(
       () =>
         `[WORKSPACE-LOAD] Request notification sent in ${notificationDuration}ms`,
     );
+    return 'sent' as const;
   });
 }
 
@@ -154,6 +180,8 @@ export function onWorkspaceLoadComplete(
         `[WORKSPACE-LOAD] Received workspace load complete notification: ${JSON.stringify(params)}`,
     );
 
+    // A finished load (either way) ends the lifecycle the latch belongs to.
+    yield* Ref.set(waitTimedOutRef, false);
     if (params.success) {
       yield* Ref.set(isLoadedRef, true);
       yield* Ref.set(isLoadingRef, false);
@@ -191,6 +219,7 @@ export function onWorkspaceLoadFailed(
         `[WORKSPACE-LOAD] Received workspace load failed notification: ${JSON.stringify(params)}`,
     );
 
+    yield* Ref.set(waitTimedOutRef, false);
     yield* Ref.set(hasFailedRef, true);
     yield* Ref.set(isLoadingRef, false);
     yield* Ref.set(isLoadedRef, false);
@@ -212,41 +241,49 @@ export function onWorkspaceLoadFailed(
  * @param workDoneToken Optional progress token from client
  * @param reason Why the load was triggered; the client maps it to an
  *   action-tailored busy status message (defaults to 'startup' when omitted)
- * @returns Effect that resolves immediately (fire-and-forget notification)
+ * @returns Effect yielding what was done; resolves immediately
+ *   (fire-and-forget notification)
  */
 export function ensureWorkspaceLoaded(
   connection: WorkspaceLoadConnection,
   logger: LoggerInterface,
   workDoneToken?: ProgressToken,
   reason?: WorkspaceLoadReason,
-): Effect.Effect<void, never, never> {
+): Effect.Effect<WorkspaceLoadTriggerOutcome, never, never> {
   return Effect.gen(function* () {
-    // Check local state first
-    const isLoaded = yield* Ref.get(isLoadedRef);
-    const isLoading = yield* Ref.get(isLoadingRef);
-
-    if (isLoaded) {
+    if (yield* Ref.get(isLoadedRef)) {
       logger.debug(() => 'Workspace already loaded (from local state)');
-      return;
+      return 'already-loaded' as const;
     }
 
-    if (isLoading) {
+    if (yield* Ref.get(isLoadingRef)) {
       logger.debug(() => 'Workspace currently loading (from local state)');
-      return;
+      return 'in-flight' as const;
     }
 
-    // Not loaded and not loading - send notification to request load
+    // Not loaded and not loading - request a load. State flips BEFORE the
+    // send so a waiter that runs right after the trigger never observes
+    // "not loading" for a load that is about to start.
     logger.debug(() => 'Requesting workspace load via notification');
+    const previouslyFailed = yield* Ref.get(hasFailedRef);
     yield* Ref.set(isLoadingRef, true);
     yield* Ref.set(hasFailedRef, false);
+    yield* Ref.set(waitTimedOutRef, false);
 
-    // Send notification (fire-and-forget)
-    yield* sendRequestWorkspaceLoadNotification(
+    const sent = yield* sendRequestWorkspaceLoadNotification(
       connection,
       logger,
       workDoneToken,
       reason,
     );
+    if (sent === 'sent') return 'requested' as const;
+
+    // Nothing reached the client, so no completion notification will ever
+    // clear the latch. Roll back so waiters settle and the next trigger
+    // retries.
+    yield* Ref.set(isLoadingRef, false);
+    yield* Ref.set(hasFailedRef, previouslyFailed);
+    return sent;
   });
 }
 
@@ -294,9 +331,6 @@ const WORKSPACE_LOAD_POLL_MS = 50;
  */
 export const REFERENCES_WORKSPACE_LOAD_WAIT_MS = 8000;
 
-/** Set once a bounded wait timed out, so later requests do not wait again. */
-const waitTimedOutRef = Effect.runSync(Ref.make(false));
-
 /**
  * Wait (bounded) for an in-flight workspace load to finish.
  *
@@ -321,6 +355,7 @@ export function awaitWorkspaceLoadSettled(
   return Effect.gen(function* () {
     if (yield* Ref.get(waitTimedOutRef)) return 'skipped' as const;
     const isLoading = Ref.get(isLoadingRef);
+    if (!(yield* isLoading)) return 'settled' as const;
     const settled = yield* Effect.gen(function* () {
       while (yield* isLoading) {
         yield* Effect.sleep(`${WORKSPACE_LOAD_POLL_MS} millis`);
@@ -359,7 +394,9 @@ export class LocalWorkspaceLoadCoordinator implements IWorkspaceLoadCoordinator 
   ) {}
 
   ensureLoaded(token?: ProgressToken): Effect.Effect<void, never, never> {
-    return ensureWorkspaceLoaded(this.connection, this.logger, token);
+    return Effect.asVoid(
+      ensureWorkspaceLoaded(this.connection, this.logger, token),
+    );
   }
 }
 

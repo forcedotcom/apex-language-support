@@ -16,8 +16,12 @@ import {
 } from '@salesforce/apex-lsp-shared';
 import {
   awaitWorkspaceLoadSettled,
+  ensureWorkspaceLoaded,
+  hasWorkspaceLoadFailed,
+  isWorkspaceLoading,
   LocalWorkspaceLoadCoordinator,
   onWorkspaceLoadComplete,
+  onWorkspaceLoadFailed,
   RemoteWorkspaceLoadCoordinator,
   reset as resetWorkspaceLoadState,
 } from '../../src/services/WorkspaceLoadCoordinator';
@@ -225,5 +229,131 @@ describe('awaitWorkspaceLoadSettled', () => {
     await expect(
       Effect.runPromise(awaitWorkspaceLoadSettled(100)),
     ).resolves.toBe('skipped');
+  });
+});
+
+describe('ensureWorkspaceLoaded outcomes and wait state machine', () => {
+  const logger = () => getLogger();
+  const suppressCaps = () =>
+    LSPConfigurationManager.getInstance().setClientCapabilities({
+      experimental: {},
+    } as any);
+  const run = <A>(e: Effect.Effect<A>) => Effect.runPromise(e);
+
+  beforeEach(() => {
+    resetWorkspaceLoadState();
+    LSPConfigurationManager.getInstance().setClientCapabilities(
+      undefined as any,
+    );
+    setLogLevel('error');
+  });
+
+  it('reports requested and marks the load in flight before sending', async () => {
+    let loadingAtSend: boolean | undefined;
+    const sendNotification = vi.fn(() => {
+      loadingAtSend = isWorkspaceLoading();
+    });
+    const outcome = await run(
+      ensureWorkspaceLoaded({ sendNotification } as any, logger()),
+    );
+    expect(outcome).toBe('requested');
+    expect(loadingAtSend).toBe(true);
+    expect(isWorkspaceLoading()).toBe(true);
+  });
+
+  it('reports suppressed, leaves no load in flight, and waits settle at once', async () => {
+    suppressCaps();
+    const sendNotification = vi.fn();
+    const outcome = await run(
+      ensureWorkspaceLoaded({ sendNotification } as any, logger()),
+    );
+    expect(outcome).toBe('suppressed');
+    expect(sendNotification).not.toHaveBeenCalled();
+    expect(isWorkspaceLoading()).toBe(false);
+    const start = Date.now();
+    await expect(run(awaitWorkspaceLoadSettled(5000))).resolves.toBe('settled');
+    expect(Date.now() - start).toBeLessThan(50);
+  });
+
+  it('rolls back on send failure, restores failed, and retries next time', async () => {
+    await run(onWorkspaceLoadFailed({ success: false, error: 'x' }, logger()));
+    expect(hasWorkspaceLoadFailed()).toBe(true);
+    const sendNotification = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error('boom');
+      })
+      .mockImplementation(() => undefined);
+    const connection = { sendNotification } as any;
+
+    await expect(
+      run(ensureWorkspaceLoaded(connection, logger())),
+    ).resolves.toBe('send-failed');
+    expect(isWorkspaceLoading()).toBe(false);
+    expect(hasWorkspaceLoadFailed()).toBe(true);
+
+    await expect(
+      run(ensureWorkspaceLoaded(connection, logger())),
+    ).resolves.toBe('requested');
+    expect(sendNotification).toHaveBeenCalledTimes(2);
+    expect(hasWorkspaceLoadFailed()).toBe(false);
+  });
+
+  it('does not send a second notification while in flight', async () => {
+    const sendNotification = vi.fn();
+    const connection = { sendNotification } as any;
+    await run(ensureWorkspaceLoaded(connection, logger()));
+    await expect(
+      run(ensureWorkspaceLoaded(connection, logger())),
+    ).resolves.toBe('in-flight');
+    expect(sendNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports already-loaded without sending', async () => {
+    await run(onWorkspaceLoadComplete({ success: true }, logger()));
+    const sendNotification = vi.fn();
+    await expect(
+      run(ensureWorkspaceLoaded({ sendNotification } as any, logger())),
+    ).resolves.toBe('already-loaded');
+    expect(sendNotification).not.toHaveBeenCalled();
+  });
+
+  it('timeout -> skipped -> failed load -> new request waits again', async () => {
+    const connection = { sendNotification: vi.fn() } as any;
+    await run(ensureWorkspaceLoaded(connection, logger()));
+    await expect(run(awaitWorkspaceLoadSettled(60))).resolves.toBe('timeout');
+    await expect(run(awaitWorkspaceLoadSettled(60))).resolves.toBe('skipped');
+
+    await run(onWorkspaceLoadComplete({ success: false }, logger()));
+    await expect(
+      run(ensureWorkspaceLoaded(connection, logger())),
+    ).resolves.toBe('requested');
+    await expect(run(awaitWorkspaceLoadSettled(60))).resolves.toBe('timeout');
+  });
+
+  it('timeout -> onWorkspaceLoadFailed clears the latch so the next wait waits', async () => {
+    const connection = { sendNotification: vi.fn() } as any;
+    await run(ensureWorkspaceLoaded(connection, logger()));
+    await expect(run(awaitWorkspaceLoadSettled(60))).resolves.toBe('timeout');
+    await run(onWorkspaceLoadFailed({ success: false }, logger()));
+    await run(ensureWorkspaceLoaded(connection, logger()));
+
+    const waiting = run(awaitWorkspaceLoadSettled(5000));
+    let done = false;
+    void waiting.then(() => {
+      done = true;
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(done).toBe(false);
+    await run(onWorkspaceLoadComplete({ success: true }, logger()));
+    await expect(waiting).resolves.toBe('settled');
+  });
+
+  it('timeout -> successful completion -> wait settles', async () => {
+    const connection = { sendNotification: vi.fn() } as any;
+    await run(ensureWorkspaceLoaded(connection, logger()));
+    await expect(run(awaitWorkspaceLoadSettled(60))).resolves.toBe('timeout');
+    await run(onWorkspaceLoadComplete({ success: true }, logger()));
+    await expect(run(awaitWorkspaceLoadSettled(60))).resolves.toBe('settled');
   });
 });

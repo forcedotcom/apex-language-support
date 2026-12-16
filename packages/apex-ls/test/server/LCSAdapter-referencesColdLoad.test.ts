@@ -63,9 +63,19 @@ const token = {
   onCancellationRequested: vi.fn(() => ({ dispose: vi.fn() })),
 };
 
-const registerReferencesHandler = () => {
+const registerReferencesHandler = (
+  opts: {
+    waitMs?: number;
+    sendNotification?: () => void;
+    suppress?: boolean;
+  } = {},
+) => {
   const connection = makeConnection();
+  if (opts.sendNotification) {
+    connection.sendNotification.mockImplementation(opts.sendNotification);
+  }
   (LSPConfigurationManager.getInstance as any).mockReturnValue({
+    shouldSuppressDefaultAllow: vi.fn().mockReturnValue(opts.suppress ?? false),
     getCapabilities: vi.fn().mockReturnValue({ referencesProvider: true }),
     getSettings: vi.fn().mockReturnValue({ apex: {} }),
     getCapabilitiesManager: vi
@@ -86,6 +96,9 @@ const registerReferencesHandler = () => {
   (adapter as any).runWithSpanAndRecord = vi.fn(
     (_n: string, fn: () => Promise<unknown>) => fn(),
   );
+  if (opts.waitMs !== undefined) {
+    (adapter as any).referencesWorkspaceLoadWaitMs = opts.waitMs;
+  }
   (adapter as any).setupProtocolHandlers();
   return connection.onReferences.mock.calls[0][0] as (
     p: typeof params,
@@ -121,6 +134,55 @@ describe('LCSAdapter references on a cold workspace', () => {
     );
 
     await handler(params, token);
+    expect(submitReferencesRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait when the client suppresses the load request', async () => {
+    const handler = registerReferencesHandler({ suppress: true });
+    const start = Date.now();
+    await handler(params, token);
+    expect(Date.now() - start).toBeLessThan(500);
+    expect(submitReferencesRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait when sending the load request throws', async () => {
+    const handler = registerReferencesHandler({
+      sendNotification: () => {
+        throw new Error('send failed');
+      },
+    });
+    const start = Date.now();
+    await handler(params, token);
+    expect(Date.now() - start).toBeLessThan(500);
+    expect(submitReferencesRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the wait on a second request after a timeout', async () => {
+    const handler = registerReferencesHandler({ waitMs: 100 });
+    await handler(params, token);
+    expect(submitReferencesRequest).toHaveBeenCalledTimes(1);
+
+    const start = Date.now();
+    await handler(params, token);
+    expect(Date.now() - start).toBeLessThan(90);
+    expect(submitReferencesRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it('proceeds immediately when the request is cancelled while waiting', async () => {
+    let cancel: (() => void) | undefined;
+    const cancellableToken = {
+      isCancellationRequested: false,
+      onCancellationRequested: vi.fn((cb: () => void) => {
+        cancel = cb;
+        return { dispose: vi.fn() };
+      }),
+    };
+    const handler = registerReferencesHandler();
+    const pending = handler(params, cancellableToken);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(submitReferencesRequest).not.toHaveBeenCalled();
+    cancel?.();
+    await pending;
     expect(submitReferencesRequest).toHaveBeenCalledTimes(1);
   });
 });
