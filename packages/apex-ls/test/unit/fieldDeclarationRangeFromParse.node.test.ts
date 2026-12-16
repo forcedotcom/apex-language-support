@@ -141,6 +141,52 @@ describe('fieldDeclarationRangeFromParse', () => {
     expect(inner!.startLine).toBe(4);
   });
 
+  it('fails closed when the only same-named field belongs to a different type than requested', () => {
+    const table = parse(`public class Solo {
+    public Integer amount;
+}`);
+    expect(
+      fieldDeclarationRangeFromParse(table as never, 'amount', 'Other'),
+    ).toBeNull();
+  });
+
+  it('accepts a unique nested field when the requested FQN carries the block-scope duplication', () => {
+    const table = parse(`public class Outer {
+    public class Inner {
+        public Integer amount;
+    }
+}`);
+    const range = fieldDeclarationRangeFromParse(
+      table as never,
+      'amount',
+      'Outer.Outer.Inner',
+    );
+    expect(range).not.toBeNull();
+    expect(range!.startLine).toBe(3);
+  });
+
+  it('accepts a unique field with a namespace-qualified, lowercased FQN', () => {
+    const table = parse(`public class Solo {
+    public Integer amount;
+}`);
+    expect(
+      fieldDeclarationRangeFromParse(table as never, 'amount', 'myns.solo'),
+    ).not.toBeNull();
+  });
+
+  it('fails closed for a unique nested field when only the leaf FQN is supplied', () => {
+    // Documents the chosen fail-closed behavior: the leaf-only fallback of
+    // resolveFieldContextForCursor now declines for nested types.
+    const table = parse(`public class Outer {
+    public class Inner {
+        public Integer amount;
+    }
+}`);
+    expect(
+      fieldDeclarationRangeFromParse(table as never, 'amount', 'Inner'),
+    ).toBeNull();
+  });
+
   it('fails closed (null) when the requested FQN is too ambiguous to disambiguate', () => {
     // A bare leaf `Leaf` matches BOTH same-leaf types → no unique match → null,
     // so the caller declines rather than rename the wrong declaration.

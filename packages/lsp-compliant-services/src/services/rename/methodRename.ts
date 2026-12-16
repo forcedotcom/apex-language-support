@@ -23,6 +23,7 @@ import {
   validateRenameName,
   lexMentionsIdentifier,
   doesSignatureMatch,
+  haveEquivalentParameterTypes,
   type TypeSymbol,
 } from '@salesforce/apex-lsp-parser-ast';
 import type {
@@ -32,7 +33,7 @@ import type {
 import {
   targetSymbolForCursor,
   resolveCursorSymbol,
-  exactCursorReference,
+  resolveCursorSymbolAndReference,
   methodDeclarationRangeFromParse,
   type OccurrenceRange,
   type SymbolManagerHost,
@@ -97,7 +98,11 @@ export async function resolvePrepareRenameForMethod(
     // provenance: only a method declared in a USER-OWNED Apex source is
     // renamable. A stdlib (`apexlib://`) method must not be advertised as
     // renamable, or F2 would open the rename box on something we cannot edit.
-    const symbol = await resolveCursorSymbol(svc, uri, parserPosition);
+    const { symbol, reference } = await resolveCursorSymbolAndReference(
+      svc,
+      uri,
+      parserPosition,
+    );
     if (!symbol?.name) return null;
     const kind = typeof symbol.kind === 'string' ? symbol.kind : undefined;
     if (kind !== 'method') return null;
@@ -105,23 +110,11 @@ export async function resolvePrepareRenameForMethod(
       return null;
     }
 
-    // Prefer the usage token under the cursor; exactCursorReference narrows to it.
-    const references = await svc.symbolManager.getReferencesAtPosition(
-      uri,
-      parserPosition,
-    );
-    const selected = exactCursorReference(references ?? [], parserPosition);
-    let cursorRange = selected.reference?.location?.identifierRange;
-
-    // Else the cursor is on the declaration identifier itself.
-    if (!cursorRange) {
-      const declaration = await svc.symbolManager.getSymbolAtPosition(
-        uri,
-        parserPosition,
-        'precise',
-      );
-      cursorRange = declaration?.location?.identifierRange;
-    }
+    // The usage token under the cursor when there is one; otherwise the cursor
+    // is on the declaration identifier itself.
+    const cursorRange = reference
+      ? reference.location?.identifierRange
+      : symbol.location?.identifierRange;
 
     // Half-open containment: parser identifier ranges are [start, end), so a
     // cursor AT endColumn sits one past the identifier and must be rejected —
@@ -286,13 +279,18 @@ async function verifyMethodRenameLocally(
 
   // SAME-TYPE collision: any METHOD other than the renamed one whose name equals
   // newName AND whose signature matches (a different-signature overload is legal).
+  // The raw-string match is ORed with a parse-time TypeInfo comparison so
+  // differently spelled equal types (String vs System.String) still collide. It
+  // reads only the local full+complete table (no cross-file resolution), so
+  // there is no reason for this path to be weaker than the data-owner check.
   const newNameLower = newName.toLowerCase();
   const collision = members.find(
     (m) =>
       m.kind === SymbolKind.Method &&
       m.id !== methodSymbol.id &&
       m.name.toLowerCase() === newNameLower &&
-      doesSignatureMatch(m, newName, signature),
+      (doesSignatureMatch(m, newName, signature) ||
+        haveEquivalentParameterTypes(methodSymbol, m)),
   );
   if (collision) {
     return {
@@ -477,8 +475,13 @@ export async function resolveMethodRename(
     // so we must decline rather than emit a declaration-only partial edit.
     let family: {
       familyFqns?: string[];
-      overrideSites?: Array<{ typeFqn: string; fileUri: string }>;
+      overrideSites?: Array<{
+        typeFqn: string;
+        fileUri: string;
+        signature?: string[];
+      }>;
       targetArityAmbiguous?: boolean;
+      unrelatedTypeFqns?: string[];
     };
     try {
       family = await port.resolveMethodRenameFamily({
@@ -498,6 +501,7 @@ export async function resolveMethodRename(
     const familyFqns = new Set<string>(family?.familyFqns ?? [declaringType]);
     const overrideSites = family?.overrideSites ?? [];
     const familyArityAmbiguous = family?.targetArityAmbiguous === true;
+    const unrelatedFqns = new Set<string>(family?.unrelatedTypeFqns ?? []);
 
     // Stage 5b: candidate discovery — ALL stored docs (no raw-text prefilter),
     // same correctness rationale as resolveFieldRename.
@@ -573,7 +577,7 @@ export async function resolveMethodRename(
           candidate.uri,
           methodTarget,
           declaringType,
-          { familyFqns, familyArityAmbiguous },
+          { familyFqns, familyArityAmbiguous, unrelatedFqns },
         );
         for (const occ of occurrences) {
           allOccurrences.push({ uri: occ.uri, range: occ.identifierRange });
@@ -620,7 +624,7 @@ export async function resolveMethodRename(
           parsed as never,
           target.name,
           site.typeFqn,
-          signature,
+          site.signature ?? signature,
         );
         if (range) {
           allOccurrences.push({ uri: site.fileUri, range });

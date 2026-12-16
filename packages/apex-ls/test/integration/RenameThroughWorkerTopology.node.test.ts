@@ -1687,15 +1687,106 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       expect(edit!.changes![OUTER_TWO_URI]).toBeUndefined();
     }, 120_000);
 
-    // NOTE (W-23631087 re-review, P2): the OWNING-FQN disambiguation inside
-    // fieldDeclarationRangeFromParse is covered deterministically by a unit test
-    // (test/unit/fieldDeclarationRangeFromParse.node.test.ts). An end-to-end
-    // same-leaf topology test is intentionally NOT added here: when two nested
-    // types in ONE file share both a leaf name AND a field name, the UPSTREAM
-    // cursor→containing-type resolution (shared graph infra) resolves to the
-    // FIRST same-named type regardless of cursor position, so the helper receives
-    // an already-wrong declaringType. That upstream limitation is out of scope
-    // for this field-rename change and tracked separately.
+    // W-24093717: two nested types in ONE file share both a leaf name and a
+    // field name (not compilable Apex, but accepted by the parser), so their
+    // members get identical symbol ids. The cursor position, not declaration
+    // order, must pick the type. Run with both declaration orders and a cursor
+    // in the SECOND-declared type's field, which previously resolved to the
+    // first type's field.
+    it("renames the cursor's same-leaf nested field, in both declaration orders (W-24093717)", async () => {
+      const leafBlock = (outer: string, method: string) =>
+        `    public class ${outer} {
+        public class Leaf {
+            public Integer total;
+            public void ${method}() { total = 1; }
+        }
+    }`;
+      const FWD_URI = 'file:///test/SameLeafFwd.cls';
+      const FWD_SRC = `public class SameLeafFwd {
+${leafBlock('Wrapper', 'f')}
+${leafBlock('Other', 'g')}
+}`;
+      const REV_URI = 'file:///test/SameLeafRev.cls';
+      const REV_SRC = `public class SameLeafRev {
+${leafBlock('Other', 'g')}
+${leafBlock('Wrapper', 'f')}
+}`;
+      const LEAF_SOURCES: Record<string, string> = {
+        [FWD_URI]: FWD_SRC,
+        [REV_URI]: REV_SRC,
+      };
+      // 0-based: first block `total` decl line 3 / usage 4; second block 9 / 10.
+      const SECOND_LINES = [9, 10];
+      const FIELD_COLUMN = 28;
+
+      const program = Effect.gen(function* () {
+        const topology = yield* initializeTopology({
+          poolSize: 1,
+          enableResourceLoader: true,
+          logger,
+          logLevel: LOG_LEVEL,
+          compilationPoolSize: COMPILATION_POOL_SIZE,
+          compilationConcurrency: 1,
+          workerLayerFactory,
+        });
+        const dispatcher = makeWorkerDispatcher(
+          topology,
+          logger,
+          (uri) => LEAF_SOURCES[uri],
+        );
+        wireProductionMediator(topology, dispatcher, logger);
+        yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+        for (const uri of [FWD_URI, REV_URI]) {
+          yield* Effect.promise(() =>
+            dispatcher.dispatch('documentOpen', {
+              document: {
+                uri,
+                languageId: 'apex',
+                version: 1,
+                getText: () => LEAF_SOURCES[uri],
+              },
+              textDocument: { uri },
+              text: LEAF_SOURCES[uri],
+            }),
+          );
+        }
+
+        const renameAt = (uri: string) =>
+          Effect.promise(() =>
+            dispatcher.dispatch('rename', {
+              textDocument: { uri },
+              position: { line: SECOND_LINES[0], character: FIELD_COLUMN },
+              newName: 'amount',
+              content: LEAF_SOURCES[uri],
+            }),
+          );
+        const fwd = yield* renameAt(FWD_URI);
+        const rev = yield* renameAt(REV_URI);
+        return { fwd, rev };
+      }).pipe(Effect.scoped);
+
+      const { fwd, rev } = await Effect.runPromise(program);
+      logger.debug(`[rename-field:same-leaf] ${JSON.stringify({ fwd, rev })}`);
+
+      for (const [uri, result] of [
+        [FWD_URI, fwd],
+        [REV_URI, rev],
+      ] as const) {
+        const edit = result as {
+          changes?: Record<string, Array<{ range: any; newText: string }>>;
+          error?: { message: string };
+        } | null;
+        // Never a wrong edit: whatever is returned may only touch the cursor
+        // type's own lines (the second-declared block).
+        const lines = (edit?.changes?.[uri] ?? [])
+          .map((e) => e.range.start.line)
+          .sort((a, b) => a - b);
+        expect(lines.every((l) => SECOND_LINES.includes(l))).toBe(true);
+        // And it must actually rename that type's field (declaration + usage).
+        expect(lines).toEqual(SECOND_LINES);
+      }
+    }, 120_000);
 
     // W-23631084 P1: an IN-FILE-resolvable static qualifier (`Account.total`
     // inside a NESTED class of `Account`) must be renamed end-to-end without a
@@ -2827,6 +2918,57 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       const errResult = result as { error: { code: number; message: string } };
       expect(errResult.error.code).toBe(-32600);
       expect(errResult.error.message).toContain('amount');
+      expect(result).not.toHaveProperty('changes');
+    }, 120_000);
+
+    // W-24133328: METHOD analogue of the test above. The same-signature
+    // collision must still be detected locally when the data-owner conflict
+    // query is unavailable (the declaring type was never stored).
+    it('declines a same-signature method collision when the conflict query is unavailable (W-24133328)', async () => {
+      const UNSTORED_URI = 'file:///test/UnstoredMethodConflict.cls';
+      const UNSTORED_SRC = `public class UnstoredMethodConflict {
+    public void alpha(Integer a) { }
+    public void beta(Integer a) { }
+}`;
+
+      const program = Effect.gen(function* () {
+        const topology = yield* initializeTopology({
+          poolSize: 1,
+          enableResourceLoader: true,
+          logger,
+          logLevel: LOG_LEVEL,
+          compilationPoolSize: COMPILATION_POOL_SIZE,
+          compilationConcurrency: 1,
+          workerLayerFactory,
+        });
+        const dispatcher = makeWorkerDispatcher(topology, logger, (uri) =>
+          uri === UNSTORED_URI ? UNSTORED_SRC : CONFLICT_SOURCES[uri],
+        );
+        wireProductionMediator(topology, dispatcher, logger);
+        yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+        // Deliberately do NOT documentOpen UNSTORED_URI (see the field test).
+        const result = yield* Effect.promise(() =>
+          dispatcher.dispatch('rename', {
+            textDocument: { uri: UNSTORED_URI },
+            position: { line: 1, character: 18 }, // inside `alpha`
+            newName: 'beta',
+            content: UNSTORED_SRC,
+          }),
+        );
+        return { result };
+      }).pipe(Effect.scoped);
+
+      const { result } = await Effect.runPromise(program);
+      logger.debug(
+        `[rename-method:unstored-same-signature-collision] ${JSON.stringify(result)}`,
+      );
+
+      expect(result).not.toBeNull();
+      expect(result).toHaveProperty('error');
+      const errResult = result as { error: { code: number; message: string } };
+      expect(errResult.error.code).toBe(-32600);
+      expect(errResult.error.message).toContain('same signature');
       expect(result).not.toHaveProperty('changes');
     }, 120_000);
   });
