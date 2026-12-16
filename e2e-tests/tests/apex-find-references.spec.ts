@@ -107,12 +107,14 @@ test.describe('Apex Find All References', () => {
     apexEditor,
   }) => {
     await test.step('Open only the declaring file and wait for the language server', async () => {
-      // Deliberately no waitForWorkspaceReady(): the request itself triggers
-      // the workspace load (or joins the one in flight) and waits for it,
-      // bounded, so one request is deterministic whether the load is still
-      // running or already finished.
+      // The request itself triggers the workspace load (or joins the one in
+      // flight) and waits for it, bounded, so one request is deterministic
+      // whether the load is still running or already finished. Wait only for
+      // the client to start: a Shift+F12 before its providers are registered
+      // sends no request at all.
       await apexEditor.openFile('FindRefsTarget.cls');
       await apexEditor.waitForLanguageServerReady();
+      await apexEditor.waitForLanguageClientStarted();
     });
 
     await test.step('Find references once, from the method declaration', async () => {

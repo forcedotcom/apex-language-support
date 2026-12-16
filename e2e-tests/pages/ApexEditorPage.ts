@@ -148,6 +148,21 @@ export class ApexEditorPage extends BasePage {
   }
 
   /**
+   * Wait until the language client has started (status reaches "Apex-LS-TS
+   * Server Ready"), so its providers are registered.
+   *
+   * {@link waitForLanguageServerReady} can return while the status still says
+   * "Starting Apex-LS-TS Server": its best-effort check accepts the editor's
+   * plain "Apex" language label. A Shift+F12 pressed then is a no-op (no
+   * references provider yet, so no request is sent). With on-demand workspace
+   * loading (the e2e default) this ready state does not imply a workspace load
+   * has run; use it for cold-workspace tests that must not wait for one.
+   */
+  async waitForLanguageClientStarted(): Promise<void> {
+    await waitForWorkspaceIngestion(this.page, { strict: true });
+  }
+
+  /**
    * Wait for full workspace ingestion to complete (status bar reaches the
    * "Apex-LS-TS Server Ready" state), which is when cross-file symbol
    * resolution becomes available.
