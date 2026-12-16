@@ -633,8 +633,8 @@ importers:
   packages/apex-parser-ast:
     dependencies:
       '@apexdevtools/apex-parser':
-        specifier: 5.2.0
-        version: 5.2.0
+        specifier: 5.3.0
+        version: 5.3.0
       '@protobuf-ts/runtime':
         specifier: ^2.9.4
         version: 2.11.1
@@ -689,8 +689,8 @@ importers:
   packages/lsp-compliant-services:
     dependencies:
       '@apexdevtools/apex-parser':
-        specifier: 5.2.0
-        version: 5.2.0
+        specifier: 5.3.0
+        version: 5.3.0
       '@salesforce/apex-lsp-parser-ast':
         specifier: workspace:*
         version: link:../apex-parser-ast
@@ -737,8 +737,8 @@ packages:
   '@actions/io@3.0.2':
     resolution: {integrity: sha512-nRBchcMM+QK1pdjO7/idu86rbJI5YHUKCvKs0KxnSYbVe3F51UfGxuZX4Qy/fWlp6l7gWFwIkrOzN+oUK03kfw==}
 
-  '@apexdevtools/apex-parser@5.2.0':
-    resolution: {integrity: sha512-6OwE46CAi6Y8q1Wz1k5dMrQR/awPqI4ryXcgYZaVx4tMUbfv4+n2ezUF7Tm0EOypXleuPwKqaZuDxlP486HXlA==}
+  '@apexdevtools/apex-parser@5.3.0':
+    resolution: {integrity: sha512-+5AjYajC/C1ch46BjGi4rTov/EcmEeEjzmSaXmb847G7myy9xk4ATYwRpCBPUIMPQkzjVpimDt7dZ/q5o3LcBw==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
     bundledDependencies:
       - antlr4
@@ -1494,6 +1494,7 @@ packages:
   '@koa/router@15.7.0':
     resolution: {integrity: sha512-WaAlk4TOl/O0rhTpOR0l052gz03syPMmI6Pe2gd7v3ubjfv5UcSGcnb0Y/J5NNC/ln+5FiUqPJTc/a15I+XqAA==}
     engines: {node: '>= 20'}
+    deprecated: 'Security: before 15.7.2, middleware added with router.use() (such as an auth check) can be skipped by a router prefix, a route path, or the case or percent-encoding of a request, and a nested router ignores its host option. Upgrade to 15.7.2 or later: https://github.com/koajs/router/security/advisories'
     peerDependencies:
       koa: ^2.0.0 || ^3.0.0
 
@@ -6674,7 +6675,7 @@ snapshots:
 
   '@actions/io@3.0.2': {}
 
-  '@apexdevtools/apex-parser@5.2.0': {}
+  '@apexdevtools/apex-parser@5.3.0': {}
 
   '@asamuzakjp/css-color@3.2.0':
     dependencies:
