@@ -4659,11 +4659,13 @@ export const workerHandlers = {
                 // cross-file edges then fail to bind and find-references on a
                 // usage of this type returns []. getFileUri() preserves scheme.
                 const canonicalUri = st.getFileUri();
+                // Ingest-only: the pool adds this table for cross-file edges and
+                // never scans or writes it back, so `occurrenceReferences` is
+                // omitted (see resolveDependentUris.serializeSymbolTable).
                 entries[canonicalUri] = cloneForWire({
                   symbols: st.getAllSymbols(),
                   references: st.getAllReferences(),
                   hierarchicalReferences: st.getAllHierarchicalReferences(),
-                  occurrenceReferences: st.getOccurrenceReferences(),
                   metadata: st.getMetadata(),
                   fileUri: canonicalUri,
                 });
@@ -4754,11 +4756,11 @@ export const workerHandlers = {
                 sm.getSymbolTableForFile(uri),
               );
               if (st) {
+                // Ingest-only (same as ResolveDepUris): no occurrenceReferences.
                 entries[uri] = cloneForWire({
                   symbols: st.getAllSymbols(),
                   references: st.getAllReferences(),
                   hierarchicalReferences: st.getAllHierarchicalReferences(),
-                  occurrenceReferences: st.getOccurrenceReferences(),
                   metadata: st.getMetadata(),
                   fileUri: st.getFileUri(),
                 });
