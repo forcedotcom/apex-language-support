@@ -41,7 +41,7 @@ const compile = (collectBodyOccurrences?: boolean) => {
 };
 
 const names = (table: SymbolTable): string[] =>
-  table.getAllReferences().map((r) => r.name);
+  table.getOccurrenceReferences().map((r) => r.name);
 
 describe('CompilationOptions.collectBodyOccurrences', () => {
   it('defaults to running the body pass', () => {
@@ -56,6 +56,7 @@ describe('CompilationOptions.collectBodyOccurrences', () => {
     expect(off).not.toContain('compute');
     expect(off).not.toContain('save');
     expect(names(compile(true).table).length).toBeGreaterThan(off.length);
+    expect(off).toEqual([]);
   });
 
   it('leaves symbols and errors identical either way', () => {

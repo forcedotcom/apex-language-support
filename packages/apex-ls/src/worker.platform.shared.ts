@@ -2875,6 +2875,7 @@ export function writeBackEnrichedSymbols(
           symbols: symbolTable.getAllSymbols(),
           references: symbolTable.getAllReferences(),
           hierarchicalReferences: symbolTable.getAllHierarchicalReferences(),
+          occurrenceReferences: symbolTable.getOccurrenceReferences(),
           metadata: symbolTable.getMetadata(),
           fileUri: symbolTable.getFileUri(),
         });
@@ -3981,6 +3982,7 @@ export const workerHandlers = {
                 symbols: st.getAllSymbols(),
                 references: st.getAllReferences(),
                 hierarchicalReferences: st.getAllHierarchicalReferences(),
+                occurrenceReferences: st.getOccurrenceReferences(),
                 metadata: st.getMetadata(),
                 fileUri: st.getFileUri(),
               });
@@ -4641,6 +4643,7 @@ export const workerHandlers = {
                   symbols: st.getAllSymbols(),
                   references: st.getAllReferences(),
                   hierarchicalReferences: st.getAllHierarchicalReferences(),
+                  occurrenceReferences: st.getOccurrenceReferences(),
                   metadata: st.getMetadata(),
                   fileUri: canonicalUri,
                 });
@@ -4735,6 +4738,7 @@ export const workerHandlers = {
                   symbols: st.getAllSymbols(),
                   references: st.getAllReferences(),
                   hierarchicalReferences: st.getAllHierarchicalReferences(),
+                  occurrenceReferences: st.getOccurrenceReferences(),
                   metadata: st.getMetadata(),
                   fileUri: st.getFileUri(),
                 });

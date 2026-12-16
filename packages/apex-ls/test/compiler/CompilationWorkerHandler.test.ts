@@ -66,6 +66,36 @@ describe('CompilationWorkerHandler', () => {
     ).toBe(true);
   });
 
+  it('ships method-body occurrence references apart from references', async () => {
+    const handlers = createCompilationWorkerHandlers();
+    const result = await Effect.runPromise(
+      handlers.CompileApexFile(
+        new CompileApexFile({
+          uri: URI,
+          content:
+            'public class WorkerFixture { public void run() { Target.compute(1); } }',
+          languageId: 'apex',
+          version: 1,
+          detailLevel: 'public-api',
+          collectReferences: true,
+        }),
+      ),
+    );
+
+    const decoded = Schema.decodeSync(CompileApexFileSuccess)(result);
+    const names = (refs: ReadonlyArray<unknown> | undefined) =>
+      (refs ?? []).map((r) => (r as { name: string }).name);
+    expect(names(decoded.symbolTable.occurrenceReferences)).toContain(
+      'compute',
+    );
+    expect(names(decoded.symbolTable.references)).not.toContain('compute');
+    expect(
+      reconstructCompiledSymbolTable(decoded)
+        .getOccurrenceReferences()
+        .map((r) => r.name),
+    ).toContain('compute');
+  });
+
   it('compiles private declarations for interactive documents', async () => {
     const handlers = createCompilationWorkerHandlers();
     const result = await Effect.runPromise(

@@ -166,18 +166,35 @@ const referenceKey = (ref: SymbolReference): string => {
   return `${ref.name}|${ref.context}|${r.startLine}:${r.startColumn}-${r.endLine}:${r.endColumn}`;
 };
 
-/** Add `source`'s references that `target` does not already hold. */
-const mergeMissingReferences = (
-  target: SymbolTable,
-  source: SymbolTable,
+/**
+ * Record the method-body call sites a declaration-level (Visibility) table
+ * does not already hold as that table's occurrence references.
+ *
+ * Qualified calls such as `T.m()` / `t.m()` in bodies are owned by
+ * BlockContentListener, which at full detail also adds locals and scopes. Run
+ * it references-only into a scratch table and keep the references the main
+ * list lacks, so find-references sees every parser-collected call site while
+ * the main reference list (reverse index, cross-file resolution, hover, wire
+ * payloads for other features) stays declaration-level.
+ */
+const collectBodyOccurrences = (
+  table: SymbolTable,
+  parseTree: RawParseTree,
+  fileName: string,
 ): void => {
-  const held = new Set(target.getAllReferences().map(referenceKey));
-  for (const ref of source.getAllReferences()) {
+  const scratch = new SymbolTable();
+  const listener = new BlockContentListener(scratch, { referencesOnly: true });
+  listener.setCurrentFileUri(fileName);
+  walkRoot(listener, parseTree);
+  const held = new Set(table.getAllReferences().map(referenceKey));
+  const occurrences: SymbolReference[] = [];
+  for (const ref of scratch.getAllReferences()) {
     const key = referenceKey(ref);
     if (held.has(key)) continue;
     held.add(key);
-    target.addTypeReference(ref);
+    occurrences.push(ref);
   }
+  table.setOccurrenceReferences(occurrences);
 };
 
 export class CompilerService {
@@ -309,25 +326,13 @@ export class CompilerService {
         // Walk parse tree again to collect references
         walkRoot(referenceCollector, parseTree);
 
-        // Declaration-level (Visibility) tables carry no method-body
-        // references the whole-tree pass above misses (qualified calls such
-        // as `T.m()` / `t.m()`): those are owned by BlockContentListener,
-        // which at full detail also adds locals and scopes. Run it
-        // references-only into a scratch table and merge the references the
-        // table does not already hold, so a public-api table records every
-        // parser-collected call site (find-references reads them) without
-        // gaining body symbols or duplicate references.
+        // Declaration-level (Visibility) tables keep method-body call sites
+        // in separate occurrence storage (see collectBodyOccurrences).
         if (
           listener instanceof VisibilitySymbolListener &&
           options.collectBodyOccurrences !== false
         ) {
-          const scratch = new SymbolTable();
-          const bodyReferences = new BlockContentListener(scratch, {
-            referencesOnly: true,
-          });
-          bodyReferences.setCurrentFileUri(fileName);
-          walkRoot(bodyReferences, parseTree);
-          mergeMissingReferences(symbolTable, scratch);
+          collectBodyOccurrences(symbolTable, parseTree, fileName);
         }
 
         // Optionally resolve references
@@ -786,6 +791,15 @@ export class CompilerService {
 
         // Walk parse tree again to collect references
         walkRoot(referenceCollector, parseTree);
+
+        // Full detail records body call sites in the main reference list, so
+        // any occurrence references from an earlier declaration-level
+        // compile are redundant. Below full, re-derive them from this parse.
+        if (highestLayer === 'full') {
+          symbolTable.setOccurrenceReferences([]);
+        } else if (options.collectBodyOccurrences !== false) {
+          collectBodyOccurrences(symbolTable, parseTree, fileName);
+        }
 
         // Optionally resolve references
         if (resolveReferences) {

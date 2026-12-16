@@ -21,6 +21,7 @@ import {
   SymbolTable,
   type SerializedSymbolTableData,
 } from '../../src/types/symbol';
+import type { SymbolReference } from '../../src/types/symbolReference';
 
 /**
  * Blast radius of the references-only body pass (`collectBodyOccurrences`)
@@ -141,6 +142,13 @@ interface WireTable extends SerializedSymbolTableData {
   fileUri: string;
 }
 
+const occurrenceFields = (
+  table: SymbolTable,
+): { occurrenceReferences?: SymbolReference[] } =>
+  typeof table.getOccurrenceReferences === 'function'
+    ? { occurrenceReferences: table.getOccurrenceReferences() }
+    : {};
+
 const compileAll = (
   corpus: Source[],
   bodyOccurrences: boolean,
@@ -164,8 +172,10 @@ const compileAll = (
       documentVersion: 1,
       hasErrors: result.errors.length > 0,
     } as never);
-    // Same shape as CompilationWorkerHandler's wire table.
+    // Same shape as CompilationWorkerHandler's wire table. Occurrence
+    // references travel with it when the table has them (absent on main).
     wire.push({
+      ...occurrenceFields(table),
       symbols: table.getAllSymbols(),
       references: table.getAllReferences(),
       hierarchicalReferences: table.getAllHierarchicalReferences(),
@@ -239,6 +249,8 @@ const runVariant = async (
     compileTimes.push(performance.now() - t0);
   }
   const wire = tables.map((t) => JSON.stringify(t));
+  // Main references only: the graph-facing list. Occurrence references ride
+  // the wire (counted in wireBytes) but never enter the graph.
   const totalReferences = tables.reduce((n, t) => n + t.references.length, 0);
 
   const loadTimes: number[] = [];

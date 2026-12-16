@@ -46,6 +46,7 @@ export interface SerializedSymbolTableEntry {
   symbols: ApexSymbol[];
   references: SymbolReference[];
   hierarchicalReferences: HierarchicalReference[];
+  occurrenceReferences: SymbolReference[];
   metadata: SymbolTableMetadata;
   fileUri: string;
 }
@@ -114,6 +115,7 @@ function serializeSymbolTable(st: SymbolTable): SerializedSymbolTableEntry {
     symbols: st.getAllSymbols(),
     references: st.getAllReferences(),
     hierarchicalReferences: st.getAllHierarchicalReferences(),
+    occurrenceReferences: st.getOccurrenceReferences(),
     metadata: st.getMetadata(),
     fileUri: st.getFileUri(),
   };

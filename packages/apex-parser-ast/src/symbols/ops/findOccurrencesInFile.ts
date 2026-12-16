@@ -173,7 +173,10 @@ export function findOccurrencesInFile(
   const allowedContexts = new Set(contextsForKind(target.kind));
 
   const byPosition = new Map<string, OccurrenceMatch>();
-  for (const ref of flattenReferences(table.getAllReferences())) {
+  for (const ref of flattenReferences([
+    ...table.getAllReferences(),
+    ...table.getOccurrenceReferences(),
+  ])) {
     if (!allowedContexts.has(ref.context)) continue;
     // Match the reference's OWN name against the target leaf, not its leaf-of.
     // A qualified call `Svc.DoThing()` produces both a top-level reference named
