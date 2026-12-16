@@ -117,8 +117,8 @@ The capabilities system (from `@salesforce/apex-lsp-shared`) provides platform-a
 
 ### Server Modes
 
-- **Production Mode**: Conservative, production-ready feature set with full text document sync. Separate sets for web (`PRODUCTION_WEB_CAPABILITIES`, includes hover, definition, references, folding ranges) and desktop (`PRODUCTION_DESKTOP_CAPABILITIES`: document symbols, code lens, execute command, semantic tokens). Completion, diagnostics, and rename are not advertised.
-- **Development Mode**: Extends the production web set with completion, diagnostics, rename, implementation, code actions, and custom Apex capabilities. Also uses full text document sync.
+- **Production Mode**: Conservative, production-ready feature set with full text document sync. Separate sets for web (`PRODUCTION_WEB_CAPABILITIES`, includes hover, definition, references, rename, folding ranges) and desktop (`PRODUCTION_DESKTOP_CAPABILITIES`: document symbols, code lens, execute command, semantic tokens). Completion and diagnostics are not advertised.
+- **Development Mode**: Extends the production web set with completion, diagnostics, implementation, code actions, and custom Apex capabilities. Also uses full text document sync.
 
 ### Usage
 

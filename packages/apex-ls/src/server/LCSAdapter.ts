@@ -1892,8 +1892,6 @@ export class LCSAdapter {
     // renameProvider must be in the initial response for the Rename Symbol (F2)
     // UI to appear — like references/codeAction, VS Code gates the UI on the
     // advertised capability and does not honor dynamic registration for it.
-    // Only set in the development profile, so rename stays dev-only until
-    // production enablement.
     if (allCapabilities.renameProvider) {
       staticCapabilities.renameProvider = allCapabilities.renameProvider;
     }
