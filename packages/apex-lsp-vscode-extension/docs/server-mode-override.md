@@ -13,9 +13,9 @@ Set the `APEX_LS_MODE` environment variable to one of the following values:
 - `production` - Forces production mode
 - `development` - Forces development mode
 
-### 2. Workspace Settings
+### 2. User or Workspace Settings
 
-Add the following to your `.vscode/settings.json` or workspace settings:
+Add the following to your user settings, `.vscode/settings.json`, or workspace settings:
 
 ```json
 {
@@ -32,7 +32,7 @@ The server will automatically detect the VS Code extension mode (Development/Tes
 The server determines its mode using the following priority order:
 
 1. **APEX_LS_MODE environment variable** (highest priority)
-2. **Workspace settings** (`apex.environment.serverMode`)
+2. **Explicit user or workspace settings** (`apex.environment.serverMode`; the contributed default is not treated as an explicit value)
 3. **Extension mode** (Development/Test → 'development', Production → 'production')
 
 ## Examples
@@ -79,9 +79,9 @@ This is the recommended approach for:
 
 ## Implementation Details
 
-The server mode is determined on the **extension side** using the priority order above. The determined mode is then passed to the language server via initialization options (`initializationOptions.apex.environment.serverMode`). 
+The server mode is determined on the **extension side** (`determineServerMode` in `src/utils/serverUtils.ts`) using the priority order above when the language server starts. The determined mode is then passed to the language server via initialization options (`initializationOptions.apex.environment.serverMode`) and is kept for the lifetime of that server; restart the language server after changing the mode.
 
-The language server trusts the mode provided by the extension and does not perform its own environment variable checks. This ensures a single, predictable source of truth for mode determination.
+On desktop, the extension also sets `APEX_LS_MODE` to the resolved mode in the server child process environment. The server uses the initialization options to select its mode during the initialize request; on later configuration changes it ignores `apex.environment.serverMode` whenever a valid `APEX_LS_MODE` is set in its environment.
 
 The server logs which mode is being used during the initialize request for transparency.
 

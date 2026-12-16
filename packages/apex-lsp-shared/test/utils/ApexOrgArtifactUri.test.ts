@@ -6,9 +6,16 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import { createApexOrgArtifactUri } from '../../src/utils/ApexOrgArtifactUri';
+import {
+  APEX_ORG_ARTIFACT_SCHEME,
+  createApexOrgArtifactUri,
+} from '../../src/utils/ApexOrgArtifactUri';
 
 describe('createApexOrgArtifactUri', () => {
+  it('exports the org-artifact URI scheme', () => {
+    expect(APEX_ORG_ARTIFACT_SCHEME).toBe('apex-org-artifact');
+  });
+
   it('constructs canonical class and trigger URIs', () => {
     expect(
       createApexOrgArtifactUri('apex-class', 'Billing.RemoteService'),

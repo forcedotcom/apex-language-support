@@ -20,6 +20,7 @@ import * as RpcClient from 'effect/rpc/RpcClient';
 import * as RpcWorker from 'effect/rpc/RpcWorker';
 import { Duration, Effect, Layer, Match, Scope } from 'effect';
 import {
+  APEX_ORG_ARTIFACT_SCHEME,
   WorkerInit,
   PingWorker,
   WorkerRemoteStdlibWarmup,
@@ -1235,9 +1236,29 @@ function createDispatcher(
           );
           return stored as WorkerDispatchResult<T>;
         }
-        return callbacks.sendToDataOwner(compileMsg) as Promise<
-          WorkerDispatchResult<T>
-        >;
+        const compileResult = (await callbacks.sendToDataOwner(compileMsg)) as
+          | {
+              compiledCount?: number;
+            }
+          | undefined;
+        const documentUri =
+          (params as DocumentEventParams).document?.uri ??
+          (params as DocumentEventParams).textDocument?.uri ??
+          '';
+        if (
+          (compileResult?.compiledCount ?? 0) > 0 &&
+          documentUri.startsWith(`${APEX_ORG_ARTIFACT_SCHEME}:`)
+        ) {
+          callbacks.invalidateSemanticDiagnostics?.({
+            // An installed org artifact is shared semantic graph state. Its
+            // consumers may be different observed documents, so it needs the
+            // same workspace-wide invalidation as SObject installation.
+            uri: 'apex://workspace-semantic-graph',
+            documentVersion: -1,
+            reason: 'artifact-installation',
+          });
+        }
+        return compileResult as WorkerDispatchResult<T>;
       }
 
       if (FILE_OPERATION_TYPES.has(type)) {

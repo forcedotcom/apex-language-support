@@ -54,6 +54,7 @@ import {
   updateApexServerStatusStarting,
   updateApexServerStatusStopped,
   updateApexDocumentSemanticStatus,
+  clearApexDocumentSemanticStatusState,
 } from './status-bar';
 import {
   detectEnvironment,
@@ -565,6 +566,7 @@ export const createAndStartClient = async (
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
 ): Promise<void> => {
   if (clientState) return;
+  clearApexDocumentSemanticStatusState();
   setStartingFlag(true);
   updateApexServerStatusStarting();
   try {

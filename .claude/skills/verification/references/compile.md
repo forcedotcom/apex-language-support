@@ -6,7 +6,7 @@ description: Compilation commands; TS4023 and TS1261 fixes
 
 `npm run compile` will re-compile all the packages.
 
-`npm run compile -w <path to package>` to compile a single package (can be useful, but it must pass at the repo level to consider compile step complete )
+`pnpm --filter <package-name> run compile` to compile a single package (can be useful, but it must pass at the repo level to consider compile step complete )
 
 ## TypeScript errors (use skills)
 
@@ -18,7 +18,7 @@ description: Compilation commands; TS4023 and TS1261 fixes
 
 ### TS1205
 
-"Re-exporting a type when `--isolatedModules` is provided requires using `export type`." `tsconfig.common.json` sets `isolatedModules: true`. Fix: change `export { Foo }` → `export type { Foo }` (or inline `export { type Foo, Bar }`). Exception: packages accessing ambient `const enum` from external packages must override with `isolatedModules: false` in their local `tsconfig.json`.
+"Re-exporting a type when `--isolatedModules` is provided requires using `export type`." `tsconfig.base.json` sets `isolatedModules: true`. Fix: change `export { Foo }` → `export type { Foo }` (or inline `export { type Foo, Bar }`). Exception: packages accessing ambient `const enum` from external packages must override with `isolatedModules: false` in their local `tsconfig.json`.
 
 ### TS4023
 

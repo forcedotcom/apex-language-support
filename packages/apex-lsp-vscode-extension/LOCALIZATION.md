@@ -10,7 +10,8 @@ This extension supports localization for configuration settings, commands, and U
 ## Supported Languages
 
 - **English** (default) - `package.nls.json`
-- **Spanish** - `package.nls.es.json`
+
+No translated `package.nls.{locale}.json` files are currently shipped.
 
 ## Adding a New Language
 
@@ -24,7 +25,7 @@ To add support for a new language:
 
 ```json
 {
-  "configuration.apex-ls-ts.description": "Configuration du serveur de langage Apex (Typescript)",
+  "configuration.apex.title": "Serveur de langage Apex",
   "configuration.apex-ls-ts.enable.description": "Activer le serveur de langage Apex"
   // ... translate all other keys
 }
@@ -38,11 +39,13 @@ All configuration setting descriptions use keys with the pattern:
 
 - `configuration.apex-ls-ts.{setting}.description`
 
+The configuration section title uses `configuration.apex.title`.
+
 ### Commands
 
 Command titles use keys with the pattern:
 
-- `commands.apex.{command}.title`
+- `commands.{commandId}.title` (e.g., `commands.apex-ls-ts.restart.server.title`, `commands.apex.profiling.start.title`)
 
 ### Views and Containers
 
@@ -61,7 +64,7 @@ UI element titles use keys with the pattern:
 
 To test localization:
 
-1. Change your VS Code language setting to a supported language
+1. Change your VS Code language setting to a language with a translation file
 2. Restart VS Code
 3. Check that the configuration settings and commands show in the translated language
 

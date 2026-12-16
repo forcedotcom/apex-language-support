@@ -14,10 +14,12 @@ _Avoid_: enrichment worker, pool worker, lspRequest worker
 **Data-owner worker**:
 The single stateful worker that owns the authoritative workspace graph at
 public-api detail (declarations plus body references, no locals/scopes) plus raw
-file content, and never evicts. Serves find-references occurrences
-(`dataOwner:FindReferenceOccurrences`), rename candidates and symbol-fetch
-requests. All its work runs on one serial fiber (reads drained,
-then one write), so heavy compute must not run here. Log prefix
+file content, and never evicts. Serves symbol-fetch requests, find-references
+occurrences (`dataOwner:FindReferenceOccurrences`), rename candidates
+(`dataOwner:FindOccurrenceCandidates`), rename checks (`CheckMemberConflicts`,
+`ResolveMethodRenameFamily`), and graph-walk dependent discovery
+(`dataOwner:ResolveDependentUris`). All its work runs on one serial fiber
+(reads drained, then one write), so heavy compute must not run here. Log prefix
 `apex-worker-dataOwner`; assistance namespace `dataOwner:`.
 _Avoid_: graph owner, symbol store
 
@@ -26,15 +28,18 @@ The data-owner's single processing loop that handles queued read/write items one
 at a time. Any operation blocking it stalls every other data-owner request.
 
 **Coordinator**:
-The extension-host-side component that owns the request queue (priority +
-timeout), dispatches LSP requests to workers over the wire, and mediates
-assistance calls between workers and the LSP client. Runs in the extension host
-process (not a worker thread) and has disk access.
+The language server's main thread (`LCSAdapter`, `LSPQueueManager`, the
+worker dispatcher, `CoordinatorAssistanceMediator`, `ResourceLoaderProxy`). It
+owns the LSP connection and request queue (priority + timeout), dispatches LSP
+requests to workers over the wire, and mediates assistance calls between
+workers and the LSP client. On desktop it is the main thread of the server's
+own Node child process (launched over stdio by the extension); on web it is the
+server Web Worker. It never runs in the VS Code extension host.
 _Avoid_: host, dispatcher, mediator
 
 **Worker boundary**:
-The process/thread split between the coordinator (extension host process) and
-the workers (each on its own thread), crossed by message-port wire protocol.
+The thread split between the coordinator (the server's main thread) and the
+workers (each on its own thread), crossed by message-port wire protocol.
 Requests go coordinator→worker; assistance calls go worker→coordinator.
 
 **Log reachability (worker → output channel)**:
@@ -80,8 +85,11 @@ false negative would dangle a reference, so no prefilter.
 **Graph-walk discovery**:
 Finding callers via `findReferencesTo` over the reverse index. The index holds
 same-file body edges, eager supertype edges, and cross-file edges resolved on
-demand; body occurrences from public-api compiles are kept out of it. Not used
-for find-references.
+demand; body occurrences from public-api compiles are kept out of it
+(`resolveDependentUris`, served as `dataOwner:ResolveDependentUris`). Not used by
+find-references or rename; still used by go-to-implementation
+(`loadDependentsForReferences`) to load implementor and subtype tables into the
+request-pool worker.
 
 ## Reference resolution
 

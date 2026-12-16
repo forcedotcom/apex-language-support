@@ -22,6 +22,8 @@ import {
   WorkspaceBatchIngest,
   InstallSObjectArtifacts,
   UpdateSymbolSubset,
+  DispatchDocumentOpen,
+  CompileDocument,
 } from '@salesforce/apex-lsp-shared';
 import { makeWorkerDispatcher } from '../../src/server/WorkerCoordinator';
 import type { WorkerTopology } from '../../src/server/WorkerCoordinator';
@@ -248,6 +250,38 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       sourceWorkerId: 'test-worker',
     });
     expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it('invalidates the workspace after an accepted Apex org-artifact compile', async () => {
+    const logger = createSpyLogger();
+    const invalidate = vi.fn();
+    const { topology } = makeFakeTopology((message) => {
+      if (message instanceof DispatchDocumentOpen) return { accepted: true };
+      if (message instanceof CompileDocument) return { compiledCount: 1 };
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      undefined,
+      undefined,
+      invalidate,
+    );
+
+    await dispatcher.dispatch('documentOpen', {
+      document: {
+        uri: 'apex-org-artifact:/apex-class/remoteservice.cls',
+        languageId: 'apex',
+        version: 1,
+        getText: () => 'global class RemoteService {}',
+      },
+    });
+
+    expect(invalidate).toHaveBeenCalledWith({
+      uri: 'apex://workspace-semantic-graph',
+      documentVersion: -1,
+      reason: 'artifact-installation',
+    });
   });
 
   it('invalidates the workspace after deferred references drain or shared sObject installation', async () => {

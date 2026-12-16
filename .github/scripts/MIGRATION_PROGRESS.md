@@ -1,5 +1,7 @@
 # Migration Progress: Bash to Node.js Scripts
 
+> **Status (2026-12-14):** Historical. The TypeScript scripts listed here were removed in `ff7d8e52` when extension releases moved to the shared [`salesforcecli/github-workflows`](https://github.com/salesforcecli/github-workflows). `release-npm.yml` still calls them, so it fails if run. See [README.md](README.md) for the current scripts.
+
 ## Overview
 
 This document tracks the migration of bash scripts in GitHub workflows to TypeScript Node.js scripts for better maintainability, type safety, and reusability.

@@ -57,6 +57,7 @@ export const workspace = {
   })),
   openTextDocument: vi.fn(),
   onDidOpenTextDocument: vi.fn(() => new Disposable(() => {})),
+  onDidCloseTextDocument: vi.fn(() => new Disposable(() => {})),
   textDocuments: [] as unknown[],
 };
 

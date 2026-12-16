@@ -12,8 +12,8 @@ These baselines represent acceptable performance thresholds for common operation
 
 | Operation | Baseline | Threshold | Unit |
 |-----------|----------|-----------|------|
-| **Extension Activation** | 3000ms | ±20% | ms |
-| **LSP Initialization** | 2000ms | ±20% | ms |
+| **Extension Activation** | 3000ms | +20% | ms |
+| **LSP Initialization** | 2000ms | +20% | ms |
 
 **Notes:**
 - Extension activation includes loading the extension bundle and starting the LSP worker
@@ -23,11 +23,11 @@ These baselines represent acceptable performance thresholds for common operation
 
 | Operation | Baseline | Threshold | Unit |
 |-----------|----------|-----------|------|
-| **Outline Populate** | 1000ms | ±30% | ms |
-| **Hover Show** | 500ms | ±30% | ms |
-| **Go-to-Definition** | 500ms | ±30% | ms |
-| **Completion Trigger** | 800ms | ±30% | ms |
-| **Signature Help** | 600ms | ±30% | ms |
+| **Outline Populate** | 1000ms | +30% | ms |
+| **Hover Show** | 500ms | +30% | ms |
+| **Go-to-Definition** | 500ms | +30% | ms |
+| **Completion Trigger** | 800ms | +30% | ms |
+| **Signature Help** | 600ms | +30% | ms |
 
 **Notes:**
 - Baselines assume standard test file (~300 lines)
@@ -38,10 +38,10 @@ These baselines represent acceptable performance thresholds for common operation
 
 | Operation | Baseline | Threshold | Unit |
 |-----------|----------|-----------|------|
-| **File Open** | 500ms | ±30% | ms |
-| **File Save** | 300ms | ±30% | ms |
-| **Document Parse** | 1500ms | ±30% | ms |
-| **Document Update** | 500ms | ±30% | ms |
+| **File Open** | 500ms | +30% | ms |
+| **File Save** | 300ms | +30% | ms |
+| **Document Parse** | 1500ms | +30% | ms |
+| **Document Update** | 500ms | +30% | ms |
 
 **Notes:**
 - File operations include VS Code UI interactions
@@ -51,8 +51,8 @@ These baselines represent acceptable performance thresholds for common operation
 
 | Operation | Baseline | Threshold | Unit |
 |-----------|----------|-----------|------|
-| **Initial Memory** | 50MB | ±20% | MB |
-| **Peak Memory** | 200MB | ±30% | MB |
+| **Initial Memory** | 50MB | +20% | MB |
+| **Peak Memory** | 200MB | +30% | MB |
 
 **Notes:**
 - Memory baselines require desktop mode
@@ -103,7 +103,7 @@ test('should not leak memory', async ({ page, apexEditor }) => {
   await profiler.takeSnapshot(page);
 
   // Perform operations
-  await apexEditor.openFile('complex-class.cls');
+  await apexEditor.openFile('ComplexClass.cls');
   await profiler.takeSnapshot(page);
 
   // Force GC and take final snapshot
@@ -150,7 +150,7 @@ test('comprehensive performance test', async ({ page, apexEditor, outlineView, h
 
   // Benchmark file open
   benchmarker.start('file.open');
-  await apexEditor.openFile('complex-class.cls');
+  await apexEditor.openFile('ComplexClass.cls');
   benchmarker.end('file.open');
   await profiler.takeSnapshot(page);
 
@@ -250,7 +250,7 @@ Desktop mode provides:
 
 ```bash
 # Run performance tests in desktop mode
-npm run test:e2e:desktop
+pnpm run test:e2e:desktop
 ```
 
 ### 2. Warm Up Before Measuring
@@ -260,11 +260,11 @@ First operation is often slower due to cold start:
 ```typescript
 // Warm up
 await apexEditor.openFile('ApexClassExample.cls');
-await apexEditor.openFile('inheritance.cls');
+await apexEditor.openFile('AccountHandler.cls');
 
 // Now measure
 benchmarker.start('file.open');
-await apexEditor.openFile('complex-class.cls');
+await apexEditor.openFile('ComplexClass.cls');
 benchmarker.end('file.open');
 ```
 
@@ -367,10 +367,10 @@ Desktop mode (VS Code Electron) may reveal different performance characteristics
 
 ```bash
 # Web mode (VS Code Web in browser)
-npm run test:e2e:web:chromium
+pnpm run test:e2e:web:chromium
 
 # Desktop mode (actual VS Code Electron)
-npm run test:e2e:desktop
+pnpm run test:e2e:desktop
 
 # Compare results
 ```
@@ -382,8 +382,8 @@ Performance may degrade with larger files:
 ```typescript
 // Small/medium/complex samples currently in repo
 await benchmarkFile('ApexClassExample.cls');
-await benchmarkFile('inheritance.cls');
-await benchmarkFile('complex-class.cls');
+await benchmarkFile('AccountHandler.cls');
+await benchmarkFile('ComplexClass.cls');
 ```
 
 ### 5. Use Browser DevTools
@@ -391,7 +391,7 @@ await benchmarkFile('complex-class.cls');
 Debug performance in headed mode:
 
 ```bash
-npm run test:e2e:desktop:debug
+pnpm run test:e2e:desktop:debug
 ```
 
 Then use Chrome DevTools:

@@ -7,7 +7,7 @@ A Visual Studio Code extension providing comprehensive Apex language support pow
 ### Core Language Support
 
 - **Syntax Highlighting**: Full Apex, SOQL, and Anonymous Apex syntax highlighting
-- **Real-time Diagnostics**: Instant error detection and validation as you type
+- **Real-time Diagnostics**: Instant error detection and validation as you type (development mode)
 - **Code Intelligence**: Hover information, go-to-definition, find references, and more
 - **Document Symbols**: Quick navigation through class members and methods
 - **Code Lens**: Browser and desktop CodeLens support for anonymous Apex and Apex test commands
@@ -102,8 +102,8 @@ suppress that anchor. Register each server descriptor command ID the companion
 extension handles. The extension preserves the server-provided range, so callbacks
 own command and presentation details but not CodeLens placement. There is one
 callback for each descriptor; a later registration for the same descriptor
-replaces the earlier one. Callback failures are logged to the Apex
-Language Server output channel and suppress that lens.
+replaces the earlier one. Callback failures are logged to the "Apex
+Language Server Extension (Client)" output channel and suppress that lens.
 
 ```typescript
 import * as vscode from 'vscode';
@@ -171,12 +171,13 @@ Control the language server's operational mode and feature set.
 Sets the server's operational mode:
 
 - **`production`**: Optimized for performance with released features
-  - Enabled: document symbols, semantic tokens, CodeLens, and debugger command metadata
-  - Disabled: hover, completion resolve, will-save notifications
+  - Enabled on desktop: document symbols, semantic tokens, CodeLens, and debugger command metadata
+  - Enabled on web: the desktop set plus hover, go-to-definition, folding ranges, and find references
+  - Disabled: completion, diagnostics, code actions, rename, and will-save notifications
   - Full document sync for reliability
 - **`development`**: Full feature set with enhanced diagnostics
-  - Enabled: all features including hover and completion
-  - Incremental document sync for better performance
+  - Enabled: all features including hover, completion, diagnostics, references, rename, and code actions
+  - Full document sync (same as production)
 
 **Override**: Set `APEX_LS_MODE` environment variable to force a specific mode.
 
@@ -279,7 +280,7 @@ Control logging verbosity and output.
 #### `apex.logLevel`
 
 **Type**: `"error"` | `"warning"` | `"info"` | `"log"` | `"debug"`  
-**Default**: `"info"`
+**Default**: `"error"`
 
 Extension log level for the main extension process and all worker processes.
 
@@ -364,20 +365,6 @@ through this setting.
   ]
 }
 ```
-
----
-
-### Resource Loading
-
-Control how standard Apex library is loaded.
-
-#### `apex.resources.loadMode`
-
-**Type**: `"lazy"` | `"full"`  
-**Default**: `"lazy"`
-
-- **`lazy`**: Load standard library types on-demand
-- **`full`**: Load entire standard library at startup
 
 ---
 
@@ -495,6 +482,20 @@ Delay after yielding to prevent blocking the event loop.
 
 Number of files per batch when loading workspace.
 
+#### `apex.loadWorkspace.includeSfdxToolsCustomObjects`
+
+**Type**: `boolean`  
+**Default**: `false`
+
+Include `.sfdx/tools/sobjects/customObjects` stubs in the workspace scan.
+
+#### `apex.loadWorkspace.maxFileCount`
+
+**Type**: `number`  
+**Default**: (no limit)
+
+Maximum number of files to discover during workspace load. Applied only in development mode.
+
 ---
 
 ### Queue Processing
@@ -507,12 +508,12 @@ Fine-tune the LSP request queue for your workload.
 
 Maximum concurrent requests per priority level:
 
-- `CRITICAL`: `100` (reserved for future use)
-- `IMMEDIATE`: `50` (hover, completion, signature help)
-- `HIGH`: `50` (document open/save, pull diagnostics)
-- `NORMAL`: `25` (document changes, background compilation)
-- `LOW`: `10` (background indexing, references)
-- `BACKGROUND`: `5` (cleanup, statistics)
+- `CRITICAL`: `100` (reserved for internal system tasks)
+- `IMMEDIATE`: `50` (hover, completion, signature help, document close)
+- `HIGH`: `50` (document open, definition, document symbols, semantic tokens)
+- `NORMAL`: `25` (document changes and saves, diagnostics, references)
+- `LOW`: `10` (code actions, rename, CodeLens, folding ranges)
+- `BACKGROUND`: `5` (background enrichment)
 
 **Example**:
 
@@ -529,9 +530,9 @@ Maximum concurrent requests per priority level:
 #### `apex.queueProcessing.maxTotalConcurrency`
 
 **Type**: `number`  
-**Default**: (sum of all priority levels)
+**Default**: `9` on desktop, `4` on web
 
-Global limit on total concurrent requests across all priorities.
+Global limit on total concurrent requests across all priorities. When exceeded, only `NORMAL`, `LOW`, and `BACKGROUND` requests are held back.
 
 #### `apex.queueProcessing.yieldInterval`
 
@@ -599,6 +600,79 @@ Number of deferred references to process per batch.
 **Default**: `50`
 
 Number of references to process synchronously before deferring.
+
+#### `apex.deferredReferenceProcessing.enableCrossFileDeferral`
+
+**Type**: `boolean`  
+**Default**: `false`
+
+Enqueue cross-file type references for background resolution during workspace load instead of skipping them.
+
+---
+
+### Symbol Graph Pre-population
+
+#### `apex.symbolGraph.enabled`
+
+**Type**: `boolean`  
+**Default**: `true`
+
+Load the namespaces in `apex.symbolGraph.preloadNamespaces` into the symbol graph at server startup to reduce the first-file compilation penalty.
+
+#### `apex.symbolGraph.preloadNamespaces`
+
+**Type**: `string[]`  
+**Default**: `["Database", "System"]`
+
+Standard Apex namespaces to pre-populate. Use `"*"` to load all namespaces.
+
+---
+
+### Worker Threads (Experimental)
+
+Settings under `apex.experimental.workers` take effect on server restart.
+
+#### `apex.experimental.workers.enabled`
+
+**Type**: `boolean`  
+**Default**: `true`
+
+Run LSP processing on internal worker threads. When `false`, all processing happens on the language server's main thread.
+
+#### `apex.experimental.workers.lspRequest.poolSize`
+
+**Type**: `number` (1-14)  
+**Default**: `3`
+
+Number of LSP request workers. Clamped to the available CPUs minus 2 (2 on web).
+
+#### `apex.experimental.workers.dataOwner.concurrency`
+
+**Type**: `number` (1-50)  
+**Default**: `10`
+
+Maximum concurrent symbol update requests handled by the data owner worker.
+
+#### `apex.experimental.workers.compilation.poolSize`
+
+**Type**: `number` (1-14)  
+**Default**: `2`
+
+Number of compilation workers.
+
+#### `apex.experimental.workers.compilation.concurrency`
+
+**Type**: `number` (1-20)  
+**Default**: `1`
+
+Concurrent requests admitted per compilation worker. This does not add parsing threads; use `poolSize` for CPU parallelism.
+
+#### `apex.experimental.workers.resourceLoader.enabled`
+
+**Type**: `boolean`  
+**Default**: `true`
+
+Spawn a dedicated resource-loader worker for standard library loading.
 
 ---
 
@@ -676,41 +750,41 @@ Access commands via Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`).
 
 ### General Commands
 
-- **Apex: Restart Apex Language Server** (`apex-ls-ts.restart.server`)  
-  Restart the language server if unresponsive. Also available via status bar click.
+- **SFDX: Restart Apex-LS-TS Language Server** (`apex-ls-ts.restart.server`)  
+  Restart the language server if unresponsive. Also available by clicking the Apex server language status item.
 
-- **Apex: Show Aggregated Logs** (`apex.showAggregatedLogs`)  
+- **SFDX: Show All Apex Logs** (`apex.showAggregatedLogs`)  
   View combined logs from extension and language server.
 
-- **Apex: Show Queue State** (`apex-ls-ts.showQueueState`)  
+- **SFDX: Show Queue State Dashboard** (`apex-ls-ts.showQueueState`)  
   Display real-time queue state and processing statistics.
 
-- **Apex: Show Performance Settings** (`apex-ls-ts.showPerformanceSettings`)  
+- **SFDX: Show Performance Settings** (`apex-ls-ts.showPerformanceSettings`)  
   View current performance configuration.
 
-- **Apex: Show Dependency Graph** (`apex-ls-ts.showGraph`)  
+- **SFDX: Show Symbol Graph** (`apex-ls-ts.showGraph`)  
   Visualize type dependencies in the workspace.
 
 ### Log Level Commands
 
 Quickly change log verbosity without editing settings:
 
-- **Apex: Set Log Level to Error** (`apex-ls-ts.setLogLevel.error`)
-- **Apex: Set Log Level to Warning** (`apex-ls-ts.setLogLevel.warning`)
-- **Apex: Set Log Level to Info** (`apex-ls-ts.setLogLevel.info`)
-- **Apex: Set Log Level to Debug** (`apex-ls-ts.setLogLevel.debug`)
+- **SFDX: Set Apex-LS-TS Log Level: Error** (`apex-ls-ts.setLogLevel.error`)
+- **SFDX: Set Apex-LS-TS Log Level: Warning** (`apex-ls-ts.setLogLevel.warning`)
+- **SFDX: Set Apex-LS-TS Log Level: Info** (`apex-ls-ts.setLogLevel.info`)
+- **SFDX: Set Apex-LS-TS Log Level: Debug** (`apex-ls-ts.setLogLevel.debug`)
 
 ### Profiling Commands (Desktop Only)
 
 Interactive profiling control when `apex.environment.profilingMode` is `"interactive"`:
 
-- **Apex: Start Profiling** (`apex.profiling.start`)  
+- **SFDX: Start Performance Profiling** (`apex.profiling.start`)  
   Begin collecting profiling data.
 
-- **Apex: Stop Profiling** (`apex.profiling.stop`)  
+- **SFDX: Stop Performance Profiling** (`apex.profiling.stop`)  
   Stop profiling and save data to file.
 
-- **Apex: Profiling Status** (`apex.profiling.status`)  
+- **SFDX: Show Profiling Status** (`apex.profiling.status`)  
   Check if profiling is currently active.
 
 ---
@@ -719,7 +793,7 @@ Interactive profiling control when `apex.environment.profilingMode` is `"interac
 
 ### Apex Explorer
 
-The extension adds an **Apex Explorer** view in the Activity Bar for quick access to workspace insights and diagnostics.
+The extension contributes an **Apex-LS-TS Explorer** view container to the Activity Bar. No views are currently registered in it.
 
 ---
 
@@ -781,8 +855,8 @@ Then use **Apex: Start Profiling** and **Apex: Stop Profiling** commands to capt
 
 ### Language Server Not Starting
 
-1. **Check Output Panel**: View → Output → "Apex Language Server"
-2. **Restart Server**: Run "Apex: Restart Apex Language Server" command
+1. **Check Output Panel**: View → Output → "Apex Language Server Extension (Client)" or "Apex Language Server Extension (Worker/Server)"
+2. **Restart Server**: Run "SFDX: Restart Apex-LS-TS Language Server" command
 3. **Verify Files**: Ensure workspace contains `.cls`, `.trigger`, or `.apex` files
 4. **Check Conflicts**: Disable other Apex extensions
 
@@ -804,11 +878,10 @@ Then use **Apex: Start Profiling** and **Apex: Stop Profiling** commands to capt
 
 1. **Increase Heap Size**: `"apex.environment.jsHeapSizeGB": 4`
 2. **Reduce Concurrency**: Lower `apex.queueProcessing.maxConcurrency` values
-3. **Lazy Loading**: `"apex.resources.loadMode": "lazy"`
 
 ### Settings Not Applying
 
-1. Settings apply immediately (no restart needed)
+1. Most settings apply without a restart; `apex.environment.serverMode`, `apex.custom`, and `apex.experimental.workers.*` require restarting the language server
 2. Check for typos in `settings.json`
 3. Verify JSON syntax
 4. Use Command Palette: "Preferences: Open Settings (JSON)" to edit directly
@@ -817,7 +890,7 @@ Then use **Apex: Start Profiling** and **Apex: Stop Profiling** commands to capt
 
 If you see queue warnings in the status bar:
 
-1. **View Queue State**: Run "Apex: Show Queue State" command
+1. **View Queue State**: Run "SFDX: Show Queue State Dashboard" command
 2. **Increase Capacity**: Adjust `apex.scheduler.queueCapacity`
 3. **Increase Concurrency**: Raise `apex.queueProcessing.maxConcurrency`
 4. **Check Logs**: Enable performance logs to identify slow operations

@@ -36,14 +36,22 @@ language server from any non-VS-Code host.
 
 ## Installation
 
-```bash
-npm install @salesforce/apex-lsp-client
+This is an internal workspace package. It is not published to npm (only
+`@salesforce/apex-language-server-extension-api` is). Consume it from within
+this monorepo through the pnpm workspace protocol:
+
+```json
+{
+  "dependencies": {
+    "@salesforce/apex-lsp-client": "workspace:*"
+  }
+}
 ```
 
-If using `LanguageClientConnection`, also install the optional peer dependency:
+If using `LanguageClientConnection`, also add the optional peer dependency:
 
 ```bash
-npm install vscode-languageclient
+pnpm add vscode-languageclient
 ```
 
 ## Usage
@@ -130,7 +138,8 @@ await client.start();
 ```
 
 Note: `LanguageClientConnection` does not support request cancellation via
-`CancellationToken`. See the plan Cancellation decision for rationale.
+`CancellationToken`. See the Cancellation decision in
+`docs/plans/W-23163195.md` for rationale.
 
 ### Create a core directly (advanced)
 
@@ -253,10 +262,11 @@ const symbols = await core.documentSymbol({
 });
 ```
 
-`ApexClient` contains debugger metadata and feature-state methods.
-`ApexStandardLspClient` extends it with the typed standard LSP methods above.
-`ApexClientCore` implements `ApexStandardLspClient`; both contracts are exported
-from `@salesforce/apex-lsp-client` and `@salesforce/apex-lsp-client/browser`.
+`ApexClient` contains the debugger metadata, feature-state, and typed standard
+LSP methods above (including `semanticTokens`). `ApexStandardLspClient` is a
+deprecated alias of `ApexClient`. `ApexClientCore` implements `ApexClient`;
+both types are exported from `@salesforce/apex-lsp-client` and
+`@salesforce/apex-lsp-client/browser`.
 
 `semanticTokens` requests full-document tokens through the standard
 `textDocument/semanticTokens/full` method and decodes the relative LSP payload
@@ -431,6 +441,11 @@ it only after the initialize result confirms
     chain.
   - `documentSymbol(params)` — send `textDocument/documentSymbol` through the
     middleware chain.
+  - `semanticTokens(params)` — send `textDocument/semanticTokens/full` and
+    decode the result with the negotiated legend.
+  - `ping()` — send a `$/ping` health check request.
+  - `evictUriScheme(scheme)` — ask the server to evict state derived from a
+    registered URI scheme (for example `sf-org-metadata`).
   - `getLineBreakpointInfo(uri)` — return executable lines and debugger type
     identities for the classes or triggers declared in a document.
   - `getExceptionBreakpointInfo(uri)` — return user-defined and system exception
@@ -478,7 +493,8 @@ it only after the initialize result confirms
   `CancellationToken` is not supported. Requires the `vscode-languageclient`
   optional peer dependency.
 - `createNodeStdioConnection(serverPath, options?)` — spawn a Node child process
-  and return `{ connection: JsonRpcConnection, process: ChildProcess }`.
+  and return `{ connection: NodeStdioJsonRpcConnection, process: ChildProcess }`
+  (`NodeStdioJsonRpcConnection` extends `JsonRpcConnection`).
   - `NodeStdioConnectionOptions` — `nodePath`, `nodeArgs`, `serverArgs`, `env`,
     `cwd`.
   - `NodeStdioConnectionResult` — the connection + process tuple.
@@ -624,7 +640,7 @@ The API exports `resolveMissingArtifacts`, `OrgArtifactRequest`,
 ## Extension Integration
 
 The VS Code extension consumes this package through its declared workspace
-dependency. It exposes the materialized `ApexClient` through its
+dependency. It exposes a restart-safe facade implementing `ApexClient` through its
 `ApexExtensionApi.client` for companion extensions that need typed language-server
 operations. The generic CodeLens callback registry is part of this
 transport-agnostic client SDK; the extension supplies its VS Code-specific

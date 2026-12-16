@@ -67,8 +67,9 @@ The pipeline:
 
 Namespace names come from the API capture. `TARGET_NAMESPACES` in
 `api-stub-config.mjs` defines which namespaces are emitted to
-`StandardApexLibrary/`; remaining fetched namespaces remain available to the type registry
-without producing bundled `.cls` files.
+`StandardApexLibrary/`; remaining fetched namespaces stay in `build/api-stubs/` only — they
+produce no bundled `.cls` files and are not added to the type registry, which
+`generate-stdlib-cache.mjs` builds from the bundled `.cls` files.
 
 These names become the output folder names under `StandardApexLibrary/`.
 
@@ -103,9 +104,9 @@ macOS has a case-insensitive filesystem. Git's index stores the real committed n
      [ -n "$declared" ] && [ "$declared" != "$base" ] && echo "MISMATCH: $f -> $declared"
    done
    ```
-4. **Auditing directory name mismatches** — compare committed dirs against TOC + overrides:
-   use `git ls-tree HEAD --name-only <path>` then compare against `NAMESPACE_NAME_OVERRIDES`
-   and the scraped TOC output.
+4. **Auditing directory name mismatches** — compare committed dirs against the configured names:
+   use `git ls-tree HEAD --name-only <path>` then compare against `TARGET_NAMESPACES`
+   (`api-stub-config.mjs`) and the namespace names in the API capture.
 
 ### Source of truth for casing
 
@@ -125,10 +126,10 @@ Tracks which stubs have no members (empty bodies). Fails when:
 Update after intentional changes:
 ```bash
 cd packages/apex-parser-ast
-npx jest emptyStubDetection --updateSnapshot
+../../node_modules/.bin/vitest run emptyStubDetection --update
 ```
 
-**macOS caveat**: `--updateSnapshot` may report "1 passed" instead of "1 updated" when the
+**macOS caveat**: `--update` may report "1 passed" instead of "1 updated" when the
 local file read returns the wrong casing. Trust what CI sees — edit the snapshot directly if
 needed to match the correct committed name.
 

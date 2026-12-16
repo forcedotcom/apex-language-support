@@ -1,5 +1,7 @@
 # Find References — PR #503 Deep Implementation Analysis & Gap Assessment
 
+> **Status (2026-12-14):** Superseded. The six-step pipeline analyzed here (§1–§3, §4.5, FB-2–FB-4) was replaced by the standalone two-phase scan (W-23272674, f5ebd4cd #532): `ReferencesProcessingService.resolveReferences` → `resolveOccurrencesForCursorEffect` (`lsp-compliant-services/src/services/references/occurrenceResolution.ts`), which recompiles only the cursor file, prefilters via data-owner `FindOccurrenceCandidates`, and parses each candidate standalone without graph ingest. Node/web drift (§2) no longer applies: one handler in `apex-ls/src/worker.platform.shared.ts`. The cursor helpers moved to `lsp-compliant-services/src/services/cursor/` (W-24989617). The §7 fixes landed and were later reworked: constructor/same-arity keying in `apex-parser-ast/src/symbols/referenceCacheKey.ts`, and the by-name fallback removed from `declaringFileForCursorSymbol`. That function now goes through `resolveCursorSymbol`, which accepts a name-index match only when exactly one candidate survives the FQN, type-context and owner filters.
+
 **Date:** 2026-06-26
 **Branch analyzed:** `feature/W-22692429-references-verification` (PR #503), full working tree — not the diff
 **Companion doc:** `findreferences-poc-vs-pr503-findings.md` (POC vs PR comparison)
@@ -23,6 +25,8 @@ The `DispatchReferences` handler (node `worker.platform.ts:1474`, web `worker.pl
    → processReferences(...) → writeBackEnrichedSymbols(...)
 ```
 
+_(Outdated: `DispatchReferences` now calls `svc.referencesService.resolveReferences(req)` (`apex-ls/src/worker.platform.shared.ts`). The flow is recompile cursor → `loadReferencedTypesForFile` → `targetSymbolForCursor` → `FindOccurrenceCandidates` → standalone `scanCandidatesForOccurrences`. There is no dependents load, no second recompile, and no write-back; see `lsp-compliant-services/src/services/references/occurrenceResolution.ts`.)_
+
 **Every one of steps 1–6 is best-effort.** Each catches its own errors and logs at `debug` only; no caller inspects a return value to decide whether to abort or degrade. The consequence: when any prerequisite silently no-ops, `processReferences` still runs — against an incomplete local graph — and returns `[]` or a partial set with no signal that the result is degraded rather than genuinely empty. This is the dominant structural property of the implementation and the root of most gaps below.
 
 ### Why `recompileCursorFileAtFullDetail` is called twice (steps 2 and 6)
@@ -35,7 +39,7 @@ The data-owner serves `public-api` detail (bodies stripped), so a cursor on an *
 
 ## 2. Node ↔ Web platform drift (verified)
 
-The two worker platforms are supposed to mirror each other. The `DispatchReferences` handler body and the step sequence **are identical**. One helper has **drifted**, and it is load-bearing:
+The two worker platforms are supposed to mirror each other. _(Outdated: both now use one shared handler in `packages/apex-ls/src/worker.platform.shared.ts`, W-23333500; `declaringFileForCursorSymbol` lives in `lsp-compliant-services/src/services/cursor/cursorResolution.ts` and now resolves through `resolveCursorSymbol`, which drops the unconditional first-match by-name fallback.)_ The `DispatchReferences` handler body and the step sequence **are identical**. One helper has **drifted**, and it is load-bearing:
 
 ### `declaringFileForCursorSymbol` — web is missing the fallback
 
@@ -86,7 +90,7 @@ content: getDocumentContent?.(r.textDocument.uri),
 - The cursor file remains at `public-api`; in-body position resolution fails.
 - `processReferences` → `findReferences` calls `storage.getDocument(uri)`; if that is also empty it returns `[]` at the top (`ReferencesProcessingService.ts:256`).
 
-There is no fallback to fetch the document text from the data-owner inside the references path, and no diagnostic distinguishing "no references exist" from "couldn't get the file's body." For a file that is on disk and known to the workspace but not currently open in the editor, this is a real hole. **Recommended:** have the references handler fetch text from the data-owner / resource loader when `content` is absent, or surface a degraded-result signal.
+There is no fallback to fetch the document text from the data-owner inside the references path, and no diagnostic distinguishing "no references exist" from "couldn't get the file's body." For a file that is on disk and known to the workspace but not currently open in the editor, this is a real hole. _(Outdated: phase 2 now scans stored data-owner document text for every candidate; only the cursor file needs `content`, and its absence aborts with a `warn`, see `occurrenceResolution.ts`.)_ **Recommended:** have the references handler fetch text from the data-owner / resource loader when `content` is absent, or surface a degraded-result signal.
 
 ---
 
@@ -111,13 +115,13 @@ return `refs_to_${symbol.name}@${filePart}${arityPart}`;
 
 `ApexSymbolRefManager:1994`. The filter keeps a reference when `callArity === undefined || callArity === targetArity`. Documented and real limitations:
 
-- **Same-arity overloads stay unified.** `f(String)` vs `f(Integer)` cannot be separated by argument *count*; both report each other's call sites. The code comments flag call-site type capture as the follow-up.
+- **Same-arity overloads stay unified.** `f(String)` vs `f(Integer)` cannot be separated by argument *count*; both report each other's call sites. The code comments flag call-site type capture as the follow-up. _(Outdated: same-arity overloads are now separated by resolved call-site argument types (W-23182862), and cache keys include parameter types; see `ApexSymbolRefManager.separateOverloadReferences` and `apex-parser-ast/src/symbols/referenceCacheKey.ts`.)_
 - **`undefined` argument count is always kept.** References parsed before the `argumentCount` field existed, and all non-call edges (type refs, inheritance, field access that happen to share the method name), pass the filter. This is the conservative choice (no false negatives) but admits false positives onto an overload's result set.
 - Only fires when the method has `>1` same-named sibling on the *same declaring type and file*; otherwise it's a pass-through (the common case is unchanged).
 
 ### 4.3 No deduplication when assembling `Location[]` (verified — LOW/MEDIUM)
 
-`getReferenceLocationsEffect` (`ReferencesProcessingService.ts:462-516`) pushes locations from four independent sources with **no dedup**:
+`getReferenceLocationsEffect` (`ReferencesProcessingService.ts:462-516`) pushes locations from four independent sources with **no dedup**: _(Outdated: `getReferenceLocationsEffect` no longer exists; `ReferencesProcessingService.resolveReferences` dedups by `(uri, range)` while building the result.)_
 
 1. the declaration (if `includeDeclaration`),
 2. every result of `findReferencesTo(symbol)`,

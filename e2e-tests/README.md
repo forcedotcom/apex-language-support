@@ -5,7 +5,7 @@ This package provides comprehensive end-to-end testing for the Apex Language Ser
 ## Test Suite Overview
 
 **Total Tests:** See latest CI run summary (count changes over time)
-**Test Files:** 5 feature-specific test suites
+**Test Files:** 16 feature-specific test suites
 **Code Coverage:** Broad coverage of core Apex LSP features
 **Architecture:** Page Objects + Fixtures + Utilities
 
@@ -18,6 +18,11 @@ This package provides comprehensive end-to-end testing for the Apex Language Ser
 | Hover Functionality                    | Covered |
 | Go-to-Definition Navigation            | Covered |
 | LSP Integration & Stability            | Covered |
+| Completions                            | Covered |
+| Find References                        | Covered |
+| Rename (symbols and types)             | Covered |
+| Extract Constant / Variable            | Covered |
+| Capability Gating & File Lifecycle     | Covered |
 
 ---
 
@@ -52,12 +57,23 @@ The e2e test suite ensures the Apex Language Server Extension works correctly in
 
 ```
 e2e-tests/
-├── tests/                          # Test files
+├── tests/                          # Test files (16 specs; main ones shown)
 │   ├── apex-extension-core.spec.ts      # Core activation (8 tests)
 │   ├── apex-outline.spec.ts             # Outline view (11 tests)
-│   ├── apex-hover.spec.ts               # Hover (19 tests)
-│   ├── apex-goto-definition.spec.ts     # Go-to-def (25 tests)
-│   └── apex-lsp-integration.spec.ts     # LSP integration (16 tests)
+│   ├── apex-hover.spec.ts               # Hover (21 tests)
+│   ├── apex-hover-stdlib.spec.ts        # Hover on standard library types
+│   ├── apex-goto-definition.spec.ts     # Go-to-def (20 tests)
+│   ├── apex-goto-definition-advanced.spec.ts # Advanced + cross-file go-to-def
+│   ├── apex-lsp-integration.spec.ts     # LSP integration (16 tests)
+│   ├── apex-completions.spec.ts         # Completions
+│   ├── apex-find-references.spec.ts     # Find all references
+│   ├── apex-rename-symbol.spec.ts       # Rename (locals, fields, methods)
+│   ├── apex-rename-type.spec.ts         # Rename types
+│   ├── apex-extract-constant.spec.ts    # Extract constant code action
+│   ├── apex-extract-variable.spec.ts    # Extract variable code action
+│   ├── apex-capability-gating.spec.ts   # Capability gating
+│   ├── apex-file-lifecycle.spec.ts      # File rename / close
+│   └── apex-output-trace-experiment.spec.ts # Output trace experiment
 ├── pages/                          # Page object models (Apex-specific)
 │   ├── BasePage.ts                      # Common VS Code interactions
 │   ├── ApexEditorPage.ts                # Editor operations
@@ -90,6 +106,8 @@ e2e-tests/
 │   ├── error-handling.ts                # Error monitoring
 │   ├── lsp-testing.ts                   # LSP test utilities
 │   ├── outline-helpers.ts               # Outline utilities
+│   ├── performance-benchmarking.ts      # Timing and memory profiling
+│   ├── test-helpers.ts                  # Re-exported test helpers
 │   ├── vscode-interaction.ts            # VS Code interactions
 │   ├── worker-detection.ts              # LCS detection
 │   ├── test-orchestration.ts            # High-level setup
@@ -101,7 +119,7 @@ e2e-tests/
 │       ├── ComplexClass.cls
 │       ├── ComplexClass.cls-meta.xml
 │       └── ...
-├── playwright.config.ts            # Default config (re-exports web)
+├── playwright.config.ts            # Default config (re-exports desktop)
 ├── playwright.config.web.ts        # Web-only configuration
 ├── playwright.config.desktop.ts    # Desktop (Electron) configuration
 ├── test-server.js                  # VS Code Web test server
@@ -114,9 +132,9 @@ e2e-tests/
 
 ### Prerequisites
 
-- Node.js >= 20.0.0
-- pnpm >= 12.10.1 (managed through Corepack)
-- Extension must be built before running tests
+- Node.js ^22.12.0 or >= 24.0.0
+- pnpm (version pinned in the root `package.json`, managed through Corepack)
+- Extension must be built before running tests (`pnpm run test:e2e` builds it via the root `bundle` dependency)
 
 ### Build Extension
 
@@ -133,19 +151,19 @@ pnpm run bundle
 Uses `playwright.config.web.ts` and VS Code Web via `@vscode/test-web`:
 
 ```bash
-# Run all web tests (recommended)
+# Run all web tests (recommended; from the repo root)
 pnpm run test:e2e
 
 # Run web tests with Chromium
 pnpm run test:e2e:web:chromium
 
-# Debug mode with browser UI visible
+# Debug mode (Playwright Inspector)
 pnpm run test:e2e:debug
 
-# Visual mode for test development
+# Visual mode for test development (Playwright UI)
 pnpm run test:e2e:visual
 
-# Run specific test file
+# Run from e2e-tests/: specific test file
 pnpm exec playwright test tests/apex-outline.spec.ts --config=playwright.config.web.ts
 
 # Run tests in headed mode
@@ -233,7 +251,7 @@ pnpm exec playwright test --config=playwright.config.desktop.ts --project=deskto
 
 **Focus:** Hover functionality for Apex symbols
 
-**Tests (19):**
+**Tests (21):**
 
 - Hover on classes, methods, variables
 - Static vs instance members
@@ -257,7 +275,7 @@ pnpm exec playwright test --config=playwright.config.desktop.ts --project=deskto
 
 **Focus:** Navigate to symbol definitions
 
-**Tests (25):**
+**Tests (20):**
 
 - Navigate to classes, methods, fields
 - Inner class/enum navigation
@@ -269,6 +287,8 @@ pnpm exec playwright test --config=playwright.config.desktop.ts --project=deskto
 - Edge cases (not found, errors)
 - Performance testing
 - Complex class structures
+
+Advanced and cross-file go-to-definition scenarios (inheritance, interfaces, cross-file workspace resolution) live in `apex-goto-definition-advanced.spec.ts`.
 
 **Key Features:**
 
@@ -301,6 +321,10 @@ pnpm exec playwright test --config=playwright.config.desktop.ts --project=deskto
 - Error recovery validation
 - Performance metrics
 - Stability over time
+
+### Other spec files
+
+`apex-completions`, `apex-find-references`, `apex-rename-symbol`, `apex-rename-type`, `apex-extract-constant`, `apex-extract-variable`, `apex-hover-stdlib`, `apex-goto-definition-advanced`, `apex-capability-gating`, `apex-file-lifecycle`, and `apex-output-trace-experiment` cover the corresponding features. Not every spec is in the CI web matrix; see `.github/workflows/e2e-tests.yml`.
 
 ---
 
@@ -475,7 +499,7 @@ test('complex test', async ({ apexEditor }) => {
 
 ### Debug Mode
 
-Run tests with browser UI visible:
+Run tests with the Playwright Inspector:
 
 ```bash
 pnpm run test:e2e:debug
@@ -533,19 +557,19 @@ Tests run automatically in GitHub Actions on:
 
 **Features:**
 
-- Retry logic in CI: **1 retry for Web**, **2 retries for Desktop**. Web is
-  capped at 1 because several Web specs run `mode: 'serial'` and re-run the
-  ENTIRE file on each retry, so 2 retries meant up to 3× the whole-suite
-  wall-clock — enough for the largest suite to exceed the 20-min job timeout
-  and get cancelled. The sequential `--last-failed` step below still gives
-  genuinely-failed tests a second, isolated pass.
+- Retry logic in CI: **no Playwright retries for Web** (`retries: 0`),
+  **2 retries for Desktop**. Several Web specs run `mode: 'serial'` and
+  re-run the ENTIRE file on each retry, which could push the largest suite
+  past the 20-min job timeout. Instead, the sequential `--last-failed` step
+  below gives genuinely-failed tests a second, isolated pass.
 - Sequential retry with `--last-failed` when parallel run fails
 - `E2E_SEQUENTIAL` and `E2E_NO_RETRIES` env vars for workflow control
 - Headless execution
-- Web tests sharded by spec file on Chromium
+- Web tests sharded by spec file on Chromium (in the Playwright container image)
+- Desktop tests (manual `test_mode: desktop`/`both`) on Ubuntu, macOS, and Windows
 - Artifact collection (screenshots, traces, reports)
 - JUnit XML and JSON reporting
-- PR comment with test summary
+- PR comment with test summary when tests fail, error, or do not run
 - 30-day artifact retention
 
 ---
@@ -584,15 +608,15 @@ Tests provide real-time console output with:
 
 - [`playwright.config.web.ts`](playwright.config.web.ts) - Web mode (VS Code Web)
 - [`playwright.config.desktop.ts`](playwright.config.desktop.ts) - Desktop mode (VS Code Electron)
-- [`playwright.config.ts`](playwright.config.ts) - Default (re-exports web config)
+- [`playwright.config.ts`](playwright.config.ts) - Default (re-exports desktop config)
 
 ### Environment Variables
 
-- `CI` - Enables CI-specific behavior (retries, headless, single worker)
-- `DEBUG_MODE` - Enables debug mode (slow motion, headed, pause on failure)
+- `CI` - Enables CI-specific behavior (single web worker, headless, desktop retries, max 3 failures)
+- `DEBUG_MODE` - Enables debug mode (web: slow motion, headed; desktop: pause on failure; no timeout)
 - `VSCODE_DESKTOP` - Set when running desktop (Electron) tests
 - `E2E_SEQUENTIAL` - Run tests sequentially (used for `--last-failed` retry step)
-- `E2E_NO_RETRIES` - Disable Playwright retries (used for try-run in CI)
+- `E2E_NO_RETRIES` - Disable desktop Playwright retries
 - `E2E_APEX_DIAGNOSTICS=1` - Print browser console errors and failed network responses as they occur
 
 ---
@@ -646,17 +670,17 @@ The test suite is designed to grow with the extension while maintaining reliabil
 
 | Metric         | Original   | Current               |
 | -------------- | ---------- | --------------------- |
-| Test Files     | 1          | 5                     |
+| Test Files     | 1          | 16                    |
 | Total Tests    | 3          | See latest CI summary |
 | Coverage Focus | Core smoke | Core feature suites   |
 
 ### Current Status
 
 - **Comprehensive e2e suite spanning core Apex features**
-- **5 feature-specific test files**
+- **16 feature-specific test files**
 - **4 Apex page object models** + shared utilities (commands, contextMenu, outputChannel)
 - **5 fixture files** (apexFixtures, workspaceFixtures, createDesktopTest, desktopFixtureTypes, desktopWorkspace)
-- **3 sample Apex files**
+- **40+ sample Apex classes** in `test-workspace/`
 - **High coverage across major user-facing LSP flows**
 
 ---

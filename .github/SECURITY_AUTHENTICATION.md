@@ -16,29 +16,32 @@ This document outlines the authentication requirements and token usage across al
 ### **Marketplace Publishing Tokens**
 
 - **Name**: `VSCE_PERSONAL_ACCESS_TOKEN`
-- **Usage**: Publishing to Visual Studio Code Marketplace
+- **Usage**: Publishing to Visual Studio Code Marketplace from the shared promotion workflows (`promote-prerelease.yml`, `promote-stable.yml`)
 - **Permissions**: Marketplace publishing
 
-- **Name**: `OVSX_PAT`
-- **Usage**: Publishing to Open VSX Registry
-- **Permissions**: Open VSX publishing
+- **OIDC trusted publishing** (no stored token): `publishVSCodeMarketplaceTrusted.yml` and `paired-hotfix-release.yml` publish to the VS Code Marketplace with `vsce publish --oidc`; `publishOpenVSXTrusted.yml` publishes to Open VSX with `ovsx publish --trusted-publishing`. These jobs declare `id-token: write`.
 
 ### **NPM Publishing Token**
 
 - **Name**: `NPM_TOKEN`
-- **Usage**: Publishing packages to npmjs.org
+- **Usage**: Publishing packages to npmjs.org (`release-npm.yml`, `paired-hotfix-release.yml`, `resume-paired-hotfix-api.yml`). `publish-extension-api.yml` uses npm trusted publishing instead.
 - **Permissions**: NPM package publishing
+
+### **Service Account Token**
+
+- **Name**: `IDEE_GH_TOKEN` (`svc-idee-bot`)
+- **Usage**: Release commits/tags with branch-protection bypass, checkout in `release-npm.yml`, Dependabot automerge, and dispatching follow-up workflows with `gh workflow run`
 
 ## 🛡️ Authentication Security Measures
 
 ### **1. Token Validation**
 
-All workflows that perform GitHub operations include validation steps:
+The shared release workflow (`vscode-publish-extensions.yml`) validates GitHub authentication before pushing version bumps:
 
 ```bash
 # Validate that required tokens are present
-if [ -z "$GITHUB_TOKEN" ]; then
-  echo "❌ Error: GITHUB_TOKEN is not set"
+if [ -z "$GH_TOKEN" ]; then
+  echo "❌ Error: GH_TOKEN is not set"
   exit 1
 fi
 
@@ -55,14 +58,13 @@ Tokens are passed via environment variables to prevent command-line exposure:
 
 ```yaml
 env:
-  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-  VSCE_PERSONAL_ACCESS_TOKEN: ${{ secrets.VSCE_PERSONAL_ACCESS_TOKEN }}
-  OVSX_PAT: ${{ secrets.OVSX_PAT }}
+  GH_TOKEN: ${{ secrets.IDEE_GH_TOKEN }}
+  NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 ```
 
 ### **3. Least Privilege Permissions**
 
-Each workflow has explicit permission declarations:
+Most workflows have explicit permission declarations:
 
 ```yaml
 permissions:
@@ -87,24 +89,21 @@ permissions:
 
 ### **Release Workflow** (`nightly.yml`)
 
-- **Token**: `GITHUB_TOKEN` (automatic)
-- **Operations**: Orchestrate releases
+- **Token**: Repository secrets passed to the shared `vscode-publish-extensions.yml` via `secrets: inherit` (`IDEE_GH_TOKEN` for version-bump commits, tags, and GitHub releases)
+- **Operations**: Orchestrate nightly releases (version bump, tag, package, GitHub release)
 - **Permissions**: `contents: write`, `packages: write`, `actions: read`
 
-### **Release Extensions Workflow** (`nightly-extensions.yml`)
+### **Promotion Workflows** (`promote-prerelease.yml`, `promote-stable.yml`)
 
-- **Token**: `GITHUB_TOKEN` (automatic)
-- **Operations**:
-  - Git operations (commit, push, PR creation)
-  - GitHub releases creation
-  - Version bumping
+- **Token**: `IDEE_GH_TOKEN`, `VSCE_PERSONAL_ACCESS_TOKEN` (via `secrets: inherit` to the shared workflows)
+- **Operations**: Publish to the VS Code Marketplace, tag, create releases, dispatch Open VSX and extension API publish workflows
 - **Permissions**: `contents: write`, `packages: write`, `actions: read`
 
 ### **Release NPM Workflow** (`release-npm.yml`)
 
-- **Token**: `GITHUB_TOKEN`, `NPM_TOKEN`
-- **Operations**: NPM package publishing
-- **Permissions**: `contents: write`, `packages: write`, `actions: read`
+- **Token**: `IDEE_GH_TOKEN`, `NPM_TOKEN`
+- **Operations**: NPM package publishing. ⚠️ The workflow calls the deleted `.github/scripts/index.ts`, so it fails if run.
+- **Permissions**: Repository default (no explicit `permissions` block)
 
 ### **Automerge Workflow** (`automerge.yml`)
 
@@ -116,14 +115,14 @@ permissions:
 ### **Validate PR Workflow** (`validatePR.yml`)
 
 - **Token**: `GITHUB_TOKEN` (automatic)
-- **Operations**: PR validation, linting
-- **Permissions**: `contents: read`, `pull-requests: read`, `actions: read`
+- **Operations**: PR validation (shared `validatePR.yml`) and dependency install
+- **Permissions**: `contents: read`, `pull-requests: read`, `actions: read` (the shared validation job uses `pull-requests: write`)
 
 ### **Benchmark Workflow** (`benchmark.yml`)
 
-- **Token**: `GITHUB_TOKEN`
-- **Operations**: Performance benchmarking, GitHub Pages deployment
-- **Permissions**: `deployments: write`, `contents: write`
+- **Token**: `GITHUB_TOKEN` (automatic)
+- **Operations**: Performance benchmarking (results in workflow logs)
+- **Permissions**: Repository default (no explicit `permissions` block)
 
 ### **Stale Workflow** (`stale.yml`)
 
@@ -135,7 +134,7 @@ permissions:
 
 ### **1. Token Rotation**
 
-- Rotate `VSCE_PERSONAL_ACCESS_TOKEN` and `OVSX_PAT` regularly
+- Rotate `VSCE_PERSONAL_ACCESS_TOKEN` and `NPM_TOKEN` regularly
 - Use minimal required permissions for each token
 - Set expiration dates on PAT tokens
 
@@ -171,7 +170,7 @@ fi
 
 ### **Common Authentication Issues**
 
-1. **"GITHUB_TOKEN is not set"**
+1. **"GH_TOKEN is not set"**
 
    - Ensure the workflow has proper permissions
    - Check that the token is being passed correctly
@@ -187,7 +186,8 @@ fi
    - Ensure branch protection rules allow the operation
 
 4. **Marketplace publishing failures**
-   - Verify `VSCE_PERSONAL_ACCESS_TOKEN` or `OVSX_PAT` are set
+   - Verify `VSCE_PERSONAL_ACCESS_TOKEN` is set for the promotion workflows
+   - For OIDC publishing, verify the trusted publisher is registered against the publishing workflow file
    - Check token permissions for marketplace publishing
 
 ### **Debugging Steps**
@@ -220,7 +220,6 @@ For authentication security issues, contact:
 
 - **GITHUB_TOKEN**: Automatic (managed by GitHub)
 - **VSCE_PERSONAL_ACCESS_TOKEN**: Every 90 days
-- **OVSX_PAT**: Every 90 days
 - **NPM_TOKEN**: Every 90 days
 
 ## 📊 Monitoring

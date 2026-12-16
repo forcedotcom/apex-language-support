@@ -17,9 +17,9 @@ the manual escape hatches for when you need to publish out of band.
 | ----------------------------------------- | ---------------------------------------------------------------------------------- |
 | Ship a normal nightly/pre-release         | Nothing — `nightly.yml` runs daily at 04:00 UTC                                    |
 | Promote a nightly to the pre-release slot | Nothing — `promote-prerelease.yml` runs Wed 07:00 UTC (or dispatch it)             |
-| Promote a pre-release to stable           | Dispatch `promote-stable.yml` manually                                               |
+| Promote a pre-release to stable           | Dispatch `promote-stable.yml` manually                                             |
 | Publish a specific build right now        | Run **Manual Publish** (`manual-publish.yml`)                                      |
-| Ship a paired API hotfix                  | Run **Paired Hotfix Release** (`paired-hotfix-release.yml`)                         |
+| Ship a paired API hotfix                  | Run **Paired Hotfix Release** (`paired-hotfix-release.yml`)                        |
 | Pick up a new version in code-builder-web | Bump the pin and update the lock file (see [below](#manual-step-code-builder-web)) |
 
 ---
@@ -52,12 +52,17 @@ odd minor up to the next even minor (e.g. `0.5.3` → `0.6.0`).
 
 These live in repo/org secrets — you only need to know they exist:
 
-| Secret                                         | Used for                                           |
-| ---------------------------------------------- | -------------------------------------------------- |
-| `VSCE_PERSONAL_ACCESS_TOKEN`                   | Publishing to VS Code Marketplace                  |
-| `IDEE_OVSX_PAT`                                | Publishing to Open VSX                             |
-| `IDEE_GH_TOKEN`                                | Tagging / committing with branch-protection bypass |
-| `MARKETPLACE_DEPLOY_TOKEN` / `MARKETPLACE_URL` | Internal CBWeb marketplace                         |
+| Secret / variable                              | Used for                                                                  |
+| ---------------------------------------------- | ------------------------------------------------------------------------- |
+| `VSCE_PERSONAL_ACCESS_TOKEN`                   | VS Code Marketplace publishing in the shared promotion workflows          |
+| `IDEE_GH_TOKEN`                                | Tagging / committing with branch-protection bypass; dispatching workflows |
+| `NPM_TOKEN`                                    | npm publication in the paired hotfix workflows                            |
+| `MARKETPLACE_DEPLOY_TOKEN` / `MARKETPLACE_URL` | Internal CBWeb marketplace (`MARKETPLACE_URL` is a repo variable)         |
+
+Open VSX publishing (`publishOpenVSXTrusted.yml`), tag-based Manual Publish to the
+VS Code Marketplace (`publishVSCodeMarketplaceTrusted.yml`), and extension API
+npm publishing (`publish-extension-api.yml`) use OIDC trusted publishing instead
+of stored tokens.
 
 ---
 
@@ -65,11 +70,13 @@ These live in repo/org secrets — you only need to know they exist:
 
 Normal extension releases flow through three channels. Each stage publishes the
 **same VSIX** (repackaged with a new version string only at the stable step).
-They do not publish the public extension API package.
+The nightly stage does not publish the public extension API package; the
+pre-release and stable promotions dispatch `publish-extension-api.yml` for the
+matching API after the host VSIX is published.
 
 ```
  nightly.yml (daily 04:00 UTC)
-   └─> nightly-extensions.yml
+   └─> salesforcecli/github-workflows vscode-publish-extensions.yml
          bump (odd minor) → package → GitHub Release + tag (no marketplace publish)
    promote-prerelease.yml (Wed 07:00 UTC)
      └─> takes a nightly ≥7 days old
@@ -80,29 +87,32 @@ They do not publish the public extension API package.
           repackages VSIX with EVEN minor → publishes to STABLE slot
 ```
 
-### Stage 1 — Nightly (`nightly.yml` → `nightly-extensions.yml`)
+### Stage 1 — Nightly (`nightly.yml` → shared `vscode-publish-extensions.yml`)
 
 - **Trigger:** schedule `0 4 * * *` (04:00 UTC daily), or manual dispatch.
 - **What it does:**
   1. Detects changed extensions and analyzes conventional commits
      (`fix:` → patch, `feat:` → minor, `feat!:`/`BREAKING CHANGE:` → major).
-  2. Bumps to the next **odd** minor (`ext-version-bumper`), commits
+  2. Bumps to the next **odd** minor (in the shared
+     `salesforcecli/github-workflows` workflow), commits
      `chore: bump versions for release [skip ci]`, and tags
      `v{VERSION}-nightly.{DATE}` (e.g. `v0.5.3-nightly.20260301`; non-main branches append the branch: `v{VERSION}-nightly.{BRANCH}.{DATE}`).
-  3. Packages the VSIX (`npm run package:packages:prerelease`).
-  4. Creates a GitHub Release with desktop and web VSIX assets plus MD5 checksums attached (no marketplace publish at this stage).
+  3. Packages the VSIX (`pnpm run package:packages:prerelease`).
+  4. Creates a GitHub Release with desktop and web VSIX assets attached (no marketplace publish at this stage).
   5. Does not publish `@salesforce/apex-language-server-extension-api`.
   6. Manual Publish can send the released web VSIX to the internal CBWeb marketplace.
-- **Manual dispatch inputs:** `branch`, `extensions`, `dry-run`.
+- **Manual dispatch inputs:** `branch`, `dry-run`.
 
 ### Stage 2 — Promote to pre-release (`promote-prerelease.yml`)
 
 - **Trigger:** schedule `0 7 * * 3` (Wed 07:00 UTC), or manual dispatch.
 - **What it does:** finds an eligible nightly (default ≥7 days old), downloads
   that exact VSIX from its GitHub Release, and publishes it **unchanged** to the
-  pre-release marketplace slot. Records a tracking tag
-  `marketplace-prerelease-apex-lsp-vscode-extension-v{VERSION}`. It does not
-  publish or promote the extension API package.
+  pre-release marketplace slot (Open VSX via a dispatched
+  `publishOpenVSXTrusted.yml` run). Records a tracking tag
+  `marketplace-prerelease-apex-lsp-vscode-extension-v{VERSION}`. It then
+  dispatches `publish-extension-api.yml` to publish the matching API with the
+  npm `pre-release` dist-tag.
 
 ### Stage 3 — Promote to stable (`promote-stable.yml`)
 
@@ -111,8 +121,9 @@ They do not publish the public extension API package.
   (next **even** minor), **repackages** the VSIX (rewrites `package.json`
   version and `extension.vsixmanifest`), publishes to the stable slot with
   `--pre-release: false`, creates a stable GitHub Release, and tags
-  `marketplace-stable-apex-lsp-vscode-extension-v{VERSION}`. It does not
-  publish the extension API package.
+  `marketplace-stable-apex-lsp-vscode-extension-v{VERSION}`. It then dispatches
+  `publishOpenVSXTrusted.yml` for Open VSX and `publish-extension-api.yml` to
+  publish the matching API with the npm `latest` dist-tag.
 
 ---
 
@@ -123,18 +134,18 @@ immediately (e.g. a hotfix) instead of waiting for the scheduled promotions.
 
 Run it from **Actions → Manual Publish → Run workflow**. Inputs:
 
-| Input                   | Notes                                                                                                                                                                               |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `extension`             | `apex-lsp-vscode-extension` (only option)                                                                                                                                           |
-| `version-tag`           | **Tag path (normal):** a nightly git tag, e.g. `v0.5.3-nightly.20260301`. Mutually exclusive with `source-run-id`.                                                                  |
-| `source-run-id`         | **Run path (bypass):** an Actions run ID whose VSIX artifact to publish. For branch builds with no GH release. Requires `skip-quality-checks=true` **and** `confirm-bypass=BYPASS`. |
-| `slot`                  | `pre-release` or `stable`.                                                                                                                                                          |
-| `registries`            | `all` (default), `vsce`, `ovsx`, or `none`. Use `none` with `publish-web-vsix: true` for an internal-only publish.                                                                  |
-| `publish-web-vsix`      | `false` (default) excludes the web VSIX. Set to `true` to publish it to the internal CBWeb marketplace; use only with `slot: pre-release`.                                          |
-| `target-stable-version` | Optional stable override (valid semver, **even** minor). Required when using `source-run-id` with `slot: stable`.                                                                   |
-| `skip-quality-checks`   | Bypass the CI quality gate. Required for the `source-run-id` path.                                                                                                                  |
-| `confirm-bypass`        | Must be exactly `BYPASS` when skipping the quality gate.                                                                                                                            |
-| `dry-run`               | `true` runs the whole flow without publishing or tagging.                                                                                                                           |
+| Input                   | Notes                                                                                                                                                                                                                                                 |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `extension`             | `apex-lsp-vscode-extension` (only option)                                                                                                                                                                                                             |
+| `version-tag`           | **Tag path (normal):** a nightly git tag, e.g. `v0.5.3-nightly.20260301`. Mutually exclusive with `source-run-id`.                                                                                                                                    |
+| `source-run-id`         | **Run path (bypass):** an Actions run ID whose VSIX artifact to publish. For branch builds with no GH release. Requires `skip-quality-checks=true` **and** `confirm-bypass=BYPASS`, and `registries: vsce` (Open VSX publishing needs a release tag). |
+| `slot`                  | `pre-release` or `stable`.                                                                                                                                                                                                                            |
+| `registries`            | `all` (default), `vsce`, `ovsx`, or `none`. Use `none` with `publish-web-vsix: true` for an internal-only publish.                                                                                                                                    |
+| `publish-web-vsix`      | `false` (default) excludes the web VSIX. Set to `true` to publish it to the internal CBWeb marketplace; use only with `slot: pre-release`.                                                                                                            |
+| `target-stable-version` | Optional stable override (valid semver, **even** minor). Required when using `source-run-id` with `slot: stable`.                                                                                                                                     |
+| `skip-quality-checks`   | Bypass the CI quality gate. Required for the `source-run-id` path.                                                                                                                                                                                    |
+| `confirm-bypass`        | Must be exactly `BYPASS` when skipping the quality gate.                                                                                                                                                                                              |
+| `dry-run`               | `true` runs the whole flow without publishing or tagging.                                                                                                                                                                                             |
 
 Manual dispatch is the authorization control for registry and Marketplace
 writes: permission to dispatch includes permission to publish. The workflow
@@ -142,23 +153,30 @@ passes `require-approval: 'false'` to the shared publisher; no separate IDE
 Experience or protected Environment approval is required. Quality checks and
 explicit bypass inputs still apply.
 
-Manual Publish publishes extension artifacts only; it never publishes the
-extension API package.
+Manual Publish itself publishes extension artifacts only. On the `version-tag`
+path it dispatches `publishVSCodeMarketplaceTrusted.yml` and
+`publishOpenVSXTrusted.yml` for the selected registries; after a non-dry-run
+Marketplace publish, `publishVSCodeMarketplaceTrusted.yml` dispatches
+`publish-extension-api.yml` for the matching API (`pre-release` dist-tag for
+nightly tags, otherwise `latest`).
 
 > **Tip:** always do a `dry-run: true` pass first and read the preview summary
 > before publishing for real.
 
 ### The exact publish commands
 
-For reference, both scheduled and manual paths ultimately call
-`.github/actions/publish-vsix` which runs:
+For reference, the registry publish steps run (in shared
+`salesforcecli/github-workflows` actions/workflows):
 
 ```bash
-# VS Code Marketplace
+# VS Code Marketplace — manual tag path (OIDC trusted publishing)
+npx @vscode/vsce publish --packagePath "<vsix-path>" --oidc --skip-duplicate [--pre-release]
+
+# VS Code Marketplace — scheduled/stable promotions (PAT)
 npx @vscode/vsce publish --packagePath "<vsix-path>" --skip-duplicate [--pre-release]
 
-# Open VSX
-npx ovsx publish "<vsix-path>" -p "$OVSX_PAT" --skip-duplicate [--pre-release]
+# Open VSX (trusted publishing)
+npx ovsx publish "<vsix-path>" --trusted-publishing --skip-duplicate [--pre-release]
 ```
 
 `--skip-duplicate` makes reruns idempotent; `--pre-release` is added only for
@@ -169,8 +187,8 @@ the pre-release slot.
 You normally never package by hand, but to reproduce a VSIX locally:
 
 ```bash
-npm run package:packages              # stable VSIX (universal + web)
-npm run package:packages:prerelease   # pre-release VSIX
+pnpm run package:packages              # stable VSIX (universal + web)
+pnpm run package:packages:prerelease   # pre-release VSIX
 ```
 
 Output: `apex-language-server-extension-{VERSION}.vsix` (desktop + browser) and a
@@ -186,12 +204,12 @@ This workflow does not support stable hotfixes.
 
 Run it from **Actions → Paired Hotfix Release → Run workflow** with:
 
-| Input | Notes |
-| --- | --- |
-| `source_sha` | Required full 40-character commit SHA. Dispatch the workflow from a ref that points to this exact commit. |
-| `api_version` | Required independent API SemVer. Its prerelease identifier must match the selected channel. |
-| `channel` | `nightly` or `pre-release` only. This also selects the npm dist-tag. |
-| `dry_run` | Defaults to `true`. Builds and verifies the host and API artifacts without publication. |
+| Input         | Notes                                                                                                     |
+| ------------- | --------------------------------------------------------------------------------------------------------- |
+| `source_sha`  | Required full 40-character commit SHA. Dispatch the workflow from a ref that points to this exact commit. |
+| `api_version` | Required independent API SemVer. Its prerelease identifier must match the selected channel.               |
+| `channel`     | `nightly` or `pre-release` only. This also selects the npm dist-tag.                                      |
+| `dry_run`     | Defaults to `true`. Builds and verifies the host and API artifacts without publication.                   |
 
 For a non-dry run, manual dispatch authorizes both Marketplace and npm writes;
 there are no separate protected Environment approval gates. The workflow
@@ -291,8 +309,8 @@ Apex extension publishes.
 **Normal release (automated):**
 
 - [ ] Conventional-commit PRs merged to `main` (`fix:` / `feat:` / `feat!:`).
-- [ ] Confirm the nightly published: check Actions → `nightly`, the new GitHub
-      Release, and the Marketplace/Open VSX listings.
+- [ ] Confirm the nightly ran: check Actions → `Nightly Release` and the new
+      GitHub Release (nightlies are not published to the Marketplace/Open VSX).
 - [ ] Confirm the scheduled pre-release promotion ran as expected.
 - [ ] Dispatch stable promotion when a stable release is required.
 - [ ] Update `code-builder-web` pin (Option A) and open a PR there.
@@ -319,7 +337,6 @@ Apex extension publishes.
 ## References
 
 - `.github/workflows/README.md` — full workflow architecture and scripts.
-- `.github/workflows/{nightly,nightly-extensions,promote-prerelease,promote-stable,manual-publish,paired-hotfix-release,resume-paired-hotfix-api,package}.yml`
-- `.github/actions/publish-vsix/action.yml` — the actual `vsce`/`ovsx` calls.
-- `.github/scripts/ext-version-bumper.ts` — even/odd version bump logic.
+- `.github/workflows/{nightly,promote-prerelease,promote-stable,manual-publish,publishVSCodeMarketplaceTrusted,publishOpenVSXTrusted,publish-extension-api,paired-hotfix-release,resume-paired-hotfix-api,package}.yml`
+- [`salesforcecli/github-workflows`](https://github.com/salesforcecli/github-workflows) — shared reusable workflows and actions that perform the version bump (even/odd logic), packaging, release creation, and the actual `vsce`/`ovsx` calls.
 - `code-builder-web/cbweb/extensions.json` + `cbweb/.extensions-lock.json`.

@@ -4,8 +4,12 @@ Shared esbuild presets and helpers for Node, browser, and worker bundles.
 
 ## Install
 
-```bash
-npm install @salesforce/esbuild-presets esbuild
+This is an internal workspace package; it is not published to npm. Packages in this monorepo add it as a dev dependency through the pnpm workspace (`esbuild` is a peer dependency, `>=0.24.0`):
+
+```json
+"devDependencies": {
+  "@salesforce/esbuild-presets": "workspace:*"
+}
 ```
 
 ## Usage

@@ -126,7 +126,7 @@ Cached at `$HOME/.claude/runner-identity.json` after first resolve. If any of th
                  ▼
         ┌────────────────────┐
         │ Fix review findings│  consume verified findings; auto-apply
-        │ + merge develop    │  critical/high; merge origin/main
+        │ + merge main       │  critical/high; merge origin/main
         └────────┬───────────┘
                  ▼
         ┌────────────────────┐
@@ -158,7 +158,7 @@ The owner gets GitHub's native approval notification — no Slack DM (it would l
 
 **Resolve identity.** First step every tick. Reads cache; falls back to gus-cli skill resolution if cache miss/mismatch.
 
-**Ensure daemons.** Launches the [gha-rerun daemon](../skills/gha-rerun/SKILL.md) if it's not already running. The daemon owns CI rerun budget — without it, transient CI failures escalate to triage immediately.
+**Ensure daemons.** Launches the [gha-rerun daemon](../agents/gha-rerun.md) if it's not already running. The daemon owns CI rerun budget — without it, transient CI failures escalate to triage immediately.
 
 **Reap stranded worktrees.** Runs before monitoring (single haiku agent). Lists `git worktree list`, and for any worktree on an `<ownerPrefix>/W-` branch whose PR is already `MERGED`/`CLOSED` (e.g. user merged manually, so the WI dropped out of the in-flight query), removes the worktree and deletes the local branch. Skips the main worktree, workflow-isolation worktrees under `.claude/worktrees/`, and branches with no PR (still building). Never errors — partial progress is fine.
 
@@ -168,7 +168,7 @@ The owner gets GitHub's native approval notification — no Slack DM (it would l
 
 **Triage failures → Fix CI failures.** Triage classifies one of `flake-or-infra` / `e2e-test-issue` / `code-bug` / `unknown`. Each route runs in parallel: flakes/unknowns DM the runner; e2e issues spawn a fixer using the `analyze-e2e` command and `playwright-e2e` skill; code bugs re-enter a builder agent with the failure context and the original plan.
 
-**Keep in-flight current.** Only for PRs whose `mergeable === 'CONFLICTING'` — not every behind-develop PR. `git fetch origin develop` and merge into the worktree. Conflicts use [merge-conflicts skill](../skills/merge-conflicts/SKILL.md) best-effort; unresolvable conflicts DM the runner. Push if any merge happened. Runs **sequentially** across worktrees — merges can trigger compile/lint/test, and doing many at once crashes the machine.
+**Keep in-flight current.** Only for PRs whose `mergeable === 'CONFLICTING'` — not every behind-main PR. `git fetch origin main` and merge `origin/main` into the worktree. Conflicts use [merge-conflicts skill](../skills/merge-conflicts/SKILL.md) best-effort; unresolvable conflicts DM the runner. Push if any merge happened. Runs **sequentially** across worktrees — merges can trigger compile/lint/test, and doing many at once crashes the machine.
 
 **Open for review.** Green PRs only. Idempotent: gates each mutation behind a state check. Flips PR out of draft, sets WI to Ready for Review, reassigns reviewers per [.claude/skills/pr-draft/SKILL.md](../skills/pr-draft/SKILL.md), posts to `#ide-exp-code-review` (channel `C054SJJAB24`) tagging the runner, and removes the worktree.
 
@@ -187,7 +187,7 @@ Style revisions apply first; advocate revisions (effect `must`, e2e `must`, adve
 
 If the plan determines the WI is unimplementable (can't name files or definition of done), it returns `{verdict: 'blocked'}` and the workflow bounces the WI to `Waiting` with questions DM'd to the runner.
 
-**Build.** One commit per plan phase. Repo hooks (compile/lint/dead-code/LSP/effect) run on tool calls and drive correctness — the agent does not run its own retry loop. `npm install` re-runs if `package-lock.json` changes.
+**Build.** One commit per plan phase. Repo hooks (compile/lint/dead-code/LSP/effect) run on tool calls and drive correctness — the agent does not run its own retry loop. The workflow prompt says to re-run `npm install` if `package-lock.json` changes, but this repo uses pnpm (`pnpm-lock.yaml`, no `package-lock.json`).
 
 **Review.** Three parallel reads:
 
@@ -209,7 +209,7 @@ Verdicts: `confirmed` (kept at claimed severity) / `downgraded` (premise holds, 
 
 ### Worktrees
 
-Each WI gets an isolated git worktree at `../vscode-auto-wt/<ownerPrefix>-<wiName>-<slug>` on branch `<ownerPrefix>/<wiName>-<slug>`. The build, review, and fix phases all run inside that worktree (via `isolation: 'worktree'` on the agent calls). Worktrees are removed on Open for review; they're left in place when build/plan bounces a WI to `Waiting` so a human can take over.
+Each WI gets an isolated git worktree at `<projectRoot>/../<projectBasename>-wt/<ownerPrefix>-<wiName>-<slug>` on branch `<ownerPrefix>/<wiName>-<slug>`. The build, review, and fix phases all run inside that worktree (via `isolation: 'worktree'` on the agent calls). Worktrees are removed on Open for review; they're left in place when build/plan bounces a WI to `Waiting` so a human can take over.
 
 ### Exit codes (return shape)
 
@@ -218,10 +218,14 @@ Each WI gets an isolated git worktree at `../vscode-auto-wt/<ownerPrefix>-<wiNam
 | `identity-failed`         | Couldn't resolve runner identity                       |
 | `at-cap`                  | In-flight count >= `MAX_IN_FLIGHT`; only monitored     |
 | `idle`                    | No candidates; nothing to do                           |
+| `locked`                  | Another run holds the single-run lock; backed off      |
 | `claim-failed`            | Worktree creation or status update failed              |
 | `restart-failed`          | Reattaching worktree for a no-PR WI failed             |
+| `plan-failed`             | Plan phase failed                                      |
 | `plan-blocked`            | Plan agent determined WI not implementable             |
+| `build-failed`            | Build phase failed                                     |
 | `build-stuck`             | Build agent gave up; worktree preserved for handoff    |
+| `pr-failed`               | Draft PR creation failed                               |
 | `claimed-and-pr-opened`   | Successful tick: new draft PR exists                   |
 
 ### Constants
@@ -230,17 +234,16 @@ Edit at the top of the script:
 
 | Constant                   | Default                              | Purpose                                    |
 |----------------------------|--------------------------------------|--------------------------------------------|
-| `MAX_IN_FLIGHT`            | `args.maxInFlight ?? 5`              | Concurrent WI cap                          |
+| `MAX_IN_FLIGHT`            | `args.maxInFlight \|\| 5`             | Concurrent WI cap                          |
 | `SMALL_DIFF_LINES`         | `20`                                 | Below this, only always-applicable skills  |
 | `ALWAYS_APPLICABLE_SKILLS` | `['typescript','concise','paths']`   | Skills checked even on tiny diffs          |
 | `REVIEW_SKILL_DENYLIST`    | (operational skills)                 | Skills excluded from diff review           |
 | `SKILLS_DIR`               | `.claude/skills`                     | Where skills live                          |
 | `REVIEW_CHANNEL_ID`        | `C054SJJAB24`                        | `#ide-exp-code-review` Slack channel       |
-| `PROJECT_ROOT`             | `…/vscode-auto`                      | Worktree parent dir is `../vscode-auto-wt` |
 
 ### Related
 
-- [/auto-build-wi command](../skills/auto-build-wi/) — user-facing entry that invokes this workflow
+- `/auto-build-wi` command — user-facing entry that invokes this workflow (not in this repo; installed user-level)
 - [/loop command](https://docs.claude.com/) — schedules recurring runs
-- [gha-rerun daemon](../skills/gha-rerun/SKILL.md) — handles transient CI failures before triage kicks in
+- [gha-rerun daemon](../agents/gha-rerun.md) — handles transient CI failures before triage kicks in
 - [gus-cli skill](../skills/gus-cli/SKILL.md) — Team members table is the source of truth for runner identity
