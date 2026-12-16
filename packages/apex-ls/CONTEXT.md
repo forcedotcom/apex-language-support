@@ -14,9 +14,11 @@ _Avoid_: enrichment worker, pool worker, lspRequest worker
 **Data-owner worker**:
 The single stateful worker that owns the authoritative workspace graph at
 public-api detail (method bodies stripped) plus all raw file content, and never
-evicts. Serves dependent-discovery (`dataOwner:ResolveDependentUris`) and
-symbol-fetch requests. All its work runs on one serial fiber (reads drained,
-then one write), so heavy compute must not run here. Log prefix
+evicts. Serves symbol-fetch requests, the find-references/rename candidate
+prefilter (`dataOwner:FindOccurrenceCandidates`), rename checks
+(`CheckMemberConflicts`, `ResolveMethodRenameFamily`), and graph-walk dependent
+discovery (`dataOwner:ResolveDependentUris`). All its work runs on one serial
+fiber (reads drained, then one write), so heavy compute must not run here. Log prefix
 `apex-worker-dataOwner`; assistance namespace `dataOwner:`.
 _Avoid_: graph owner, symbol store
 
@@ -25,15 +27,18 @@ The data-owner's single processing loop that handles queued read/write items one
 at a time. Any operation blocking it stalls every other data-owner request.
 
 **Coordinator**:
-The extension-host-side component that owns the request queue (priority +
-timeout), dispatches LSP requests to workers over the wire, and mediates
-assistance calls between workers and the LSP client. Runs in the extension host
-process (not a worker thread) and has disk access.
+The language server's main thread (`LCSAdapter`, `LSPQueueManager`, the
+worker dispatcher, `CoordinatorAssistanceMediator`, `ResourceLoaderProxy`). It
+owns the LSP connection and request queue (priority + timeout), dispatches LSP
+requests to workers over the wire, and mediates assistance calls between
+workers and the LSP client. On desktop it is the main thread of the server's
+own Node child process (launched over stdio by the extension); on web it is the
+server Web Worker. It never runs in the VS Code extension host.
 _Avoid_: host, dispatcher, mediator
 
 **Worker boundary**:
-The process/thread split between the coordinator (extension host process) and
-the workers (each on its own thread), crossed by message-port wire protocol.
+The thread split between the coordinator (the server's main thread) and the
+workers (each on its own thread), crossed by message-port wire protocol.
 Requests go coordinator→worker; assistance calls go worker→coordinator.
 
 **Log reachability (worker → output channel)**:
@@ -54,31 +59,48 @@ data-owner through the typed `WorkerAssistancePort` that apex-ls injects in
 
 **In-body caller**:
 A file that calls the target symbol only inside a method body. Invisible in the
-public-api graph (bodies stripped), so it can only be found by content-prefilter.
+public-api graph (bodies stripped), so graph-walk discovery cannot find it;
+find-references and rename find it through the candidate prefilter plus a
+standalone parse.
 
 **Graph-walk discovery**:
-Finding callers via `findReferencesTo` over the public-api reverse index. Only
+Finding callers via `findReferencesTo` over the public-api reverse index
+(`resolveDependentUris`, served as `dataOwner:ResolveDependentUris`). Only
 surfaces edges that survive body-stripping (type/supertype/signature); misses
-in-body callers. For find-references this is insufficient by design — slated for
-removal in favor of workspace-wide content-prefilter.
+in-body callers. No longer used by find-references or rename; still used by
+go-to-implementation (`loadDependentsForReferences`) to load implementor and
+subtype tables into the request-pool worker.
 
-**Content-prefilter discovery**:
-Finding callers by word-boundary regex (`\bsymbolName\b`) over raw stored file
-content. The only source that surfaces in-body callers.
+**Candidate prefilter**:
+Phase 1 of find-references and rename. The data owner's
+`FindOccurrenceCandidates` (`OccurrenceCandidateService`) tests each stored
+document with `textMentionsSymbol` (a case-insensitive word-boundary match on
+the target name) and returns matching `{uri, content}` candidates. It only
+narrows which files to parse; it decides nothing semantic. Rename sets
+`skipTextFilter` to receive every stored document; that variant fails closed
+while a workspace-load session is still active.
+_Avoid_: content-prefilter discovery
+
+**Standalone candidate scan**:
+Phase 2. The request-pool worker parses each candidate on its own and scans
+that file's references for genuine usages of the target
+(`scanCandidatesForOccurrences`). Candidates are not ingested into the shared
+graph.
 
 **Full-detail recompile**:
-Compiling a discovered caller at full detail and ingesting it (`addSymbolTable`)
-so its in-body `METHOD_CALL` edges enter the graph and count as references. The
-data-owner ships each caller's raw content so the request-pool worker can do
-this. Distinct from discovery (which files call the target) — this materializes
-those callers' in-body edges.
+Recompiling the cursor file at full detail so the target under the cursor
+resolves to a name and kind (the data owner serves public-api detail, bodies
+stripped). Only the cursor file is recompiled; candidate files are handled by
+the standalone scan.
 
 ## Reference resolution
 
 **Reference resolution**:
-The final step (`ReferencesProcessingService.processReferences`): map cursor
-position → target symbol, enumerate references to it from the populated reverse
-index. Runs after discovery + full-detail recompile.
+The cursor-to-occurrences pipeline shared by find-references and rename
+(`resolveOccurrencesForCursorEffect` in `services/references/occurrenceResolution.ts`):
+full-detail recompile of the cursor file → resolve target → candidate
+prefilter → standalone candidate scan. `ReferencesProcessingService.resolveReferences`
+then maps the occurrences to LSP `Location[]`.
 
 **Self reference**:
 The declaration site of the target symbol. Included as a location when

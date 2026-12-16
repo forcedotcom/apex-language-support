@@ -45,7 +45,7 @@ Monitor running e2e playwright tests for current branch, download artifacts on f
 5. **Offer Analysis** (if artifacts downloaded)
    - Search HTML reports: `playwright-report/index.html` or `**/playwright-report/index.html`
    - Search test results: `test-results/` directory
-   - Search span traces: `**/spans/*.jsonl`
+   - Search span traces (if any were uploaded): `**/*.jsonl`
    - Reference: `.claude/skills/playwright-e2e/references/coding-playwright-tests.md`, `.claude/skills/playwright-e2e/references/iterating-playwright-tests.md`
    - Offer: open HTML report, show test results, open workflow (`gh run view <run-id> --web`)
 
@@ -103,9 +103,10 @@ Organized by branch and run ID.
 
 ## Span files from CI artifacts
 
-- Location: `.e2e-artifacts/<branch>/<run>/**/spans/*.jsonl` (CI copies spans into `test-results/spans/`)
-- Format: JSONL (one span per line, parse with `JSON.parse`)
-- Fields: `name`, `traceId`, `spanId`, `parentSpanId`, `durationMs`, `status`, `startTime`, `attributes`
+The `e2e-tests.yml` workflow does not currently collect span files (artifacts are `e2e-tests/test-results/`, `playwright-report/`, and failure screenshots/videos), so CI downloads normally contain no `spans/` directory. If a run does include `.jsonl` span files:
+
+- Format: JSONL (one record per line, parse with `JSON.parse`; `kind` is `span` or `log`)
+- Span fields: `name`, `traceId`, `spanId`, `parentSpanId`, `startTimeUnixNano`, `endTimeUnixNano`, `status`, `attributes`
 
 Quick inspect:
 

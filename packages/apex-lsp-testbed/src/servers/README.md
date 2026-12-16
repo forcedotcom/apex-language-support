@@ -5,7 +5,7 @@ Server implementations for running the Apex Language Server standalone (outside 
 ## Prerequisites
 
 - Java 11+ (Jorje server)
-- Node 18+
+- Node `^22.12.0 || >=24.0.0`
 
 ## Server Types
 
@@ -17,8 +17,13 @@ Server implementations for running the Apex Language Server standalone (outside 
 
 ### nodeServer/ — Node.js Server (apex-ls)
 
-- TypeScript implementation for VS Code integration
-- Uses Node.js stdio for LSP communication
+- The CLI launches the bundled `packages/apex-ls/dist/server.node.js` (falling back to `packages/apex-ls/out/node/server.node.js`) over stdio
+- `nodeServer/index.ts` only re-exports the web server harness
+
+### webServer/ — Web Server Harness
+
+- `webLanguageServerHarness.ts` — harness for the browser build of apex-ls
+- `runWebServer.ts` — runs the harness standalone
 
 ### demo/ — Mock Server
 
@@ -32,11 +37,13 @@ Server implementations for running the Apex Language Server standalone (outside 
 ```bash
 npm run start:jorje            # default
 npm run start:jorje:verbose    # verbose logging
-npm run start:jorje:debug      # attach debugger (port 2739)
+npm run start:jorje:debug      # Node inspector; JDWP on port 2739 without suspend
 npm run start:jorje:debug:suspend  # suspend on startup for debugger attach
 ```
 
-Interactive commands: `1` document symbols, `2` hover info, `exit` shutdown.
+These scripts run the testbed CLI, which prints the server capabilities and exits.
+The interactive commands (`1` document symbols, `2` hover info, `exit` shutdown)
+are provided by `runJavaServer.ts` (`node out/servers/jorje/runJavaServer.js`).
 
 ### Node.js Server
 
@@ -66,7 +73,7 @@ npm run start:demo:verbose
 
 ### Node.js Server
 
-- `EXTENSION_LS_SERVER_PATH` — optional path to server module; auto-located if unset
+- The server module path is resolved from the repository root (see `createClientOptions` in `src/utils/serverUtils.ts`); it is not configurable through an environment variable
 
 ## Programmatic Usage (Jorje)
 
@@ -89,7 +96,7 @@ const server = await launchJavaServer({
 
 ## Debugging Jorje
 
-1. Set `LANGUAGE_SERVER_LOG_LEVEL=DEBUG`
+1. Set `LANGUAGE_SERVER_LOG_LEVEL=DEBUG` (read by `runJavaServer.ts`; the CLI path uses the launcher's `logLevel` option instead)
 2. Start with a debug script (`start:jorje:debug` or `start:jorje:debug:suspend`)
 3. Attach Java debugger to port 2739
 

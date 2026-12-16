@@ -26,8 +26,9 @@ Use GitHub Actions for these workflows:
 - `ci.yml` for compile/lint/test/package verification
 - `e2e-tests.yml` for web and desktop Playwright validation
 - `package.yml` for VSIX packaging checks
-- `nightly.yml` and `nightly-extensions.yml` for extension release flow (including dry-run)
-- `release-npm.yml` for npm package release flow
+- `nightly.yml` for the nightly extension release flow (including dry-run)
+- `promote-prerelease.yml`, `promote-stable.yml`, and `manual-publish.yml` for marketplace publication
+- `release-npm.yml` for npm package release flow (currently broken: it calls the deleted `.github/scripts/index.ts`)
 
 ## Suggested Validation Order
 
@@ -44,4 +45,4 @@ Use GitHub Actions for these workflows:
 - [ ] `pnpm run bundle` passes
 - [ ] `e2e-tests.yml` results are acceptable
 - [ ] Dry-run release workflows complete successfully
-- [ ] Required GitHub secrets are configured (`NPM_TOKEN`, `VSCE_PAT`, `OVSX_PAT`, etc.)
+- [ ] Required GitHub secrets are configured (`NPM_TOKEN`, `VSCE_PERSONAL_ACCESS_TOKEN`, `IDEE_GH_TOKEN`, etc.)

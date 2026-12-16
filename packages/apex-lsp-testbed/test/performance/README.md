@@ -6,6 +6,10 @@ This directory contains native [Vitest benchmarks](https://vitest.dev/guide/benc
 
 - `lsp-benchmarks.perf.ts` - End-to-end LSP protocol benchmarks (client/server communication)
 - `eda-workspace.perf.ts` - Large workspace compilation analysis using real EDA codebase
+- `server-comparison.test.ts` - Server type performance comparison (included in the perf config)
+- `benchmarkSuite.perf.ts` - Self-test for the `vitest-benchmark-suite.ts` helper
+
+Shared helpers: `vitest-benchmark-suite.ts`, `eda-performance-helpers.ts`.
 
 ## Running Benchmarks
 
@@ -20,7 +24,7 @@ QUICK=true npm run test:perf
 ```
 
 - **Purpose**: Verify benchmarks work without waiting for comprehensive analysis
-- **LSP Benchmarks**: Fast settings (maxTime=6s, minSamples=2)
+- **LSP Benchmarks**: Fast settings (maxTime=1s, minSamples=1)
 - **EDA Workspace**: Skips large tests, uses 3-5 files where applicable
 - **Use when**: Developing benchmarks, fixing bugs, quick CI checks
 
@@ -33,7 +37,7 @@ npm run test:perf
 ```
 
 - **Purpose**: Get reasonably accurate performance data for local testing
-- **LSP Benchmarks**: Balanced settings (maxTime=8s, minSamples=2)
+- **LSP Benchmarks**: Balanced settings (maxTime=6s suite / 8s individual, minSamples=2)
 - **EDA Workspace**: 10-20 files for manageable runtime
 - **Use when**: Investigating performance issues, comparing changes locally
 
@@ -46,7 +50,7 @@ CI=true npm run test:perf
 ```
 
 - **Purpose**: Exercise the full benchmark sampling budget
-- **LSP Benchmarks**: Comprehensive settings (maxTime=30s, minSamples=3-5)
+- **LSP Benchmarks**: Comprehensive settings (maxTime=30s/minSamples=3 suite, maxTime=60s/minSamples=5 individual)
 - **EDA Workspace**: 50-100 files for thorough analysis
 - **Use when**: Automated CI runs, official performance tracking
 

@@ -6,6 +6,8 @@ Standard Language Server Protocol (LSP) compliant services for the Apex Language
 
 This package implements services that conform to the LSP specification, providing core language features for Apex development within any LSP-compatible editor or IDE.
 
+`@salesforce/apex-lsp-compliant-services` is an internal workspace package, not published to npm; other packages in this monorepo depend on it via `"@salesforce/apex-lsp-compliant-services": "workspace:*"`.
+
 ## Features
 
 - Text document synchronization with intelligent caching
@@ -20,6 +22,8 @@ This package implements services that conform to the LSP specification, providin
 ## Dependencies
 
 - `@salesforce/apex-lsp-parser-ast`: Apex language parser and AST functionality from this monorepo
+- `@salesforce/apex-lsp-shared`: Shared settings, capabilities, logging, and wire schemas from this monorepo
+- `effect`: Effect runtime used by services and the request queue
 - `vscode-languageserver`: VSCode Language Server implementation
 - `vscode-languageserver-protocol`: LSP protocol definitions
 
@@ -73,23 +77,7 @@ The following services automatically benefit from caching:
 
 ### Cache Configuration
 
-Cache behavior can be configured through server settings:
-
-```json
-{
-  "apex": {
-    "cache": {
-      "maxSize": 100,
-      "enableStatistics": true,
-      "logLevel": "debug"
-    }
-  }
-}
-```
-
-- **`maxSize`** (number, default: `100`): Maximum number of documents to cache.
-- **`enableStatistics`** (boolean, default: `true`): Enable cache performance statistics.
-- **`logLevel`** (string, default: `"debug"`): Logging level for cache operations.
+The document state cache (`DocumentStateCache`) holds up to 100 documents by default (the `maxSize` constructor argument). It is not configurable through server settings.
 
 ## Request Prerequisite Orchestration
 
@@ -102,18 +90,20 @@ Symbol tables are progressively enriched through layered compilation:
 - **`'public-api'`**: Fast, public-only symbol collection for immediate feedback
 - **`'protected'`**: Adds protected members for inheritance analysis
 - **`'private'`**: Adds private members (full visibility)
-- **`'full'`**: Equivalent to `'private'` — all layers applied
+- **`'full'`**: Adds method-body locals and block contents on top of `'private'`
 
 ### Prerequisite Requirements by Request Type
 
-| Request Type     | Required Detail Level | Rationale                                      |
-| ---------------- | --------------------- | ---------------------------------------------- |
-| `documentSymbol` | `'public-api'`        | Public outline sufficient for navigation       |
-| `hover`          | `'public-api'`        | Public information sufficient for quick info   |
-| `completion`     | `'protected'`         | Need protected members for inheritance context |
-| `diagnostics`    | `'full'`              | Need all members for complete validation       |
-| `references`     | `'full'`              | Need all members to find all references        |
-| `definition`     | `'full'`              | Need all members for accurate navigation       |
+Defined in `src/config/lspRequestPolicy.ts` (`LSP_REQUEST_POLICY`):
+
+| Request Type     | Required Detail Level | Rationale                                   |
+| ---------------- | --------------------- | ------------------------------------------- |
+| `documentSymbol` | `'private'`           | Same-file outline including private members |
+| `hover`          | `'full'`              | Resolve symbols inside method bodies        |
+| `completion`     | `'private'`           | Same-file members for completion context    |
+| `diagnostics`    | `'full'`              | Need all members for complete validation    |
+| `references`     | `'full'`              | Need all members to find all references     |
+| `definition`     | `'full'`              | Need all members for accurate navigation    |
 
 ### Enrichment Process
 
@@ -123,18 +113,17 @@ Each layer is applied at most once per file. The symbol table tracks its current
 
 ## Capabilities System
 
-The capabilities system provides platform-agnostic feature management with mode-specific optimizations.
+The capabilities system (from `@salesforce/apex-lsp-shared`) provides platform-agnostic feature management with mode-specific optimizations.
 
 ### Server Modes
 
-- **Production Mode**: Optimized for performance and stability. Disables hover provider, completion resolve provider, and will-save notifications. Uses full text document sync.
-- **Development Mode**: Full feature set with incremental text document sync and enhanced diagnostic processing.
-- **Test Mode**: Optimized for consistent behavior across test runs.
+- **Production Mode**: Conservative, production-ready feature set with full text document sync. Separate sets for web (`PRODUCTION_WEB_CAPABILITIES`, includes hover, definition, references, folding ranges) and desktop (`PRODUCTION_DESKTOP_CAPABILITIES`: document symbols, code lens, execute command, semantic tokens). Completion, diagnostics, and rename are not advertised.
+- **Development Mode**: Extends the production web set with completion, diagnostics, rename, implementation, code actions, and custom Apex capabilities. Also uses full text document sync.
 
 ### Usage
 
 ```typescript
-import { ApexCapabilitiesManager } from '@salesforce/apex-lsp-compliant-services';
+import { ApexCapabilitiesManager } from '@salesforce/apex-lsp-shared';
 
 const manager = ApexCapabilitiesManager.getInstance();
 manager.setMode('development');
@@ -144,18 +133,18 @@ const capabilities = manager.getCapabilities();
 Custom overrides can be applied via `LSPConfigurationManager`:
 
 ```typescript
-import { LSPConfigurationManager } from '@salesforce/apex-lsp-compliant-services';
+import { LSPConfigurationManager } from '@salesforce/apex-lsp-shared';
 
 const configManager = new LSPConfigurationManager({
-  mode: 'development',
   customCapabilities: {
     hoverProvider: false,
   },
 });
+configManager.setMode('development');
 const capabilities = configManager.getCapabilities();
 ```
 
-For detailed information, see [Capabilities Documentation](docs/CAPABILITIES.md) and [LSP Implementation Status](docs/LSP_IMPLEMENTATION_STATUS.md).
+Capability definitions live in `packages/apex-lsp-shared/src/capabilities/ApexLanguageServerCapabilities.ts`.
 
 ## Semantic Tokens
 
@@ -196,12 +185,7 @@ Configuration changes are applied immediately without requiring a server restart
 
 ### Configuration Sections
 
-The server looks for configuration in these sections (in order of precedence):
-
-1. `apex`
-2. `apexLanguageServer`
-3. `apex.languageServer`
-4. `salesforce.apex`
+The server reads Apex settings from the `apex` section of the received configuration (`settings.apex`), falling back to `apexLanguageServer` and then to the configuration object itself (`ApexSettingsManager.updateFromLSPConfiguration` in `@salesforce/apex-lsp-shared`).
 
 ### Comment Collection Settings
 
@@ -336,6 +320,6 @@ connection.onShutdown(async () => {
 # Compile the package
 npm run compile
 
-# Watch for changes during development
-npm run dev
+# Run tests
+npm run test
 ```

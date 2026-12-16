@@ -1,5 +1,7 @@
 # Org artifact resolution
 
+> **Status (2026-12-14):** Implemented as written (W-25041453, e95b330d #897). See `apex-lsp-vscode-extension/src/services/{org-metadata-catalog-adapter,default-org-change-watcher,salesforce-services-extension}.ts`, `missing-artifact-handler.ts`, `FileLifecycleService.evictUriScheme`, and `MAX_SOBJECT_WIRE_BYTES` in `apex-lsp-shared/src/wireSchemas.ts`.
+
 Missing-artifact resolution is workspace-first. When the workspace has no
 matching file, the desktop extension uses the Salesforce services extension API
 v2 `OrgMetadataCatalog`:

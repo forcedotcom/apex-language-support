@@ -21,15 +21,12 @@ Shared code (helpers, locators, configuration) for tests lives in `e2e-tests/sha
 
 ## Span files (when debugging traces)
 
-Available local + CI/GHA.
-
-- Output: `~/.sf/vscode-spans/` — `web-*.jsonl` (test:e2e:web), `node-*.jsonl` (test:e2e:desktop)
-- Auto-enabled (no manual enable needed)
-- CI runs: copied into `test-results/spans/` artifacts (see workflow upload/download in `references/analyze-e2e.md`)
+- Output: `~/.sf/vscode-spans/{ISO-timestamp}.jsonl` (written by the services SDK layer)
+- Not enabled by e2e setup: `e2e-tests/utils/setup.ts` does not set `salesforcedx-vscode-salesforcedx.enableFileTraces`, and the `e2e-tests.yml` workflow does not collect span files (it uploads `e2e-tests/test-results/` and `playwright-report/`)
 - Latest: `ls -lt ~/.sf/vscode-spans/`
 - Clear before run for fresh output: `rm -rf ~/.sf/vscode-spans/`
-- Format: JSONL; parse each line with `JSON.parse`
-- Fields: `name`, `traceId`, `spanId`, `parentSpanId`, `durationMs`, `status`, `startTime`, `attributes`
+- Format: JSONL; parse each line with `JSON.parse`; records are `kind: "span"` or `kind: "log"`
+- Span fields: `name`, `traceId`, `spanId`, `parentSpanId`, `startTimeUnixNano`, `endTimeUnixNano`, `status`, `attributes`, `resource`
 
 See `.claude/skills/span-file-export/SKILL.md` for enable/OTLP vs file.
 

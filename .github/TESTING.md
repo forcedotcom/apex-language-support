@@ -16,7 +16,7 @@ The testing strategy consists of multiple layers to ensure reliability:
 Before testing, ensure you have:
 
 - Node.js 22.12.0 or later (Node 22.12+ and supported newer releases)
-- npm 9.x or later
+- pnpm (version pinned in `package.json` `packageManager`, enabled through Corepack)
 - Git with access to the repository
 - GitHub repository with Actions enabled
 
@@ -34,69 +34,47 @@ chmod +x scripts/test-workflows.sh
 
 This script will:
 
+- ✅ Check the Node.js, pnpm, and Git environment
 - ✅ Validate workflow file existence
 - ✅ Check package.json scripts
 - ✅ Test package detection logic
 - ✅ Validate package structure
 - ✅ Test change detection
 - ✅ Verify version bumping logic
+- ✅ Run the extension API SemVer and paired hotfix release tests in `.github/scripts/`
 - ✅ Check artifact naming
 
 ### 2. Test Individual Components
 
-Use the manual testing workflow to test specific components:
-
-1. Go to **Actions** tab in GitHub
-2. Select **"Test Workflows Locally"**
-3. Choose a test type:
-   - **package-detection**: Test package discovery
-   - **change-detection**: Test change detection logic
-   - **artifact-creation**: Test VSIX creation
-   - **version-bumping**: Test version calculation
-   - **npm-publishing**: Test NPM package validation
-   - **extension-publishing**: Test extension validation
+There is no dedicated component-testing workflow. Use `workflow_dispatch` on an
+individual workflow (for example `package.yml`) or run its `dry-run` input.
 
 ### 3. Run Dry Run Release
 
-Simulate a complete release without publishing:
+Simulate a release without publishing by dispatching a release workflow with
+its dry-run input:
 
 1. Go to **Actions** tab in GitHub
-2. Select **"Dry Run Release"**
-3. Configure inputs:
-   - **Branch**: Branch to test from (default: main)
-   - **Packages**: NPM packages to test (default: all)
-   - **Extensions**: Extensions to test (default: all)
-   - **Registries**: Registries to test (default: vscode,openvsx)
+2. Select **"Nightly Release"** (or **"Promote Nightly to Pre-release"**, **"Promote Pre-release to Stable"**, **"Manual Publish"**, **"Release NPM Packages"**)
+3. Set **dry-run** to `true` and configure any other inputs (for example **branch** for Nightly Release)
 
 ## 🔍 Detailed Testing Guide
 
 ### Testing Package Detection
 
 ```bash
-# Test the get-packages action locally
-cd .github/actions/get-packages
+# List packages by kind (extensions have a "publisher" field)
 node -e "
 const fs = require('fs');
 const path = require('path');
 
-const packages = fs.readdirSync('../../../../packages')
-  .filter(pkg => fs.statSync(path.join('../../../../packages', pkg)).isDirectory())
-  .filter(pkg => fs.existsSync(path.join('../../../../packages', pkg, 'package.json')));
-
-const npmPackages = [];
-const extensions = [];
-
-packages.forEach(pkg => {
-  const pkgJson = JSON.parse(fs.readFileSync(path.join('../../../../packages', pkg, 'package.json')));
-  if (pkgJson.publisher) {
-    extensions.push(pkg);
-  } else {
-    npmPackages.push(pkg);
-  }
-});
-
-console.log('NPM Packages:', npmPackages.join(','));
-console.log('Extensions:', extensions.join(','));
+for (const pkg of fs.readdirSync('packages')) {
+  const file = path.join('packages', pkg, 'package.json');
+  if (!fs.existsSync(file)) continue;
+  const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const kind = json.publisher ? 'extension' : json.private ? 'private' : 'package';
+  console.log(kind.padEnd(10), json.name);
+}
 "
 ```
 
@@ -181,7 +159,7 @@ echo "Current: $CURRENT_VERSION -> New: $NEW_VERSION"
 - Run local validation script: `./scripts/test-workflows.sh`
 - Check package.json files for correct structure
 - Verify publisher field presence/absence
-- Test get-packages action manually
+- Run the package detection snippet above
 
 ### Issue: Version Bumping Incorrect
 
@@ -233,11 +211,11 @@ git push origin test-workflow
 ### Testing with Different Node Versions
 
 ```bash
-# Test locally with different Node versions
-nvm use 18
+# Test locally with different Node versions (engines: ^22.12.0 || >=24.0.0)
+nvm use 22
 pnpm run test
 
-nvm use 20
+nvm use 24
 pnpm run test
 
 nvm use node

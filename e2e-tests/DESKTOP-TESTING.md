@@ -52,8 +52,8 @@ Desktop mode launches **actual VS Code Desktop (Electron)** with the Apex extens
 
 **Command:**
 ```bash
-npm run test:e2e
-npm run test:e2e:web:chromium
+pnpm run test:e2e
+pnpm run test:e2e:web:chromium
 ```
 
 ### Desktop Mode
@@ -76,8 +76,8 @@ npm run test:e2e:web:chromium
 
 **Command:**
 ```bash
-npm run test:e2e:desktop
-npm run test:e2e:desktop:chromium
+pnpm run test:e2e:desktop
+pnpm run test:e2e:desktop:chromium
 ```
 
 ---
@@ -88,18 +88,18 @@ npm run test:e2e:desktop:chromium
 
 ```bash
 # From repository root
-npm run compile
-npm run bundle
+pnpm run compile
+pnpm run bundle
 ```
 
 ### 2. Run Desktop Tests
 
 ```bash
 # Run with default browser (Chromium)
-npm run test:e2e:desktop
+pnpm run test:e2e:desktop
 
 # Debug mode with visible browser
-npm run test:e2e:desktop:debug
+pnpm run test:e2e:desktop:debug
 ```
 
 ---
@@ -114,13 +114,13 @@ Desktop mode uses `playwright.config.desktop.ts` and the `createDesktopTest` fix
 # Enable debug mode (pauses on failure, keeps VS Code open)
 DEBUG_MODE=1
 
-# CI mode (retries, sequential retry on failure)
+# CI mode (2 desktop retries, max 3 failures)
 CI=1
 
 # Sequential execution (used for --last-failed retry)
 E2E_SEQUENTIAL=1
 
-# Disable retries (used for try-run in CI)
+# Disable desktop retries
 E2E_NO_RETRIES=1
 ```
 
@@ -138,23 +138,23 @@ E2E_NO_RETRIES=1
 
 ```bash
 # Run all desktop tests (Chromium)
-npm run test:e2e:desktop
+pnpm run test:e2e:desktop
 
 # From repository root
-npm run test:e2e:desktop
+pnpm run test:e2e:desktop
 
 # From e2e-tests directory
-npm run test:e2e:desktop
+pnpm run test:e2e:desktop
 ```
 
 ### Run Commands
 
 ```bash
 # Run desktop tests (uses VS Code Electron)
-npm run test:e2e:desktop
-npm run test:e2e:desktop:chromium   # Same as above
-npm run test:e2e:desktop:webkit     # Same config, different script name
-npm run test:e2e:desktop:all-browsers
+pnpm run test:e2e:desktop
+pnpm run test:e2e:desktop:chromium   # Same as above
+pnpm run test:e2e:desktop:webkit     # Same config, different script name
+pnpm run test:e2e:desktop:all-browsers
 ```
 
 All desktop scripts use the same `playwright.config.desktop.ts` and `desktop-electron` project.
@@ -163,23 +163,23 @@ All desktop scripts use the same `playwright.config.desktop.ts` and `desktop-ele
 
 ```bash
 # Debug with VS Code window visible (pauses on failure)
-npm run test:e2e:desktop:debug
+pnpm run test:e2e:desktop:debug
 
 # Debug specific test file
-npm run test:e2e:desktop:debug -- tests/apex-outline.spec.ts
+pnpm run test:e2e:desktop:debug -- tests/apex-outline.spec.ts
 ```
 
 ### Advanced Commands
 
 ```bash
 # Run specific test file
-npx playwright test tests/apex-hover.spec.ts --config=playwright.config.desktop.ts
+pnpm exec playwright test tests/apex-hover.spec.ts --config=playwright.config.desktop.ts
 
 # Run tests matching pattern
-npx playwright test --config=playwright.config.desktop.ts --grep "should navigate"
+pnpm exec playwright test --config=playwright.config.desktop.ts --grep "should navigate"
 
 # Run with explicit project
-npx playwright test --config=playwright.config.desktop.ts --project=desktop-electron
+pnpm exec playwright test --config=playwright.config.desktop.ts --project=desktop-electron
 ```
 
 ---
@@ -190,7 +190,7 @@ npx playwright test --config=playwright.config.desktop.ts --project=desktop-elec
 
 ```bash
 # Open Playwright Inspector (step through tests)
-npm run test:e2e:desktop:debug
+pnpm run test:e2e:desktop:debug
 
 # DEBUG_MODE pauses on failure and keeps VS Code window open for inspection
 ```
@@ -199,18 +199,18 @@ npm run test:e2e:desktop:debug
 
 ```bash
 # Record trace for debugging
-npx playwright test --config=playwright.config.desktop.ts --trace=on
+pnpm exec playwright test --config=playwright.config.desktop.ts --trace=on
 
 # View trace
-npx playwright show-trace trace.zip
+pnpm exec playwright show-trace trace.zip
 ```
 
 ### Screenshots and Videos
 
-Desktop tests (via `createDesktopTest` fixture) automatically capture:
-- **Screenshots:** On failure (CI: all tests)
+Desktop tests (via `createDesktopTest` fixture and `playwright.config.desktop.ts`) automatically capture:
+- **Screenshots:** All tests (`screenshot: 'on'`)
 - **Videos:** Renamed with test name for easy identification (e.g., `MyTestName.webm`)
-- **Traces:** On first retry
+- **Traces:** All tests (`trace: 'on'`)
 
 ### Console Logging
 
@@ -245,7 +245,7 @@ console.log('📋 Information');
 
 Always start desktop testing with Chromium:
 ```bash
-npm run test:e2e:desktop:chromium
+pnpm run test:e2e:desktop:chromium
 ```
 
 Then expand to other browsers if needed.
@@ -254,17 +254,17 @@ Then expand to other browsers if needed.
 
 Use debug mode during test development:
 ```bash
-npm run test:e2e:desktop:debug
+pnpm run test:e2e:desktop:debug
 ```
 
 This enables:
-- Headed browser (visible)
-- Slow motion (300ms delay)
-- Better error visibility
+- Headed VS Code window (visible)
+- No test timeout
+- Pause on failure (keeps VS Code window open)
 
 ### 4. Use createDesktopTest for Desktop Tests
 
-Desktop tests require the `createDesktopTest` fixture which launches VS Code Electron. Tests using this fixture must import from `../fixtures/createDesktopTest` rather than the web `apexFixtures`.
+Desktop tests use the `createDesktopTest` fixture which launches VS Code Electron. Specs import from `../fixtures/apexFixtures` as usual; it switches to `createDesktopTest` automatically when `VSCODE_DESKTOP=1` (set by the desktop scripts).
 
 ### 5. Leverage Desktop Features
 
@@ -298,12 +298,12 @@ test('should perform within time limit', async ({ apexEditor }) => {
 
 **Solution:** Use the npm scripts (they set `VSCODE_DESKTOP` automatically):
 ```bash
-npm run test:e2e:desktop
+pnpm run test:e2e:desktop
 ```
 
 Ensure extension is built first:
 ```bash
-npm run compile && npm run bundle
+pnpm run compile && pnpm run bundle
 ```
 
 ### Issue: VS Code download fails
@@ -315,9 +315,9 @@ npm run compile && npm run bundle
 **Possible causes:**
 1. **Different environment** - Desktop uses actual VS Code, not browser
 2. **Timing differences** - Electron may have different timing
-3. **Fixture mismatch** - Current test specs use web fixtures; desktop tests need `createDesktopTest`
+3. **Fixture mismatch** - `apexFixtures` only uses `createDesktopTest` when `VSCODE_DESKTOP=1`
 
-**Solution:** Desktop-specific tests must use the `createDesktopTest` fixture.
+**Solution:** Run through the desktop scripts (or set `VSCODE_DESKTOP=1`) so the desktop fixture is used.
 
 ### Issue: Tests are slow in desktop mode
 
@@ -329,10 +329,10 @@ npm run compile && npm run bundle
 **Solutions:**
 ```bash
 # Run specific tests
-npx playwright test tests/apex-hover.spec.ts --config=playwright.config.desktop.ts
+pnpm exec playwright test tests/apex-hover.spec.ts --config=playwright.config.desktop.ts
 
 # Reduce workers for memory-intensive tests
-npx playwright test --config=playwright.config.desktop.ts --workers=1
+pnpm exec playwright test --config=playwright.config.desktop.ts --workers=1
 ```
 
 ### Issue: Memory issues in desktop mode
@@ -340,10 +340,10 @@ npx playwright test --config=playwright.config.desktop.ts --workers=1
 **Solution:**
 ```bash
 # Reduce parallel workers
-npx playwright test --config=playwright.config.desktop.ts --workers=1
+pnpm exec playwright test --config=playwright.config.desktop.ts --workers=1
 
 # Run tests serially
-E2E_SEQUENTIAL=1 npx playwright test --config=playwright.config.desktop.ts
+E2E_SEQUENTIAL=1 pnpm exec playwright test --config=playwright.config.desktop.ts
 ```
 
 ---
@@ -365,22 +365,22 @@ E2E_SEQUENTIAL=1 npx playwright test --config=playwright.config.desktop.ts
 **1. Use Workers Wisely:**
 ```bash
 # Fast parallel execution
-npx playwright test --config=playwright.config.desktop.ts --workers=4
+pnpm exec playwright test --config=playwright.config.desktop.ts --workers=4
 
 # Single worker for memory-intensive tests
-npx playwright test --config=playwright.config.desktop.ts --workers=1
+pnpm exec playwright test --config=playwright.config.desktop.ts --workers=1
 ```
 
 **2. Run Specific Tests:**
 ```bash
 # Don't run full suite if not needed
-npx playwright test tests/apex-hover.spec.ts --config=playwright.config.desktop.ts
+pnpm exec playwright test tests/apex-hover.spec.ts --config=playwright.config.desktop.ts
 ```
 
 **3. Disable Unnecessary Features:**
 ```bash
-# Disable video/screenshots for faster execution
-npx playwright test --config=playwright.config.desktop.ts --video=off --screenshot=off
+# Disable traces for faster execution (screenshots/videos are set in config/fixture, not CLI flags)
+pnpm exec playwright test --config=playwright.config.desktop.ts --trace=off
 ```
 
 ---

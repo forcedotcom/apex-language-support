@@ -1,6 +1,6 @@
 ---
 name: writing-tests
-description: Write comprehensive tests for all components using Jest, Effect-TS, and test helpers. Use when creating new tests, adding test cases, or when the user asks to write tests, add test coverage, or test specific functionality.
+description: Write comprehensive tests for all components using Vitest, Effect-TS, and test helpers. Use when creating new tests, adding test cases, or when the user asks to write tests, add test coverage, or test specific functionality.
 ---
 
 # Writing Tests
@@ -9,7 +9,7 @@ description: Write comprehensive tests for all components using Jest, Effect-TS,
 
 **When writing tests:**
 
-1. Use Jest with `describe`/`it` blocks
+1. Use Vitest with `describe`/`it` blocks (globals are enabled; mocks use `vi.fn()`)
 2. Use Effect-TS for async operations (not async/await)
 3. Test both valid and invalid cases
 4. **Add debugging to production code** using `Effect.logDebug` in the code being tested
@@ -88,7 +88,7 @@ beforeEach(() => {
 ```typescript
 // Only mock when testing error conditions that are hard to trigger
 const mockService = {
-  getData: jest.fn().mockRejectedValue(new Error('Network error')),
+  getData: vi.fn().mockRejectedValue(new Error('Network error')),
 } as unknown as MyService;
 ```
 
@@ -265,7 +265,7 @@ afterEach(() => {
 ```typescript
 // Bad - unnecessary mock
 const mockSymbolManager = {
-  getSymbol: jest.fn().mockReturnValue(symbol),
+  getSymbol: vi.fn().mockReturnValue(symbol),
 } as ApexSymbolManager;
 ```
 
@@ -408,7 +408,7 @@ expect(hasError).toBe(true);
 - **Test Helpers**: See `test/semantics/validation/validators/helpers/validation-test-helpers.ts` for validator-specific helpers
 - **Error Codes**: See `src/generated/ErrorCodes.ts` for validator error codes
 - **Example Tests**:
-  - Validators: `test/semantics/validation/validators/OperatorValidator.test.ts`
+  - Validators: `test/semantics/validation/validators/LiteralValidator.test.ts`
   - Symbol Manager: `test/symbols/ApexSymbolManager.getSymbolAtPosition.test.ts`
   - Types: `test/types/typeReference.test.ts`
-- **Effect-TS Testing**: See `prefer-effect-ts` skill for Effect patterns
+- **Effect-TS Testing**: See `effect-best-practices` skill for Effect patterns

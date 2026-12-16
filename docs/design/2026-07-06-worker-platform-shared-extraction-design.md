@@ -1,5 +1,7 @@
 # Worker Platform Shared Extraction — Design
 
+> **Status (2026-12-14):** Implemented with later changes — landed in a407c41c (#533, W-23333500): `packages/apex-ls/src/worker.platform.shared.ts` holds the shared logic, both entries import it via `./worker.platform.shared.ts` (each import line carries a `// @ts-ignore`), `tsconfig.worker.json` has `emitDeclarationOnly` + `allowImportingTsExtensions`, and the `out/worker.d.ts` copy step is gone. Since then, parts of the shared module have been split into `packages/apex-ls/src/worker/{crossFileResolution,dataOwnerQueue,requestTypes,runtimeContext}.ts`, and cursor/references helpers moved to `@salesforce/apex-lsp-compliant-services` (W-24989617); handlers are now served via role RPC groups (`dataOwnerWorkerRpc.ts`, `requestPoolWorkerRpc.ts`, `resourceLoaderWorkerRpc.ts`).
+
 **Date:** 2026-07-06
 **Work item:** W-23333500 — "Consolidate overlapping logic between Node and Web worker platform entry points" (Epic: IDE Apex Language Support - Jorje Parity)
 
@@ -26,10 +28,10 @@ This design resolves that blocker and re-attempts the extraction.
 
 New file: `packages/apex-ls/src/worker.platform.shared.ts`. Contains, per the work item's own inventory:
 
-- **Enrichment helpers:** `resolveMissingNamesViaDataOwner`, `loadDependentsForReferences`, `recompileCursorFileAtFullDetail`, `loadReferencedTypesForFile`, `declaringFileForCursorSymbol`
+- **Enrichment helpers:** `resolveMissingNamesViaDataOwner`, `loadDependentsForReferences`, `recompileCursorFileAtFullDetail`, `loadReferencedTypesForFile`, `declaringFileForCursorSymbol` _(Outdated: all except `loadDependentsForReferences` now live in `lsp-compliant-services/src/services/cursor/{crossFileResolution,cursorResolution}.ts`, with worker bindings in `apex-ls/src/worker/crossFileResolution.ts`; the shared module only re-exports them.)_
 - **Data-owner handlers:** `DataOwnerQuerySymbolByName`, `ResolveDepUris`, `ResolveDependentUris`
 - **Handler factories + types:** `dataOwnerDocHandler`, `requestHandler`, `PositionReq`/`DocOnlyReq`/`DocWithContentReq`
-- **Core infra:** `AllWorkerRequests` schema, `WorkerDocument`, `cloneForWire`, `writeBackCompiledSymbols`, `handleWorkerInitRole`, readiness latch, tiered data-owner queue, service bootstrapping, full LSP request-handler dispatch + handlers map
+- **Core infra:** `AllWorkerRequests` schema, `WorkerDocument`, `cloneForWire`, `writeBackCompiledSymbols`, `handleWorkerInitRole`, readiness latch, tiered data-owner queue, service bootstrapping, full LSP request-handler dispatch + handlers map _(Outdated: `writeBackCompiledSymbols` was removed in 8febdde2 (write-back is now `writeBackEnrichedSymbols` / `writeBackPreparedLspRequest`); the readiness latch and tiered queue moved to `apex-ls/src/worker/dataOwnerQueue.ts`, and the request types to `apex-ls/src/worker/requestTypes.ts`.)_
 
 Stays platform-specific (unchanged, per the work item):
 

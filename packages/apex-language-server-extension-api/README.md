@@ -43,20 +43,28 @@ The root entry has no runtime or declaration dependency on Effect. Consumers tha
 
 ## Releases
 
-The package follows its own SemVer line and is not numerically synchronized with
-the host extension. API-only publishing is disabled: supported new API releases
-are produced only by the paired hotfix workflow alongside a verified VS Code
-Marketplace host publication, for the `nightly` or `pre-release` channels.
-Stable paired hotfixes are unsupported. The host's numeric `apiVersion` remains
-the runtime compatibility check; package SemVer communicates contract changes
-and release channels. Consumers should validate the capabilities they require
-instead of inferring support from the host extension version.
+The API package is published to npm by the **Publish Extension API** workflow
+(`publish-extension-api.yml`) only after the matching host VSIX has reached the
+VS Code Marketplace. The Marketplace publish and promotion workflows dispatch it
+automatically. On this path the API version is derived from the extension
+release tag, so it matches the host release version. The dispatching workflows
+pass the npm dist-tag explicitly: `pre-release` for nightly and promoted
+pre-release builds, and `latest` for stable builds. Without one, the workflow
+defaults to `nightly` for nightly versions and `latest` otherwise. A manual
+dispatch with the existing extension release tag retries only the npm
+publication.
 
-Each published API version is marked by an immutable
-`apex-language-server-extension-api-v<version>` Git tag at its exact source
-commit. The paired workflow uses the nearest reachable tag as the release
-boundary, then derives the next API SemVer core from the highest Conventional
-Commit bump affecting this package (`fix:`, `feat:`, or breaking change).
+The **Paired Hotfix Release** workflow publishes a host VSIX and an
+independently versioned API package as one verified pair from an immutable
+source SHA, for the `nightly` or `pre-release` channels only; stable paired
+hotfixes are unsupported. Consumers should validate the capabilities they
+require instead of inferring support from the host extension version.
+
+Each published API version is marked by an
+`apex-language-server-extension-api-v<version>` Git tag. For paired hotfixes,
+the workflow uses the nearest reachable tag as the release boundary, then
+derives the next API SemVer core from the highest Conventional Commit bump
+affecting this package (`fix:`, `feat:`, or breaking change).
 
 Manual dispatch is the authorization control for paired Marketplace and npm
 writes: permission to dispatch includes permission to publish, without separate
