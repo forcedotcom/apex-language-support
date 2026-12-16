@@ -165,6 +165,12 @@ import {
   resolveReadiness,
   clearReadiness,
   symbolsAreCurrent,
+  markIngestPending,
+  ingestPendingSession,
+  settleIngest,
+  failIngestSession,
+  clearIngestPending,
+  dataOwnerReferenceReadiness,
   type DOQueueItem,
   type DOQueues,
   type ReadinessLatch,
@@ -705,6 +711,7 @@ function dataOwnerFileLifecycle(svc: DataOwnerServices): FileLifecycleService {
     storageManager: svc.storageManager,
     onEvicted: (uri) => {
       clearReadiness(uri);
+      clearIngestPending(uri);
       clearSymbolStateForUri(uri);
     },
   });
@@ -2697,13 +2704,10 @@ export const ensureDataOwnerServices: Effect.Effect<DataOwnerServices> =
           import('@salesforce/apex-lsp-parser-ast').ResourceLoaderService
         >;
         const svc = yield* Effect.promise(() =>
-          bootstrapDataOwnerServices(resourceLoaderLayer, {
-            isCurrent: (uri, hasTable) => symbolsAreCurrent(uri, -1, hasTable),
-            pendingLatch: (uri) => {
-              const latch = readinessLatches.get(uri);
-              return latch && !latch.settled ? latch.deferred : undefined;
-            },
-          }),
+          bootstrapDataOwnerServices(
+            resourceLoaderLayer,
+            dataOwnerReferenceReadiness,
+          ),
         );
         yield* Effect.logInfo('[DATA-OWNER] services bootstrapped');
         return svc;
@@ -4539,6 +4543,11 @@ export const workerHandlers = {
               );
             }
 
+            // Files this session stored but never committed (a failed compile
+            // or a whole-call failure) stay unproven; only their waiters are
+            // released. The batch handler runs this after every commit.
+            if (req.sessionId) failIngestSession(req.sessionId);
+
             // Drain remaining deferred references (legacy behavior)
             const resolved =
               yield* svc.symbolManager.drainAllDeferredReferences();
@@ -4868,17 +4877,28 @@ export const workerHandlers = {
                       entry.uri,
                       entry.sessionEpoch,
                     );
+                  // A newer ingest (another session) re-stored this file's
+                  // text after our entry was read: our compiled table is for
+                  // text that is no longer stored, and the newer session's own
+                  // commit will settle the marker.
+                  const markerSession = ingestPendingSession(entry.uri);
+                  const supersededByNewerIngest =
+                    markerSession !== undefined &&
+                    markerSession !== req.sessionId;
                   if (
                     !currentDocument ||
                     currentDocument.version !== entry.version ||
-                    openDocumentWins
+                    openDocumentWins ||
+                    supersededByNewerIngest
                   ) {
                     yield* Effect.annotateCurrentSpan({
                       'workspace.merge_outcome': !currentDocument
                         ? 'rejected-document-missing'
                         : openDocumentWins
                           ? 'rejected-open-document'
-                          : 'rejected-version-mismatch',
+                          : supersededByNewerIngest
+                            ? 'rejected-superseded-ingest'
+                            : 'rejected-version-mismatch',
                       'document.current_version':
                         currentDocument?.version ?? -1,
                     });
@@ -4887,8 +4907,24 @@ export const workerHandlers = {
                     if (!openDocumentWins) {
                       resolveReadiness(entry.uri, entry.version);
                     }
+                    // Our own marker for a file that can no longer commit
+                    // (deleted, edited past it, opened): release it.
+                    settleIngest(entry.uri, req.sessionId);
                     return { outcome: 'rejected' as const };
                   }
+
+                  // The stored text is exactly what this entry compiled, so
+                  // its table must win even over a higher-versioned leftover
+                  // (client versions reset to 1 across close/re-push).
+                  const existingTable = yield* Effect.promise(() =>
+                    svc.symbolManager.getSymbolTableForFile(entry.uri),
+                  );
+                  const existingTableVersion =
+                    existingTable?.getMetadata().documentVersion;
+                  const supersede =
+                    markerSession === req.sessionId ||
+                    (existingTableVersion !== undefined &&
+                      existingTableVersion > entry.version);
 
                   const deserializeStart = Date.now();
                   const symbolTable = reconstructCompiledSymbolTable(compiled);
@@ -4900,6 +4936,7 @@ export const workerHandlers = {
                     entry.uri,
                     entry.version,
                     compiled.parserDiagnostics.length > 0,
+                    { supersede },
                   );
                   const mergeMs = Date.now() - mergeStart;
                   getDocumentStateCache().merge(entry.uri, {
@@ -4908,6 +4945,7 @@ export const workerHandlers = {
                     timestamp: Date.now(),
                   });
                   resolveReadiness(entry.uri, entry.version);
+                  settleIngest(entry.uri, req.sessionId);
 
                   yield* Effect.annotateCurrentSpan({
                     'workspace.compile_ms': compiled.metrics.compileMs,
@@ -4937,6 +4975,9 @@ export const workerHandlers = {
 
           for (const failure of pipeline.failures) {
             resolveReadiness(failure.entry.uri, failure.entry.version);
+            // Not committed: the file stays unproven (marker kept) but its
+            // waiters are released now rather than at session close.
+            failIngestSession(req.sessionId, failure.entry.uri);
             yield* Effect.logWarning(
               `[DATA-OWNER] Workspace compilation failed for ${failure.entry.uri}: ` +
                 Cause.pretty(failure.cause),
@@ -5046,6 +5087,9 @@ export const workerHandlers = {
               DocumentLifecycleState.getInstance().markWorkspaceDocument(
                 entry.uri,
               );
+              // The table (if any) predates this text: unproven until the
+              // compile commit for this session lands.
+              markIngestPending(entry.uri, entry.version, req.sessionId);
             }
             const elapsed = Date.now() - startTime;
             yield* Effect.annotateCurrentSpan({
@@ -5466,6 +5510,19 @@ export const workerHandlers = {
                 return 0;
               }
 
+              // The open/changed text is authoritative. Replace (rather than
+              // merge into) a table that is newer by version or that predates
+              // workspace text still waiting for its commit.
+              const existingTable = yield* Effect.promise(() =>
+                svc.symbolManager.getSymbolTableForFile(req.uri),
+              );
+              const existingTableVersion =
+                existingTable?.getMetadata().documentVersion;
+              const supersede =
+                ingestPendingSession(req.uri) !== undefined ||
+                (existingTableVersion !== undefined &&
+                  existingTableVersion > req.version);
+
               const symbolTable = yield* Effect.withSpan(
                 'interactive.compile.deserialize',
                 { attributes: { 'document.uri': req.uri } },
@@ -5483,8 +5540,10 @@ export const workerHandlers = {
                   req.uri,
                   req.version,
                   compiled.parserDiagnostics.length > 0,
+                  { supersede },
                 ),
               );
+              clearIngestPending(req.uri);
 
               const workspaceLoadSessionActive =
                 svc.symbolManager.isWorkspaceLoadSessionActive();

@@ -1090,6 +1090,149 @@ describe('find-references through the worker topology (location count)', () => {
     expect(after).toBe(2);
   }, 120_000);
 
+  it('does not serve a stale table for a re-ingested file until its recompile commits (W-23355599)', async () => {
+    // A workspace reload re-stores a changed file's text before its compile
+    // commits. The previous table (same client-stamped version 1, no readiness
+    // latch) must not be scanned as current: its ranges are dropped and the
+    // file counts as incomplete until the new table lands.
+    const CHANGED_B_SRC = `public class RefCallerB {
+    public void run() {
+        // moved down
+        // by two lines
+        RefUtil u = new RefUtil();
+        String x = u.greet('b');
+        String y = u.greet('c');
+    }
+}`;
+    const program = Effect.gen(function* () {
+      const topology = yield* initializeTopology({
+        poolSize: 1,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const dispatcher = makeWorkerDispatcher(
+        topology,
+        logger,
+        (uri) => SOURCES[uri],
+      );
+      wireProductionMediator(topology, dispatcher, logger);
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentOpen', {
+          document: {
+            uri: UTIL_URI,
+            languageId: 'apex',
+            version: 1,
+            getText: () => UTIL_SRC,
+          },
+          textDocument: { uri: UTIL_URI },
+          text: UTIL_SRC,
+        }),
+      );
+      const ingest = dispatcher.createBatchIngestionDispatcher();
+      const compile = dispatcher.createDataOwnerCompileDispatcher();
+      yield* Effect.promise(() => ingest('wf-refs-stale-1', ALL_ENTRIES));
+      yield* Effect.promise(() =>
+        compile({ sessionId: 'wf-refs-stale-1', entries: ALL_ENTRIES }),
+      );
+
+      type Occurrences = {
+        occurrences: Array<{
+          uri: string;
+          identifierRange: { startLine: number };
+        }>;
+        incompleteCount: number;
+      };
+      const queryB = (readinessBudgetMs: number) =>
+        Effect.promise(
+          () =>
+            dispatcher.queryDataOwner('FindReferenceOccurrences', {
+              symbolName: 'greet',
+              symbolKind: 'method',
+              excludeUris: [],
+              readinessBudgetMs,
+            }) as Promise<Occurrences>,
+        ).pipe(
+          Effect.map((r) => ({
+            incompleteCount: r.incompleteCount,
+            lines: r.occurrences
+              .filter((o) => o.uri === CALLER_B_URI)
+              .map((o) => o.identifierRange.startLine)
+              .sort((a, b) => a - b),
+          })),
+        );
+      const bLocationLines = () =>
+        Effect.promise(() =>
+          dispatcher.dispatch('references', {
+            textDocument: { uri: UTIL_URI },
+            position: { line: 1, character: 18 },
+            context: { includeDeclaration: false },
+          }),
+        ).pipe(
+          Effect.map((r) =>
+            (
+              toLocations(r) as Array<{
+                uri?: string;
+                range?: { start: { line: number } };
+              }>
+            )
+              .filter((l) => (l.uri ?? '').includes('RefCallerB'))
+              .map((l) => l.range!.start.line)
+              .sort((a, b) => a - b),
+          ),
+        );
+
+      const baseline = yield* queryB(2000);
+      const baselineLocations = yield* bLocationLines();
+
+      // Re-ingest the changed text (new session, same client version 1) but
+      // do NOT compile it yet.
+      const changed = [
+        {
+          uri: CALLER_B_URI,
+          content: CHANGED_B_SRC,
+          languageId: 'apex',
+          version: 1,
+        },
+      ];
+      yield* Effect.promise(() => ingest('wf-refs-stale-2', changed));
+      const pending = yield* queryB(200);
+
+      yield* Effect.promise(() =>
+        compile({ sessionId: 'wf-refs-stale-2', entries: changed }),
+      );
+      const settled = yield* queryB(2000);
+      const settledLocations = yield* bLocationLines();
+      return {
+        baseline,
+        baselineLocations,
+        pending,
+        settled,
+        settledLocations,
+      };
+    }).pipe(Effect.scoped);
+
+    const result = await Effect.runPromise(program);
+    expect(result.baseline.lines).toHaveLength(2);
+    expect(result.baseline.incompleteCount).toBe(0);
+    // Stale ranges are withheld and the file is reported incomplete.
+    expect(result.pending.lines).toEqual([]);
+    expect(result.pending.incompleteCount).toBeGreaterThanOrEqual(1);
+    // After the commit only the new ranges remain (shifted down two lines).
+    expect(result.settled.incompleteCount).toBe(0);
+    expect(result.settled.lines).toEqual(
+      result.baseline.lines.map((line) => line + 2),
+    );
+    expect(result.settledLocations).toEqual(
+      result.baselineLocations.map((line) => line + 2),
+    );
+  }, 120_000);
+
   it('classifies a clean result partial when the coordinator reports wait-timeout', async () => {
     type SpanAttr = {
       key: string;

@@ -51,8 +51,11 @@ export const collectOccurrencesWithReadiness = <First extends FirstPass, E, R>({
     let degradedTableCount = first.scan.degradedTableCount;
     const incompleteUris: string[] = [];
 
-    // Documents with no armed latch (e.g. workspace-load files that have
-    // not arrived) cannot be awaited; only latched ones are.
+    // Only documents with something to await are waited on: an armed latch
+    // (open/change compile) or an ingest marker (workspace text stored, its
+    // compile commit pending), so a fast re-push lands inside the budget and
+    // is rescanned. Failed or never-ingested files have no Deferred and count
+    // as incomplete straight away.
     const awaitable = first.scan.pending.filter((p) => p.deferred);
     for (const p of first.scan.pending) {
       if (!p.deferred) incompleteUris.push(p.uri);
@@ -61,16 +64,16 @@ export const collectOccurrencesWithReadiness = <First extends FirstPass, E, R>({
     let waitedMs = 0;
     if (awaitable.length > 0) {
       const waitStartedAt = Date.now();
-      yield* Effect.forEach(
-        awaitable,
-        (p) =>
-          Deferred.await(p.deferred!).pipe(
-            Effect.timeoutOrElse({
-              duration: `${budgetMs} millis`,
-              orElse: () => Effect.void,
-            }),
-          ),
-        { concurrency: 'unbounded', discard: true },
+      // One timer for the whole wait: a cold load can have thousands of
+      // pending files and they all share the same budget.
+      yield* Effect.forEach(awaitable, (p) => Deferred.await(p.deferred!), {
+        concurrency: 'unbounded',
+        discard: true,
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: `${budgetMs} millis`,
+          orElse: () => Effect.void,
+        }),
       );
       waitedMs = Date.now() - waitStartedAt;
       const retry = yield* rescan(new Set(awaitable.map((p) => p.uri)));
