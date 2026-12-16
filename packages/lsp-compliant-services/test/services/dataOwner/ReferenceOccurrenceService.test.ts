@@ -198,6 +198,42 @@ describe('ReferenceOccurrenceService', () => {
     expect(result.occurrences.length).toBeGreaterThanOrEqual(1);
   });
 
+  it('drops a v1 call site when v2 is a broken re-parse and marks the table degraded', async () => {
+    const v1 = [
+      'public class Caller {',
+      '  public void run() {',
+      '    Target.compute();',
+      '  }',
+      '}',
+    ].join('\n');
+    const v2 = [
+      'public class Caller {',
+      '  public void run() {',
+      '    Integer x = ;',
+      '  }',
+      '}',
+    ].join('\n');
+    const { service, symbolManager } = await setup([
+      { uri: CALLER, content: v1 },
+    ]);
+    const before = await scan(service, {
+      symbolName: 'compute',
+      symbolKind: 'method',
+    });
+    expect(before.occurrences).toHaveLength(1);
+    expect(before.degradedTableCount).toBe(0);
+
+    await Effect.runPromise(
+      symbolManager.addSymbolTable(compilePublicApi(v2, CALLER), CALLER),
+    );
+    const after = await scan(service, {
+      symbolName: 'compute',
+      symbolKind: 'method',
+    });
+    expect(after.occurrences).toHaveLength(0);
+    expect(after.degradedTableCount).toBe(1);
+  });
+
   it('does not match a same-named field access when the target is a method', async () => {
     const src = [
       'public class Caller {',

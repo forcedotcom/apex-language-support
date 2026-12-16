@@ -45,8 +45,10 @@ export interface FindReferenceOccurrencesResult {
       endColumn: number;
     };
   }>;
-  /** Documents whose table was not current when the budget ran out. */
-  readonly incompleteUris?: string[];
+  /** Number of documents whose table was not current when the budget ran out. */
+  readonly incompleteCount?: number;
+  /** A capped sample of those URIs, for diagnostics only. */
+  readonly incompleteSampleUris?: string[];
   readonly documentCount?: number;
   readonly scannedTableCount?: number;
   readonly degradedTableCount?: number;

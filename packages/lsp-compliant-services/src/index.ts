@@ -125,6 +125,7 @@ export {
 export {
   resolveOccurrencesForCursor,
   resolveOccurrencesForCursorEffect,
+  classifyReferencesOutcome,
   type CursorOccurrenceResolution,
 } from './services/references/occurrenceResolution';
 export {

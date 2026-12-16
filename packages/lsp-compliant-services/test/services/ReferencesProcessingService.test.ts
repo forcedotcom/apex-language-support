@@ -12,6 +12,10 @@ import {
   ApexSymbolManager,
   type ISymbolManager,
 } from '@salesforce/apex-lsp-parser-ast';
+import {
+  classifyReferencesOutcome,
+  resolveOccurrencesForCursor,
+} from '../../src/services/references/occurrenceResolution';
 import { ReferencesProcessingService } from '../../src/services/ReferencesProcessingService';
 import type { WorkerAssistancePort } from '../../src/services/assistance/WorkerAssistancePort';
 
@@ -112,7 +116,7 @@ describe('ReferencesProcessingService', () => {
     it('merges cursor-file call sites with data-owner occurrences, excluding the cursor file', async () => {
       const port = makePort({
         occurrences: [{ uri: OTHER, identifierRange: range(5, 10, 17) }],
-        incompleteUris: [],
+        incompleteCount: 0,
       });
 
       const locations = await run(port, 1, 'compute');
@@ -133,7 +137,7 @@ describe('ReferencesProcessingService', () => {
     it('dedupes a data-owner occurrence that repeats a cursor-file range', async () => {
       const port = makePort({
         occurrences: [{ uri: URI, identifierRange: range(4, 11, 18) }],
-        incompleteUris: [],
+        incompleteCount: 0,
       });
 
       const locations = await run(port, 1, 'compute');
@@ -142,7 +146,7 @@ describe('ReferencesProcessingService', () => {
     });
 
     it('does not query the workspace for a local variable target', async () => {
-      const port = makePort({ occurrences: [], incompleteUris: [] });
+      const port = makePort({ occurrences: [], incompleteCount: 0 });
 
       const locations = await run(port, 4, 'total');
 
@@ -164,12 +168,109 @@ describe('ReferencesProcessingService', () => {
     it('still returns data-owner occurrences when some documents are incomplete', async () => {
       const port = makePort({
         occurrences: [{ uri: OTHER, identifierRange: range(5, 10, 17) }],
-        incompleteUris: ['file:///t/Stale.cls'],
+        incompleteCount: 1,
+        incompleteSampleUris: ['file:///t/Stale.cls'],
       });
 
       const locations = await run(port, 1, 'compute');
 
       expect(locations.map((l) => l.uri)).toContain(OTHER);
+    });
+
+    describe('outcome classification', () => {
+      const resolve = (
+        response: Awaited<
+          ReturnType<WorkerAssistancePort['findReferenceOccurrences']>
+        >,
+        src = SRC,
+      ) =>
+        resolveOccurrencesForCursor(
+          { symbolManager: new ApexSymbolManager() },
+          makePort(response),
+          {
+            textDocument: { uri: URI },
+            position: {
+              line: 1,
+              character: src.split('\n')[1].indexOf('compute') + 1,
+            },
+            content: src,
+          },
+        );
+
+      it('is complete when nothing is incomplete, degraded, or loading', async () => {
+        const r = await resolve({
+          occurrences: [],
+          incompleteCount: 0,
+          degradedTableCount: 0,
+          workspaceLoadActive: false,
+        });
+        expect(r?.outcome).toBe('complete');
+      });
+
+      it('is partial when only a table is degraded', async () => {
+        const r = await resolve({
+          occurrences: [],
+          incompleteCount: 0,
+          degradedTableCount: 1,
+          workspaceLoadActive: false,
+        });
+        expect(r?.outcome).toBe('partial');
+      });
+
+      it('is partial when only a workspace load is active', async () => {
+        const r = await resolve({
+          occurrences: [],
+          incompleteCount: 0,
+          degradedTableCount: 0,
+          workspaceLoadActive: true,
+        });
+        expect(r?.outcome).toBe('partial');
+      });
+
+      it('is partial when only files are incomplete', async () => {
+        const r = await resolve({
+          occurrences: [],
+          incompleteCount: 3,
+          incompleteSampleUris: ['file:///t/A.cls'],
+          degradedTableCount: 0,
+          workspaceLoadActive: false,
+        });
+        expect(r?.outcome).toBe('partial');
+      });
+
+      it('is partial when the data-owner query returned nothing', async () => {
+        const r = await resolve(null);
+        expect(r?.outcome).toBe('partial');
+      });
+
+      it('is partial when the cursor file parsed with errors', async () => {
+        const broken = SRC.replace(
+          '    Integer total = 1;',
+          '    Integer total = ;',
+        );
+        const r = await resolve(
+          {
+            occurrences: [],
+            incompleteCount: 0,
+            degradedTableCount: 0,
+            workspaceLoadActive: false,
+          },
+          broken,
+        );
+        expect(r?.outcome).toBe('partial');
+      });
+
+      it('classifyReferencesOutcome ORs every partial reason', () => {
+        const base = {
+          incompleteCount: 0,
+          degradedTableCount: 0,
+          workspaceLoadActive: false,
+        };
+        expect(classifyReferencesOutcome(base)).toBe('complete');
+        expect(
+          classifyReferencesOutcome({ ...base, cursorDegraded: true }),
+        ).toBe('partial');
+      });
     });
   });
 });

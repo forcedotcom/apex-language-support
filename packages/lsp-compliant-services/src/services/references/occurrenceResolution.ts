@@ -33,6 +33,26 @@ import type { PositionReq } from '../cursor/requestTypes';
 /** How long the data owner waits for stale/missing tables before reporting them. */
 const WORKSPACE_READINESS_BUDGET_MS = 2000;
 
+/**
+ * Completeness of a find-references result. `partial` is a telemetry/log
+ * signal only (LSP has no incomplete marker): some workspace files were not
+ * current, a table came from a parse with errors, a workspace load was still
+ * running, or the cursor file itself parsed incompletely.
+ */
+export function classifyReferencesOutcome(input: {
+  readonly incompleteCount: number;
+  readonly degradedTableCount: number;
+  readonly workspaceLoadActive: boolean;
+  readonly cursorDegraded?: boolean;
+}): 'complete' | 'partial' {
+  return input.incompleteCount > 0 ||
+    input.degradedTableCount > 0 ||
+    input.workspaceLoadActive ||
+    input.cursorDegraded === true
+    ? 'partial'
+    : 'complete';
+}
+
 /** Targets that cannot be referenced from another file. */
 const FILE_LOCAL_KINDS: ReadonlySet<string> = new Set([
   'variable',
@@ -146,21 +166,28 @@ export function resolveOccurrencesForCursorEffect(
       return null;
     }
 
-    const cursorOccurrences = yield* Effect.gen(function* () {
-      const table = yield* Effect.promise(() =>
-        svc.symbolManager.getSymbolTableForFile(req.textDocument.uri),
-      );
-      const found: CursorOccurrence[] = table
-        ? findOccurrencesInFile(table, req.textDocument.uri, target).map(
-            (m) => ({ uri: m.uri, identifierRange: m.identifierRange }),
-          )
-        : [];
-      yield* Effect.annotateCurrentSpan({
-        'references.occurrence_count': found.length,
-        'references.outcome': table ? 'scanned' : 'no-table',
-      });
-      return found;
-    }).pipe(Effect.withSpan('references.cursor.occurrences'));
+    const { found: cursorOccurrences, cursorDegraded } = yield* Effect.gen(
+      function* () {
+        const table = yield* Effect.promise(() =>
+          svc.symbolManager.getSymbolTableForFile(req.textDocument.uri),
+        );
+        const cursorMetadata = table?.getMetadata();
+        const cursorDegraded =
+          cursorMetadata?.hasErrors === true ||
+          cursorMetadata?.parseCompleteness === 'incomplete';
+        const found: CursorOccurrence[] = table
+          ? findOccurrencesInFile(table, req.textDocument.uri, target).map(
+              (m) => ({ uri: m.uri, identifierRange: m.identifierRange }),
+            )
+          : [];
+        yield* Effect.annotateCurrentSpan({
+          'references.occurrence_count': found.length,
+          'references.cursor_degraded': cursorDegraded,
+          'references.outcome': table ? 'scanned' : 'no-table',
+        });
+        return { found, cursorDegraded };
+      },
+    ).pipe(Effect.withSpan('references.cursor.occurrences'));
 
     const workspace = yield* Effect.gen(function* () {
       if (target.kind && FILE_LOCAL_KINDS.has(target.kind)) {
@@ -170,7 +197,12 @@ export function resolveOccurrencesForCursorEffect(
         );
         return {
           occurrences: [] as CursorOccurrence[],
-          outcome: 'complete' as const,
+          outcome: classifyReferencesOutcome({
+            incompleteCount: 0,
+            degradedTableCount: 0,
+            workspaceLoadActive: false,
+            cursorDegraded,
+          }),
         };
       }
       const response = yield* Effect.tryPromise(() =>
@@ -206,26 +238,38 @@ export function resolveOccurrencesForCursorEffect(
         uri: o.uri,
         identifierRange: o.identifierRange,
       }));
-      const incomplete = response.incompleteUris ?? [];
+      const incompleteCount = response.incompleteCount ?? 0;
+      const degradedTableCount = response.degradedTableCount ?? 0;
       // A workspace load still in flight means files that reference the
       // target may not have been stored yet: the result cannot be complete.
       const workspaceLoadActive = response.workspaceLoadActive === true;
-      const outcome =
-        incomplete.length > 0 || workspaceLoadActive
-          ? ('partial' as const)
-          : ('complete' as const);
+      const outcome = classifyReferencesOutcome({
+        incompleteCount,
+        degradedTableCount,
+        workspaceLoadActive,
+        cursorDegraded,
+      });
       if (outcome === 'partial') {
         getLogger().warn(
           () =>
-            `[${logPrefix}] ${incomplete.length} workspace file(s) had no ` +
-            `current symbol table (workspace load active: ${workspaceLoadActive}); ` +
-            'result is partial',
+            `[${logPrefix}] result is partial: ${incompleteCount} workspace ` +
+            `file(s) without a current symbol table, ${degradedTableCount} ` +
+            'table(s) from a parse with errors, workspace load active: ' +
+            `${workspaceLoadActive}, cursor file degraded: ${cursorDegraded}`,
         );
+        if (incompleteCount > 0) {
+          getLogger().debug(
+            () =>
+              `[${logPrefix}] incomplete sample (${(response.incompleteSampleUris ?? []).length} ` +
+              `of ${incompleteCount}): ${(response.incompleteSampleUris ?? []).join(', ')}`,
+          );
+        }
       }
       yield* Effect.annotateCurrentSpan({
         'references.occurrence_count': occurrences.length,
-        'references.incomplete_count': incomplete.length,
-        'references.degraded_count': response.degradedTableCount ?? 0,
+        'references.incomplete_count': incompleteCount,
+        'references.degraded_count': degradedTableCount,
+        'references.cursor_degraded': cursorDegraded,
         'references.outcome': outcome,
       });
       return { occurrences, outcome };

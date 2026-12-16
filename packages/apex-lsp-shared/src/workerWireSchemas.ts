@@ -1110,9 +1110,17 @@ export class FindOccurrenceCandidates extends Schema.TaggedClass<FindOccurrenceC
 // (with collected references) per document, so occurrences are read from those
 // tables: no source text crosses the wire and nothing is re-parsed. Documents
 // whose table is missing or stale (an edit not yet reflected) are awaited up to
-// `readinessBudgetMs`; any still unready are reported in `incompleteUris` so the
-// caller can mark the result partial rather than invent state.
+// `readinessBudgetMs`; any still unready are counted in `incompleteCount` (with a
+// capped sample of URIs) so the caller can mark the result partial rather than
+// invent state.
 // ---------------------------------------------------------------------------
+
+/** Max URIs of unready documents carried back as a diagnostic sample. */
+export const INCOMPLETE_URI_SAMPLE_LIMIT = 10;
+
+/** The capped diagnostic sample of unready document URIs sent on the wire. */
+export const sampleIncompleteUris = (uris: ReadonlyArray<string>): string[] =>
+  uris.slice(0, INCOMPLETE_URI_SAMPLE_LIMIT);
 
 export class FindReferenceOccurrences extends Schema.TaggedClass<FindReferenceOccurrences>()(
   'FindReferenceOccurrences',
@@ -1139,7 +1147,10 @@ export class FindReferenceOccurrences extends Schema.TaggedClass<FindReferenceOc
         }),
       }),
     ),
-    incompleteUris: Schema.Array(Schema.String),
+    /** Documents whose table was not current when the budget ran out. */
+    incompleteCount: Schema.Number,
+    /** At most {@link INCOMPLETE_URI_SAMPLE_LIMIT} of those URIs, for logs. */
+    incompleteSampleUris: Schema.Array(Schema.String),
     documentCount: Schema.Number,
     scannedTableCount: Schema.Number,
     degradedTableCount: Schema.Number,

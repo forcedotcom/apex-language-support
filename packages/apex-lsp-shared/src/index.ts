@@ -576,6 +576,8 @@ export {
   ResourceLoaderTags,
   AllWorkerTags,
   WIRE_PROTOCOL_VERSION,
+  INCOMPLETE_URI_SAMPLE_LIMIT,
+  sampleIncompleteUris,
   isAllowedTag,
 } from './workerWireSchemas';
 

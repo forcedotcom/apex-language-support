@@ -75,6 +75,7 @@ import {
   FindReferenceOccurrences,
   ResolveMethodRenameFamily,
   WIRE_PROTOCOL_VERSION,
+  sampleIncompleteUris,
   ApexCapabilitiesManager,
   ApexSettingsManager,
   getLogger,
@@ -105,6 +106,7 @@ import {
   fieldDeclarationRangeFromParse,
   fieldRenameDeclarationDecision,
   methodDeclarationRangeFromParse,
+  classifyReferencesOutcome,
   type OccurrenceRange,
   type CursorOccurrence,
 } from '@salesforce/apex-lsp-compliant-services';
@@ -4395,8 +4397,15 @@ export const workerHandlers = {
   // symbol tables this worker already holds, never from document text. Tables
   // that are stale (an open/change compile is in flight) are awaited off the
   // serial fiber, bounded by `readinessBudgetMs`, then rescanned; whatever is
-  // still not current is reported in `incompleteUris` so the caller marks the
-  // result partial. Same peek-then-wait discipline as AwaitSymbolReadiness.
+  // still not current is counted in `incompleteCount` (plus a capped URI
+  // sample) so the caller marks the result partial. Same peek-then-wait
+  // discipline as AwaitSymbolReadiness.
+  //
+  // Serial-fiber note: the whole sweep is ONE dataOwnerRead item. Effect.yieldNow
+  // inside the scan does not free the data-owner lane, so edit merges queue
+  // behind the entire sweep (under ~250ms at 2000 tables). Chunking the sweep
+  // across lane items is deferred: a document added between chunks could be
+  // missed without being reported.
   FindReferenceOccurrences: (req) =>
     guardRole('FindReferenceOccurrences').pipe(
       Effect.flatMap(() =>
@@ -4476,12 +4485,16 @@ export const workerHandlers = {
             'references.degraded_count': degradedTableCount,
             'references.readiness_wait_ms': waitedMs,
             'references.total_ms': Date.now() - startedAt,
-            'references.outcome':
-              incompleteUris.length > 0 ? 'partial' : 'complete',
+            'references.outcome': classifyReferencesOutcome({
+              incompleteCount: incompleteUris.length,
+              degradedTableCount,
+              workspaceLoadActive: first.workspaceLoadActive,
+            }),
           });
           return {
             occurrences,
-            incompleteUris,
+            incompleteCount: incompleteUris.length,
+            incompleteSampleUris: sampleIncompleteUris(incompleteUris),
             documentCount: first.scan.documentCount,
             scannedTableCount,
             degradedTableCount,
