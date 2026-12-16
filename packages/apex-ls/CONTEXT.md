@@ -55,30 +55,41 @@ data-owner through the typed `WorkerAssistancePort` that apex-ls injects in
 
 **In-body caller**:
 A file that calls the target symbol only inside a method body. Public-api tables
-hold declaration symbols plus parser-collected method-body references (a
-references-only `BlockContentListener` pass merged in `compilerService.compile`);
-no locals/scopes. So in-body callers are found from stored tables.
+hold declaration symbols plus parser-collected method-body occurrence references
+(a references-only `BlockContentListener` pass in `compilerService.compile`),
+stored apart from the table's main references (`getOccurrenceReferences`) so
+they never enter the reverse index; no locals/scopes. So in-body callers are
+found from stored tables.
 
 **Stored-table discovery**:
 Find-references runs `findOccurrencesInFile` on the data-owner over stored
 symbol tables (`FindReferenceOccurrences` / `ReferenceOccurrenceService`). No
 source text is read. Stale/missing tables are awaited ~2s, then the result is
-reported partial.
+reported partial. Partial is telemetry plus a warn log only (LSP has no
+incomplete marker); it also covers degraded tables (parse errors), an active
+workspace load, and a cursor file that parsed with errors. The sweep is one
+`dataOwnerRead` item on the serial fiber: `Effect.yieldNow` does not free the
+lane, so edit merges wait the whole sweep (under ~250ms at 2000 tables).
+Chunking is deferred: a document added between chunks could be missed
+unreported.
 
 **Candidate discovery (rename)**:
 `FindOccurrenceCandidates` returns ALL stored docs, unfiltered. Rename-only: a
 false negative would dangle a reference, so no prefilter.
 
 **Graph-walk discovery**:
-Finding callers via `findReferencesTo` over the public-api reverse index.
-Surfaces only type/supertype/signature edges; not used for find-references.
+Finding callers via `findReferencesTo` over the reverse index. The index holds
+same-file body edges, eager supertype edges, and cross-file edges resolved on
+demand; body occurrences from public-api compiles are kept out of it. Not used
+for find-references.
 
 ## Reference resolution
 
 **Reference resolution**:
-The final step (`ReferencesProcessingService.processReferences`): map cursor
-position → target symbol, enumerate references to it from the populated reverse
-index. Runs after stored-table discovery.
+The final step (`ReferencesProcessingService.resolveReferences`): map cursor
+position → target symbol, then collect occurrences with `findOccurrencesInFile`
+over the cursor file's table and the data owner's stored tables (not the reverse
+index). Runs after stored-table discovery.
 
 **Self reference**:
 The declaration site of the target symbol. Included as a location when
