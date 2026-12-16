@@ -140,7 +140,6 @@ const namespaceText = (symbol: ApexSymbol): string => {
 const leafName = (name: string): string =>
   name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : name;
 
-/** The chain node before the selected member, or undefined for a head/non-chain. */
 /** Chain nodes strictly before the selected member, in source order. */
 const chainPrefix = (reference: CursorReference): SymbolReference[] => {
   const chain = reference._originalChainedRef?.chainNodes;
@@ -161,6 +160,7 @@ const chainPrefix = (reference: CursorReference): SymbolReference[] => {
   return index <= 0 ? [] : chain.slice(0, index);
 };
 
+/** The chain node before the selected member, or undefined for a head/non-chain. */
 const chainReceiver = (
   reference: CursorReference,
 ): SymbolReference | undefined => chainPrefix(reference).at(-1);
