@@ -1,0 +1,112 @@
+# Publishes one npm tarball built earlier in the same run. Called by
+# npm-workspace-release.yml, once per package in a publish level.
+#
+# The job never installs the workspace, so no dependency install script runs
+# with publish permissions. It checks the tarball's SHA-256 and manifest,
+# refuses to publish while a runtime dependency isn't on npm, skips a version
+# npm already has with the same contents (and fails if the contents differ),
+# then waits until npm serves the version, dist-tag and integrity.
+#
+# Authentication is trusted publishing (OIDC). npm checks the top-level
+# workflow of the run, so the caller (release-npm.yml) is what's registered
+# as each package's trusted publisher, not this file.
+name: Publish npm tarball
+
+on:
+  workflow_call:
+    inputs:
+      tarball-artifact:
+        description: Artifact holding the tarball
+        required: true
+        type: string
+      tarball-file:
+        description: Tarball path inside the artifact
+        required: true
+        type: string
+      tarball-sha256:
+        description: SHA-256 recorded when the tarball was packed
+        required: true
+        type: string
+      expected-name:
+        description: Package name the tarball must contain
+        required: true
+        type: string
+      expected-version:
+        description: Version the tarball must contain
+        required: true
+        type: string
+      requires:
+        description: Comma-separated workspace packages that must be on npm first
+        required: false
+        default: ''
+        type: string
+      dist-tag:
+        description: npm dist-tag to publish under
+        required: false
+        default: latest
+        type: string
+      node-version:
+        description: Node.js version for npm
+        required: false
+        default: '22.x'
+        type: string
+    outputs:
+      integrity:
+        description: The published version's dist.integrity
+        value: ${{ jobs.publish.outputs.integrity }}
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: ${{ inputs.expected-name }}@${{ inputs.expected-version }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      integrity: ${{ steps.publish.outputs.integrity }}
+    steps:
+      - name: Checkout release tooling
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Download tarball
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.tarball-artifact }}
+          path: npm-release
+
+      - name: Check SHA-256
+        working-directory: npm-release
+        env:
+          TARBALL: ${{ inputs.tarball-file }}
+          SHA256: ${{ inputs.tarball-sha256 }}
+        run: printf '%s  %s\n' "$SHA256" "$TARBALL" | sha256sum --check --strict
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: 'https://registry.npmjs.org'
+
+      # Trusted publishing (OIDC) needs npm >= 11.5.1.
+      - name: Upgrade npm
+        run: npm install -g --ignore-scripts npm@11
+
+      - name: Install release tooling
+        run: npm install --no-save --no-package-lock --ignore-scripts --no-workspaces --prefix .github/scripts semver@7
+
+      - name: Publish
+        id: publish
+        env:
+          NPM_RELEASE_TARBALL: npm-release/${{ inputs.tarball-file }}
+          NPM_RELEASE_SHA256: ${{ inputs.tarball-sha256 }}
+          NPM_RELEASE_NAME: ${{ inputs.expected-name }}
+          NPM_RELEASE_VERSION: ${{ inputs.expected-version }}
+          NPM_RELEASE_REQUIRES: ${{ inputs.requires }}
+          NPM_DIST_TAG: ${{ inputs.dist-tag }}
+        run: node .github/scripts/npm-release.mjs publish-one

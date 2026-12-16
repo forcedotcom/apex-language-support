@@ -30,6 +30,7 @@
 
 import type { MethodSymbol, ApexSymbol } from '../../../types/symbol';
 import { SymbolKind } from '../../../types/symbol';
+import type { TypeInfo } from '../../../types/typeInfo';
 import { isMethodSymbol } from '../../../utils/symbolNarrowing';
 import { ValidationTier } from '../ValidationTier';
 
@@ -175,4 +176,135 @@ export function doesSignatureMatch(
   }
 
   return true;
+}
+
+const equivalenceKey = (t: TypeInfo): string =>
+  t.isArray ? 'list' : (t.name || t.originalTypeString || '').toLowerCase();
+
+const typeArgumentsOf = (t: TypeInfo): TypeInfo[] => t.typeParameters ?? [];
+
+const areTypeInfosEquivalent = (a?: TypeInfo, b?: TypeInfo): boolean => {
+  if (!a || !b) {
+    return !a && !b;
+  }
+  const keyA = equivalenceKey(a);
+  const keyB = equivalenceKey(b);
+  if (keyA !== keyB) {
+    return false;
+  }
+  if (a.keyType || b.keyType) {
+    if (!areTypeInfosEquivalent(a.keyType, b.keyType)) {
+      return false;
+    }
+  }
+  const argsA = typeArgumentsOf(a);
+  const argsB = typeArgumentsOf(b);
+  return (
+    argsA.length === argsB.length &&
+    argsA.every((arg, i) => areTypeInfosEquivalent(arg, argsB[i]))
+  );
+};
+
+/**
+ * Parameter-list equivalence for rename conflict checks: like THOROUGH
+ * (qualifier-insensitive leaf name: String ≡ System.String) but generic-aware
+ * (List<Integer> ≢ List<String>) and name-agnostic. Arrays normalize to List
+ * (Apex `T[]` IS `List<T>`). Over-matches distinct same-leaf qualified types
+ * (A.Inner vs B.Inner) — acceptable for a conflict check (fails toward decline).
+ *
+ * Reads only parse-time `TypeInfo`; no cross-file resolution.
+ */
+export function haveEquivalentParameterTypes(
+  method1: ApexSymbol,
+  method2: ApexSymbol,
+): boolean {
+  const isCallable = (s: ApexSymbol): boolean =>
+    s.kind === SymbolKind.Method || s.kind === SymbolKind.Constructor;
+  if (!isCallable(method1) || !isCallable(method2)) {
+    return false;
+  }
+  const params1 = (method1 as MethodSymbol).parameters ?? [];
+  const params2 = (method2 as MethodSymbol).parameters ?? [];
+  if (params1.length !== params2.length) {
+    return false;
+  }
+  return params1.every((p, i) =>
+    areTypeInfosEquivalent(p.type, params2[i].type),
+  );
+}
+
+type OverrideComparison = 'same' | 'different' | 'uncertain';
+
+const IMPLICIT_QUALIFIERS = new Set(['', 'system', 'schema']);
+
+/**
+ * Parse-time qualifier of a type (`System` in `System.Integer`, `Outer` in
+ * `Outer.Inner`), lowercased; implicit namespaces collapse to ''.
+ */
+const qualifierOf = (t: TypeInfo): string => {
+  const ns = t.namespace as unknown;
+  const raw =
+    typeof ns === 'string'
+      ? ns
+      : ((ns as { name?: string } | undefined | null)?.name ?? '');
+  const lower = raw.toLowerCase();
+  return IMPLICIT_QUALIFIERS.has(lower) ? '' : lower;
+};
+
+const combine = (
+  a: OverrideComparison,
+  b: OverrideComparison,
+): OverrideComparison =>
+  a === 'different' || b === 'different'
+    ? 'different'
+    : a === 'uncertain' || b === 'uncertain'
+      ? 'uncertain'
+      : 'same';
+
+const compareTypeInfos = (a?: TypeInfo, b?: TypeInfo): OverrideComparison => {
+  if (!a || !b) return !a && !b ? 'same' : 'different';
+  if (equivalenceKey(a) !== equivalenceKey(b)) return 'different';
+  let result: OverrideComparison =
+    qualifierOf(a) === qualifierOf(b) ? 'same' : 'uncertain';
+  if (a.keyType || b.keyType) {
+    result = combine(result, compareTypeInfos(a.keyType, b.keyType));
+  }
+  const argsA = typeArgumentsOf(a);
+  const argsB = typeArgumentsOf(b);
+  if (argsA.length !== argsB.length) return 'different';
+  argsA.forEach((arg, i) => {
+    result = combine(result, compareTypeInfos(arg, argsB[i]));
+  });
+  return result;
+};
+
+/**
+ * Override-site parameter comparison for rename family discovery. Unlike
+ * {@link haveEquivalentParameterTypes}, which over-matches same-leaf qualified
+ * types because a conflict check fails toward decline, an override site that
+ * is wrongly MATCHED gets renamed and one wrongly missed is silently left
+ * behind, so qualifier differences are reported as `'uncertain'`:
+ *
+ * - `'same'`: equal leaf types (arrays as `List`) with equal or implicit
+ *   (`''`, `System`, `Schema`) qualifiers throughout.
+ * - `'different'`: a differing leaf type, generic argument, or arity.
+ * - `'uncertain'`: same leaf types but differing explicit qualifiers
+ *   (`Outer.Inner` vs `Inner`, `A.Inner` vs `B.Inner`); the caller must decline.
+ *
+ * Reads only parse-time `TypeInfo`; no cross-file resolution.
+ */
+export function compareOverrideParameterTypes(
+  method1: ApexSymbol,
+  method2: ApexSymbol,
+): OverrideComparison {
+  const isCallable = (s: ApexSymbol): boolean =>
+    s.kind === SymbolKind.Method || s.kind === SymbolKind.Constructor;
+  if (!isCallable(method1) || !isCallable(method2)) return 'different';
+  const params1 = (method1 as MethodSymbol).parameters ?? [];
+  const params2 = (method2 as MethodSymbol).parameters ?? [];
+  if (params1.length !== params2.length) return 'different';
+  return params1.reduce<OverrideComparison>(
+    (acc, p, i) => combine(acc, compareTypeInfos(p.type, params2[i].type)),
+    'same',
+  );
 }

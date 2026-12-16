@@ -1,5 +1,6 @@
 {
   "name": "@salesforce/apex-language-server",
+  "private": true,
   "version": "1.0.0",
   "engines": {
     "node": "^22.12.0 || >=24.0.0"
@@ -31,6 +32,9 @@
     "test:e2e:desktop:all-browsers": "pnpm --filter e2e-tests run test:e2e:desktop:all-browsers",
     "lint": "wireit",
     "lint:fix": "wireit",
+    "release:config": "wireit",
+    "release:config:check": "wireit",
+    "release:readiness": "wireit",
     "knip": "knip",
     "knip:fix": "knip --fix",
     "check:dupes": "jscpd",
@@ -316,6 +320,33 @@
         "./packages/apex-lsp-testbed:lint:fix",
         "./packages/apex-lsp-vscode-extension:lint:fix",
         "./e2e-tests:lint:fix"
+      ]
+    },
+    "release:config": {
+      "command": "node .github/scripts/npm-release.mjs config && prettier --write .github/npm-release.json",
+      "dependencies": [
+        "./packages/apex-ls:bundle",
+        "./packages/apex-lsp-shared:bundle",
+        "./packages/apex-lsp-client:bundle",
+        "./packages/apex-parser-ast:bundle"
+      ]
+    },
+    "release:config:check": {
+      "command": "node .github/scripts/npm-release.mjs config --check",
+      "dependencies": [
+        "./packages/apex-ls:bundle",
+        "./packages/apex-lsp-shared:bundle",
+        "./packages/apex-lsp-client:bundle",
+        "./packages/apex-parser-ast:bundle"
+      ]
+    },
+    "release:readiness": {
+      "command": "node .github/scripts/npm-release.mjs readiness",
+      "dependencies": [
+        "./packages/apex-ls:bundle",
+        "./packages/apex-lsp-shared:bundle",
+        "./packages/apex-lsp-client:bundle",
+        "./packages/apex-parser-ast:bundle"
       ]
     },
     "clean": {

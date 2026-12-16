@@ -1,5 +1,6 @@
 {
   "name": "@salesforce/apex-lsp-testbed",
+  "private": true,
   "version": "1.0.0",
   "description": "Testbed for Apex Language Server",
   "main": "dist/index.js",

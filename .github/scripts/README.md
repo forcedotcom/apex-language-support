@@ -1,12 +1,20 @@
 # GitHub Actions Release Scripts
 
-This directory contains Node.js (`.mjs`) scripts used by the paired hotfix release workflows, plus their tests. Scripts take inputs from environment variables and are run with `node` from the repository root.
+This directory contains Node.js (`.mjs`) scripts used by the paired hotfix and workspace npm release workflows, plus their tests. Scripts take inputs from environment variables and are run with `node` from the repository root.
 
 The former TypeScript release CLI (`index.ts` with `ext-*`, `npm-*`, and `audit-logger` commands) was removed when extension releases moved to the shared [`salesforcecli/github-workflows`](https://github.com/salesforcecli/github-workflows) reusable workflows. Extension change detection, version bumping, packaging, GitHub release creation, and marketplace publishing now run in those shared workflows.
 
-> **Note:** `.github/workflows/release-npm.yml` still invokes `pnpm exec tsx .github/scripts/index.ts npm-*`, but `index.ts` no longer exists in this directory, so that workflow fails if run.
-
 ## Scripts
+
+### `npm-release.mjs`
+
+Plans, prepares, packs, publishes, and tags releases of the public workspace npm
+packages. `release-npm.yml` invokes it through `npm-workspace-release.yml`; the
+release graph is committed in [`.github/npm-release.json`](../npm-release.json).
+
+Run `pnpm run release:config` after changing package dependencies or bundling.
+See [Releasing the npm packages](../../docs/releasing-npm-packages.md) for the
+supported commands and release procedure.
 
 ### `validate-extension-api-release.mjs`
 
@@ -52,10 +60,12 @@ Used by `paired-hotfix-release.yml` and `resume-paired-hotfix-api.yml`.
 
 - `test-validate-extension-api-release.mjs` — exercises `validate-extension-api-release.mjs` against temporary Git fixtures.
 - `test-paired-hotfix-release.mjs` — `node:test` assertions over the paired hotfix workflows and the scripts above.
+- `test-npm-release.mjs` — `node:test` assertions over `npm-release.mjs` with temporary pnpm workspace fixtures.
 
-Both run as part of `scripts/test-workflows.sh`, or directly:
+They run as part of `scripts/test-workflows.sh`, or directly:
 
 ```bash
 node .github/scripts/test-validate-extension-api-release.mjs
 node .github/scripts/test-paired-hotfix-release.mjs
+node --test .github/scripts/test-npm-release.mjs
 ```

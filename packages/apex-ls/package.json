@@ -203,9 +203,6 @@
     "@opentelemetry/resources": "^2.12.1",
     "@opentelemetry/sdk-trace-base": "^2.11.0",
     "@opentelemetry/sdk-trace-node": "^2.11.0",
-    "@salesforce/apex-lsp-compliant-services": "workspace:*",
-    "@salesforce/apex-lsp-parser-ast": "workspace:*",
-    "@salesforce/apex-lsp-shared": "workspace:*",
     "data-structure-typed": "^2.6.4",
     "effect": "^4.2.0",
     "fflate": "^0.8.3",
@@ -214,6 +211,9 @@
     "vscode-uri": "^3.2.0"
   },
   "devDependencies": {
+    "@salesforce/apex-lsp-compliant-services": "workspace:*",
+    "@salesforce/apex-lsp-parser-ast": "workspace:*",
+    "@salesforce/apex-lsp-shared": "workspace:*",
     "@salesforce/esbuild-presets": "workspace:*",
     "@types/node": "^20.19.43",
     "@types/vscode": "^1.120.0",
@@ -232,5 +232,12 @@
     "stream-browserify": "^3.0.0",
     "util": "^0.12.5",
     "vitest": "5.0.1"
+  },
+  "files": [
+    "dist/*.js",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
   }
 }

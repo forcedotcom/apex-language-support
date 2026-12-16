@@ -1,331 +1,59 @@
-# NOTE: This workflow is standalone (workflow_dispatch only).
-# It is intentionally decoupled from the nightly schedule — the npm publishing
-# strategy (dependency ordering, dist-tag promotion tiers) is pending design.
-# The extension API is excluded below because its matching extension GitHub
-# Release owns its npm publication.
-# Do NOT add a schedule trigger or workflow_call trigger until that design is complete.
+# Publishes this repo's npm packages: @salesforce/apex-lsp-shared,
+# apex-lsp-parser-ast, apex-lsp-client and apex-ls. Manual dispatch only.
+#
+# The work happens in npm-workspace-release.yml; the packages, their
+# dependencies and bundles come from .github/npm-release.json (regenerate it
+# with `pnpm run release:config`; see docs/releasing-npm-packages.md). @salesforce/apex-language-server-extension-api
+# is excluded there: publish-extension-api.yml and the paired hotfix flow
+# release it with the extension.
+#
+# Authentication is trusted publishing (OIDC). npm checks the workflow that
+# started the run, so this file, release-npm.yml, is the trusted publisher to
+# register on npmjs.com for each package. Keep its name stable.
+#
+# Manual dispatch only. Don't add a schedule, push or workflow_call trigger:
+# the packages aren't on npm yet, and an npm admin must create each one and
+# register this workflow as its trusted publisher before the first real run.
 name: Release NPM Packages
 
 on:
   workflow_dispatch:
     inputs:
       packages:
-        description: 'NPM packages to release'
+        description: >-
+          'changed' (released packages with fix/feat/breaking commits, plus
+          dependents and bundlers that must follow), 'all', or a
+          comma-separated list of package folders or names. A first publish
+          must be selected explicitly or with 'all'.
+        required: true
+        default: 'changed'
+        type: string
+      npm-dist-tag:
+        description: 'npm dist-tag to publish under'
         required: false
-        default: 'none'
-        type: choice
-        options:
-          - none
-          - all
-          - apex-lsp-shared
-          - apex-parser-ast
-          - apex-ls
-          - lsp-compliant-services
-          - apex-lsp-testbed
+        default: 'latest'
+        type: string
       dry-run:
-        description: 'Run in dry-run mode (no actual publishing)'
+        description: 'Plan, build, test, and pack without tagging or publishing'
         required: false
-        default: 'false'
-        type: choice
-        options:
-          - 'true'
-          - 'false'
+        default: true
+        type: boolean
+
+concurrency:
+  group: release-npm
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
-  determine-npm-changes:
-    runs-on: ubuntu-latest
-    outputs:
-      changed-npm-packages: ${{ steps.changes.outputs.packages }}
-      selected-packages: ${{ steps.exclude-extension-api.outputs.packages }}
-      version-bump: ${{ steps.version-bump.outputs.bump }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          token: ${{ secrets.IDEE_GH_TOKEN }}
-          fetch-depth: 0
-          ref: ${{ github.ref }}
-
-      - name: Enable Corepack
-        run: corepack enable
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: '22.x'
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Determine changed NPM packages
-        id: changes
-        env:
-          INPUT_BASE_BRANCH: 'main'
-        run: |
-          pnpm exec tsx .github/scripts/index.ts npm-change-detector
-
-      - name: Determine selected packages
-        id: selected-packages
-        env:
-          SELECTED_PACKAGE: ${{ github.event.inputs.packages }}
-          AVAILABLE_PACKAGES: ''
-          CHANGED_PACKAGES: ${{ steps.changes.outputs.packages }}
-        run: |
-          pnpm exec tsx .github/scripts/index.ts npm-package-selector
-
-      - name: Exclude extension API package
-        id: exclude-extension-api
-        env:
-          SELECTED_PACKAGES: ${{ steps.selected-packages.outputs.packages }}
-        run: |
-          echo "packages=$(jq -c '[.[] | select(. != "apex-language-server-extension-api")]' <<< "$SELECTED_PACKAGES")" >> "$GITHUB_OUTPUT"
-
-      - name: Determine version bump type
-        id: version-bump
-        env:
-          MATRIX_PACKAGE: 'dummy'
-          VERSION_BUMP: 'auto'
-          DRY_RUN: 'true'
-        run: |
-          pnpm exec tsx .github/scripts/index.ts npm-release-plan
-
-  release-npm:
-    needs: determine-npm-changes
-    runs-on: ubuntu-latest
-    if: needs.determine-npm-changes.outputs.selected-packages != ''
-    strategy:
-      matrix:
-        package: ${{ fromJson(needs.determine-npm-changes.outputs.selected-packages) }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          token: ${{ secrets.IDEE_GH_TOKEN }}
-          fetch-depth: 0
-          ref: ${{ github.ref }}
-
-      - name: Enable Corepack
-        run: corepack enable
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: '22.x'
-          registry-url: 'https://registry.npmjs.org'
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Display Release Plan
-        if: inputs.dry-run == 'true' || github.event.inputs.dry-run == 'true'
-        env:
-          MATRIX_PACKAGE: ${{ matrix.package }}
-          VERSION_BUMP: ${{ needs.determine-npm-changes.outputs.version-bump }}
-          DRY_RUN: 'true'
-        run: |
-          pnpm exec tsx .github/scripts/index.ts npm-release-plan
-
-      - name: Build package
-        if: inputs.dry-run != 'true' && github.event.inputs.dry-run != 'true'
-        run: |
-          cd packages/${{ matrix.package }}
-          pnpm run compile
-          pnpm run --if-present bundle
-
-      - name: Release to NPM
-        if: inputs.dry-run != 'true' && github.event.inputs.dry-run != 'true'
-        run: |
-          cd packages/${{ matrix.package }}
-          pnpm exec semantic-release
-        env:
-          GITHUB_TOKEN: ${{ secrets.IDEE_GH_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Dry Run Complete
-        if: inputs.dry-run == 'true' || github.event.inputs.dry-run == 'true'
-        run: |
-          echo "✅ NPM release dry run completed for ${{ matrix.package }}"
-          echo "No actual publishing occurred."
-
-  slack-notify:
-    name: Slack Notification
-    needs: [determine-npm-changes, release-npm]
-    runs-on: ubuntu-latest
-    if: always() && needs.release-npm.result == 'success' && (inputs.dry-run != 'true' && github.event.inputs.dry-run != 'true')
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ github.ref }}
-
-      - name: Enable Corepack
-        run: corepack enable
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: '22.x'
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Get Package Details
-        id: package-details
-        env:
-          SELECTED_PACKAGES: ${{ needs.determine-npm-changes.outputs.selected-packages }}
-          VERSION_BUMP: ${{ needs.determine-npm-changes.outputs.version-bump }}
-        run: |
-          pnpm exec tsx .github/scripts/index.ts npm-package-details
-
-      - name: Notify Slack
-        uses: slackapi/slack-github-action@v3.0.5
-        with:
-          payload: |
-            {
-              "text": "📦 NPM Packages Released Successfully!",
-              "blocks": [
-                {
-                  "type": "header",
-                  "text": {
-                    "type": "plain_text",
-                    "text": "📦 NPM Packages Released Successfully!"
-                  }
-                },
-                {
-                  "type": "section",
-                  "fields": [
-                    {
-                      "type": "mrkdwn",
-                      "text": "*Repository:*\n${{ github.repository }}"
-                    },
-                    {
-                      "type": "mrkdwn",
-                      "text": "*Branch:*\n${{ github.ref_name }}"
-                    },
-                    {
-                      "type": "mrkdwn",
-                      "text": "*Packages:*\n${{ steps.package-details.outputs.package_names }}"
-                    },
-                    {
-                      "type": "mrkdwn",
-                      "text": "*Versions:*\n${{ steps.package-details.outputs.package_versions }}"
-                    },
-                    {
-                      "type": "mrkdwn",
-                      "text": "*Version Bump:*\n${{ steps.package-details.outputs.version_bump }}"
-                    },
-                    {
-                      "type": "mrkdwn",
-                      "text": "*Registry:*\nnpmjs.org"
-                    }
-                  ]
-                },
-                {
-                  "type": "section",
-                  "text": {
-                    "type": "mrkdwn",
-                    "text": "*Workflow Run:* <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View Details>"
-                  }
-                }
-              ]
-            }
-        env:
-          SLACK_WEBHOOK_URL: ${{ secrets.IDEE_MAIN_SLACK_WEBHOOK }}
-
-  slack-notify-failure:
-    name: Slack Failure Notification
-    needs: [determine-npm-changes, release-npm]
-    runs-on: ubuntu-latest
-    if: always() && needs.release-npm.result == 'failure' && (inputs.dry-run != 'true' && github.event.inputs.dry-run != 'true')
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ github.ref }}
-
-      - name: Enable Corepack
-        run: corepack enable
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version: '22.x'
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Get Package Details
-        id: package-details
-        env:
-          SELECTED_PACKAGES: ${{ needs.determine-npm-changes.outputs.selected-packages }}
-          VERSION_BUMP: ${{ needs.determine-npm-changes.outputs.version-bump }}
-        run: |
-          pnpm exec tsx .github/scripts/index.ts npm-package-details
-
-      - name: Notify Slack
-        uses: slackapi/slack-github-action@v3.0.5
-        with:
-          payload: |
-            {
-              "text": "❌ NPM Package Release Failed!",
-              "blocks": [
-                {
-                  "type": "header",
-                  "text": {
-                    "type": "plain_text",
-                    "text": "❌ NPM Package Release Failed!"
-                  }
-                },
-                {
-                  "type": "section",
-                  "fields": [
-                    {
-                      "type": "mrkdwn",
-                      "text": "*Repository:*\n${{ github.repository }}"
-                    },
-                    {
-                      "type": "mrkdwn",
-                      "text": "*Branch:*\n${{ github.ref_name }}"
-                    },
-                    {
-                      "type": "mrkdwn",
-                      "text": "*Packages:*\n${{ steps.package-details.outputs.package_names }}"
-                    },
-                    {
-                      "type": "mrkdwn",
-                      "text": "*Versions:*\n${{ steps.package-details.outputs.package_versions }}"
-                    },
-                    {
-                      "type": "mrkdwn",
-                      "text": "*Version Bump:*\n${{ steps.package-details.outputs.version_bump }}"
-                    },
-                    {
-                      "type": "mrkdwn",
-                      "text": "*Registry:*\nnpmjs.org"
-                    }
-                  ]
-                },
-                {
-                  "type": "section",
-                  "text": {
-                    "type": "mrkdwn",
-                    "text": "*Workflow Run:* <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View Details>"
-                  }
-                },
-                {
-                  "type": "context",
-                  "elements": [
-                    {
-                      "type": "mrkdwn",
-                      "text": "Please check the workflow logs for detailed error information."
-                    }
-                  ]
-                }
-              ]
-            }
-        env:
-          SLACK_WEBHOOK_URL: ${{ secrets.IDEE_MAIN_SLACK_WEBHOOK }}
+  release:
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/npm-workspace-release.yml
+    with:
+      packages: ${{ inputs.packages }}
+      dist-tag: ${{ inputs.npm-dist-tag }}
+      dry-run: ${{ inputs.dry-run }}
+      check-command: pnpm run release:config:check

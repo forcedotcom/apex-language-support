@@ -21,6 +21,7 @@ the manual escape hatches for when you need to publish out of band.
 | Publish a specific build right now        | Run **Manual Publish** (`manual-publish.yml`)                                      |
 | Ship a paired API hotfix                  | Run **Paired Hotfix Release** (`paired-hotfix-release.yml`)                        |
 | Pick up a new version in code-builder-web | Bump the pin and update the lock file (see [below](#manual-step-code-builder-web)) |
+| Release the npm libraries (`apex-ls`, …)  | See [Releasing the npm packages](releasing-npm-packages.md)                        |
 
 ---
 
