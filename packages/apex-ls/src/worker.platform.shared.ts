@@ -2299,7 +2299,7 @@ function loadCursorTargetDependencies(
  *   Defaults to {@link requestCoordinatorAssistancePromise}.
  * @returns Count of dependent files ingested (0 on failure or no dependents).
  */
-export async function loadDependentsForReferences(
+async function loadDependentsForReferencesImpl(
   svc: RequestServices,
   uri: string,
   symbolName?: string,
@@ -2308,7 +2308,8 @@ export async function loadDependentsForReferences(
     params: unknown,
     blocking: boolean,
   ) => Promise<unknown> = requestCoordinatorAssistancePromiseShared,
-): Promise<number> {
+): Promise<DependentLoadStats> {
+  const empty: DependentLoadStats = { ingested: 0, references: 0, bytes: 0 };
   try {
     const response = (await fetchDependents(
       'dataOwner:ResolveDependentUris',
@@ -2316,10 +2317,11 @@ export async function loadDependentsForReferences(
       true,
     )) as { entries: Record<string, unknown> };
 
-    if (!response?.entries) return 0;
+    if (!response?.entries) return empty;
 
     const { SymbolTable } = await import('@salesforce/apex-lsp-parser-ast');
     let ingested = 0;
+    let references = 0;
     const ingestedUris: string[] = [];
     for (const [fileUri, stData] of Object.entries(response.entries)) {
       if (!stData) continue;
@@ -2328,6 +2330,7 @@ export async function loadDependentsForReferences(
       );
       await Effect.runPromise(svc.symbolManager.addSymbolTable(st, fileUri));
       ingested++;
+      references += st.getAllReferences().length;
       ingestedUris.push(fileUri);
     }
 
@@ -2353,7 +2356,11 @@ export async function loadDependentsForReferences(
         `[REFERENCES] Loaded ${ingested} dependent table(s) for ${uri}` +
         (symbolName ? ` (symbol: ${symbolName})` : ''),
     );
-    return ingested;
+    return {
+      ingested,
+      references,
+      bytes: JSON.stringify(response.entries).length,
+    };
   } catch (err) {
     // Dependent pre-fetch is best-effort; reference search can still run on
     // the tables already loaded (e.g. same-file references). But reaching this
@@ -2363,9 +2370,41 @@ export async function loadDependentsForReferences(
     getLogger().warn(
       () => `[REFERENCES] Dependent pre-fetch failed for ${uri}: ${err}`,
     );
-    return 0;
+    return empty;
   }
 }
+
+interface DependentLoadStats {
+  ingested: number;
+  references: number;
+  bytes: number;
+}
+
+export const loadDependentsForReferences = (
+  svc: RequestServices,
+  uri: string,
+  symbolName?: string,
+  fetchDependents?: (
+    method: string,
+    params: unknown,
+    blocking: boolean,
+  ) => Promise<unknown>,
+): Promise<number> =>
+  Effect.runPromise(
+    Effect.promise(() =>
+      loadDependentsForReferencesImpl(svc, uri, symbolName, fetchDependents),
+    ).pipe(
+      Effect.tap((stats) =>
+        Effect.annotateCurrentSpan({
+          'implementation.dependent_count': stats.ingested,
+          'implementation.dependent_reference_count': stats.references,
+          'implementation.dependent_payload_bytes': stats.bytes,
+        }),
+      ),
+      Effect.map((stats) => stats.ingested),
+      Effect.withSpan('worker.implementation.loadDependents'),
+    ),
+  );
 
 export interface PreparedLspRequestContext {
   readonly requestType: LSPRequestType;

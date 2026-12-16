@@ -130,6 +130,13 @@ export interface CompilationOptions {
   resolveReferences?: boolean; // Resolve references using ApexReferenceResolver
   /** Record the lexer tokens on the result (see CompilationResult.tokens). */
   collectTokens?: boolean;
+  /**
+   * Run the references-only body pass for Visibility (public-api/protected/
+   * private) tables so qualified call sites in method bodies are recorded.
+   * Defaults to true. Internal A/B seam for parity tests and the blast-radius
+   * benchmark; production callers leave it unset.
+   */
+  collectBodyOccurrences?: boolean;
 }
 
 export interface LayeredCompilationOptions extends CompilationOptions {
@@ -310,7 +317,10 @@ export class CompilerService {
         // table does not already hold, so a public-api table records every
         // parser-collected call site (find-references reads them) without
         // gaining body symbols or duplicate references.
-        if (listener instanceof VisibilitySymbolListener) {
+        if (
+          listener instanceof VisibilitySymbolListener &&
+          options.collectBodyOccurrences !== false
+        ) {
           const scratch = new SymbolTable();
           const bodyReferences = new BlockContentListener(scratch, {
             referencesOnly: true,
