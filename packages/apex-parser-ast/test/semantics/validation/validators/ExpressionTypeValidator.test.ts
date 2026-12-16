@@ -177,4 +177,29 @@ describe('ExpressionTypeValidator', () => {
     expect(result.isValid).toBe(true);
     expect(result.errors.length).toBe(0);
   });
+
+  it('should accept an sObject field assignment whose value is a qualified method call', async () => {
+    const symbolTable = await compileFixtureForValidator(
+      'ContentVersionBlobAssignment.cls',
+    );
+    const sourceContent = loadFixture(
+      VALIDATOR_CATEGORY,
+      'ContentVersionBlobAssignment.cls',
+    );
+
+    const result = await runValidator(
+      ExpressionTypeValidator.validate(
+        symbolTable,
+        createValidationOptions(symbolManager, {
+          tier: ValidationTier.IMMEDIATE,
+          allowArtifactLoading: false,
+          sourceContent,
+        }),
+      ),
+      symbolManager,
+    );
+
+    expect(result.isValid).toBe(true);
+    expect(result.errors).toHaveLength(0);
+  });
 });
