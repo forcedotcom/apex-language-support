@@ -279,7 +279,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
 
     expect(invalidate).toHaveBeenCalledWith({
       uri: 'apex://workspace-semantic-graph',
-      documentVersion: 1,
+      documentVersion: -1,
       reason: 'artifact-installation',
     });
   });

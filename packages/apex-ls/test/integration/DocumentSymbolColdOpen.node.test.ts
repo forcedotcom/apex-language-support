@@ -362,6 +362,7 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
     const signalDiagnosticRefresh = vi.fn(() => Promise.resolve());
     const semanticStates: DocumentSemanticStateParams[] = [];
     const versionTwoSource = `${SAMPLE}\n// Version two`;
+    let currentSource = SAMPLE;
 
     const program = Effect.gen(function* () {
       const topology = yield* initializeTopology({
@@ -376,7 +377,7 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
       const dispatcher = makeWorkerDispatcher(
         topology,
         logger,
-        () => versionTwoSource,
+        () => currentSource,
       );
       wireProductionMediator(
         topology,
@@ -435,6 +436,9 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
       // Let the rejected v1 write-back complete before observing the current
       // document. Its result must not become current or request a refresh.
       yield* Effect.promise(() => v1WriteBackCompleted);
+      const refreshCallsAfterV1WriteBack =
+        signalDiagnosticRefresh.mock.calls.length;
+      currentSource = versionTwoSource;
 
       const versionTwoDiagnostics = yield* Effect.promise(() =>
         dispatcher.dispatch('diagnostics', { textDocument: { uri: URI } }),
@@ -447,6 +451,7 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
         versionOneDiagnostics,
         versionTwoDiagnostics,
         currentSymbols,
+        refreshCallsAfterV1WriteBack,
         statesAfterVersionTwoStarted: semanticStates.slice(
           statesBeforeVersionTwo,
         ),
@@ -457,13 +462,14 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
       versionOneDiagnostics,
       versionTwoDiagnostics,
       currentSymbols,
+      refreshCallsAfterV1WriteBack,
       statesAfterVersionTwoStarted,
     } = await Effect.runPromise(program);
 
     expect(versionOneDiagnostics).toEqual(expect.any(Array));
     expect(versionTwoDiagnostics).toEqual(expect.any(Array));
     expect(currentSymbols.versions[URI]).toBe(2);
-    expect(signalDiagnosticRefresh).not.toHaveBeenCalled();
+    expect(refreshCallsAfterV1WriteBack).toBe(0);
     expect(semanticStates).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -550,9 +556,6 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
         }),
       );
 
-      yield* Effect.promise(() =>
-        dispatcher.dispatch('diagnostics', { textDocument: { uri } }),
-      );
       const installation = (yield* Effect.promise(() =>
         dispatcher.queryDataOwner('InstallSObjectArtifacts', {
           artifacts: [
@@ -580,19 +583,25 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
           originUri: uri,
         }),
       )) as { installed: number };
+      const pendingInvalidations = diagnosticRefresh.getPendingInvalidations();
       yield* Effect.promise(() => refreshReceived);
       const refreshedDiagnostics = yield* Effect.promise(() =>
         dispatcher.dispatch('diagnostics', { textDocument: { uri } }),
       );
 
-      return { installation, refreshedDiagnostics };
+      return { installation, pendingInvalidations, refreshedDiagnostics };
     }).pipe(Effect.scoped);
 
-    const { installation, refreshedDiagnostics } =
+    const { installation, pendingInvalidations, refreshedDiagnostics } =
       await Effect.runPromise(program);
 
     expect(installation.installed).toBe(1);
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(pendingInvalidations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: 'artifact-installation' }),
+      ]),
+    );
+    expect(refresh).toHaveBeenCalled();
     expect(refreshedDiagnostics).toEqual(expect.any(Array));
   }, 120_000);
 
@@ -685,6 +694,7 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
       const drain = (yield* Effect.promise(() =>
         workspaceSession({ _tag: 'DrainDeferredReferences', sessionId }),
       )) as { resolved: number; processedCount: number };
+      const pendingInvalidations = diagnosticRefresh.getPendingInvalidations();
       yield* Effect.promise(() => refreshReceived);
       const refreshedDiagnostics = yield* Effect.promise(() =>
         dispatcher.dispatch('diagnostics', {
@@ -692,13 +702,19 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
         }),
       );
 
-      return { drain, refreshedDiagnostics };
+      return { drain, pendingInvalidations, refreshedDiagnostics };
     }).pipe(Effect.scoped);
 
-    const { drain, refreshedDiagnostics } = await Effect.runPromise(program);
+    const { drain, pendingInvalidations, refreshedDiagnostics } =
+      await Effect.runPromise(program);
 
     expect(drain.resolved + drain.processedCount).toBeGreaterThan(0);
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(pendingInvalidations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: 'deferred-reference-drain' }),
+      ]),
+    );
+    expect(refresh).toHaveBeenCalled();
     expect(refreshedDiagnostics).toEqual(expect.any(Array));
   }, 120_000);
 
@@ -766,6 +782,9 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
       );
       yield* Effect.promise(() =>
         vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1)),
+      );
+      yield* Effect.promise(
+        () => new Promise<void>((resolve) => setTimeout(resolve, 300)),
       );
     }).pipe(Effect.scoped);
 
@@ -846,6 +865,7 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
           text: artifactSource,
         }),
       );
+      const pendingInvalidations = diagnosticRefresh.getPendingInvalidations();
       yield* Effect.promise(() => refreshReceived);
       const refreshedDiagnostics = yield* Effect.promise(() =>
         dispatcher.dispatch('diagnostics', {
@@ -853,12 +873,18 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
         }),
       );
 
-      return { refreshedDiagnostics };
+      return { pendingInvalidations, refreshedDiagnostics };
     }).pipe(Effect.scoped);
 
-    const { refreshedDiagnostics } = await Effect.runPromise(program);
+    const { pendingInvalidations, refreshedDiagnostics } =
+      await Effect.runPromise(program);
 
-    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(pendingInvalidations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: 'artifact-installation' }),
+      ]),
+    );
+    expect(refresh).toHaveBeenCalled();
     expect(refreshedDiagnostics).toEqual(expect.any(Array));
   }, 120_000);
 });

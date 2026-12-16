@@ -75,7 +75,7 @@ This behavior is reasonable for responsiveness. The correctness requirement is t
 
 ### 3. Semantic graph mutations now use a central invalidation boundary
 
-W-25023963 introduced structured invalidation events at data-owner graph commit points. Accepted symbol write-backs, deferred-reference drains, and SObject artifact installation assign a graph revision and route through coordinator-owned diagnostic refresh. The service retains document-specific mutations, treats shared graph mutations as workspace-wide, and suppresses refresh when no open or previously diagnosed document can be affected.
+W-25023963 introduced structured invalidation events at data-owner graph commit points. Accepted symbol write-backs, deferred-reference drains, SObject artifact installation, and Apex org-artifact compilation assign a graph revision and route through coordinator-owned diagnostic refresh. The service retains document-specific mutations, treats shared graph mutations as workspace-wide, and suppresses refresh when no open or previously diagnosed document can be affected.
 
 - asynchronous document-open and file-open enrichment: `packages/lsp-compliant-services/src/services/PrerequisiteOrchestrationService.ts:441-459`;
 - coordinated prerequisite completion: `packages/lsp-compliant-services/src/services/PrerequisiteOrchestrationService.ts:558-565`;
@@ -86,7 +86,7 @@ The accepted symbol-table write-back remains the general state-commit point:
 
 - `packages/apex-ls/src/worker.platform.shared.ts:3594-3663`.
 
-Remaining coverage to add: interactive compilation, non-SObject Apex artifact installation, and validation-affecting configuration changes. SObject artifact installation remains workspace-wide because shared artifacts can affect documents other than the origin, including documents that have since closed. Dependent-URI precision can narrow graph-wide invalidations only when it can identify all affected documents.
+Remaining coverage to add: interactive compilation and validation-affecting configuration changes. Shared SObject artifacts and Apex org artifacts invalidate the workspace graph because their affected consumer documents cannot be narrowed at installation time, including documents that have since closed. Dependent-URI precision can narrow graph-wide invalidations only when it can identify all affected documents.
 
 ### 4. Cached document state records semantic diagnostic freshness
 
@@ -267,7 +267,10 @@ version change must not replace a settled status with `compiling`.
 For each URI, the extension retains the newest server-reported document version
 and ignores a later-arriving notification for an older version. This prevents a
 late lifecycle notification from regressing the active-file status from the
-current document's parser or semantic state to an obsolete one.
+current document's parser or semantic state to an obsolete one. For the same
+version, it also ignores a lower-progress lifecycle stage. It clears retained
+state when the document closes or the language server restarts, so a reopened
+document or a new server session can begin again at version 1.
 
 ## Test Plan
 
@@ -289,7 +292,7 @@ for a newer document version.
 4. A version-N enrichment completing after a version-N+1 edit is rejected and cannot make stale diagnostics current.
 5. A metadata-only version-N+1 document-state merge invalidates version-N parser diagnostics rather than relabeling them as current.
 6. Deferred-reference draining after workspace batch ingestion invalidates diagnostics for dependent files.
-7. Missing Apex and SObject artifact installation invalidates relevant diagnostics.
+7. Apex org-artifact compilation and SObject artifact installation invalidate relevant diagnostics.
 8. The active-editor status distinguishes workspace ingestion completion from semantic currentness for that document.
 9. Regression coverage proves graph-analysis findings do not appear in pull diagnostics or invoke dependency analysis.
 

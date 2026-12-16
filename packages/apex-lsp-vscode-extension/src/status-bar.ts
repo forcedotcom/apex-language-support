@@ -32,6 +32,17 @@ const LOG_LEVELS = ['debug', 'info', 'warning', 'error'] as const;
 let apexServerStatusItem: vscode.LanguageStatusItem | undefined;
 let apexDocumentSemanticStatusItem: vscode.LanguageStatusItem | undefined;
 const documentSemanticStates = new Map<string, DocumentSemanticStateParams>();
+
+const documentSemanticStageRank: Readonly<
+  Record<DocumentSemanticStateParams['lifecycleStage'], number>
+> = {
+  compiling: 0,
+  stale: 0,
+  'parser-current': 1,
+  'semantic-pending': 2,
+  'semantically-current': 3,
+  blocked: 3,
+};
 let profilingToggleItem: vscode.LanguageStatusItem | undefined;
 
 /**
@@ -254,6 +265,15 @@ export const createApexDocumentSemanticStatusItem = (
       }
     }),
   );
+  context.subscriptions.push(
+    vscode.workspace.onDidCloseTextDocument((document) => {
+      const uri = document.uri.toString();
+      documentSemanticStates.delete(uri);
+      if (vscode.window.activeTextEditor?.document.uri.toString() === uri) {
+        renderPendingApexDocumentSemanticStatus();
+      }
+    }),
+  );
 };
 
 /** Renders only the semantic state reported by the language server. */
@@ -262,10 +282,24 @@ export const updateApexDocumentSemanticStatus = (
 ): void => {
   const existing = documentSemanticStates.get(state.uri);
   if (existing && existing.documentVersion > state.documentVersion) return;
+  if (
+    existing &&
+    existing.documentVersion === state.documentVersion &&
+    documentSemanticStageRank[existing.lifecycleStage] >
+      documentSemanticStageRank[state.lifecycleStage]
+  ) {
+    return;
+  }
   documentSemanticStates.set(state.uri, state);
   const activeUri = vscode.window.activeTextEditor?.document.uri.toString();
   if (activeUri !== undefined && activeUri !== state.uri) return;
   renderApexDocumentSemanticStatus(state);
+};
+
+/** Clears cached semantic state when the language server restarts. */
+export const clearApexDocumentSemanticStatusState = (): void => {
+  documentSemanticStates.clear();
+  renderPendingApexDocumentSemanticStatus();
 };
 
 const renderApexDocumentSemanticStatus = (
