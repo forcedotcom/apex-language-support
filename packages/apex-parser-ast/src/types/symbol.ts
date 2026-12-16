@@ -842,6 +842,12 @@ export interface SymbolTableMetadata {
   documentVersion: number;
   hasErrors?: boolean;
   parseCompleteness: SymbolTableParseCompleteness;
+  /**
+   * True when the references-only body pass failed, so the table's
+   * occurrence references are missing method-body call sites. Kept apart from
+   * `parseCompleteness`, which also drives registration (stale-symbol merge).
+   */
+  occurrencesIncomplete?: boolean;
 }
 
 /**

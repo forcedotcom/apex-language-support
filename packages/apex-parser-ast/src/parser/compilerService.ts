@@ -178,19 +178,33 @@ const collectBodyOccurrences = (
   parseTree: RawParseTree,
   fileName: string,
 ): void => {
-  const scratch = new SymbolTable();
-  const listener = new BlockContentListener(scratch, { referencesOnly: true });
-  listener.setCurrentFileUri(fileName);
-  walkRoot(listener, parseTree);
-  const held = new Set(table.getAllReferences().map(referenceKey));
-  const occurrences: SymbolReference[] = [];
-  for (const ref of scratch.getAllReferences()) {
-    const key = referenceKey(ref);
-    if (held.has(key)) continue;
-    held.add(key);
-    occurrences.push(ref);
+  try {
+    const scratch = new SymbolTable();
+    const listener = new BlockContentListener(scratch, {
+      referencesOnly: true,
+    });
+    listener.setCurrentFileUri(fileName);
+    walkRoot(listener, parseTree);
+    const held = new Set(table.getAllReferences().map(referenceKey));
+    const occurrences: SymbolReference[] = [];
+    for (const ref of scratch.getAllReferences()) {
+      const key = referenceKey(ref);
+      if (held.has(key)) continue;
+      held.add(key);
+      occurrences.push(ref);
+    }
+    table.setOccurrenceReferences(occurrences);
+    table.setMetadata({ occurrencesIncomplete: false });
+  } catch (error) {
+    // Best-effort pass: keep the declaration-level table (hover, definition
+    // and the rest depend on it) and flag it so find-references reports
+    // partial instead of silently missing body call sites.
+    getLogger().warn(
+      () => `Failed to collect body occurrences for ${fileName}: ${error}`,
+    );
+    table.setOccurrenceReferences([]);
+    table.setMetadata({ occurrencesIncomplete: true });
   }
-  table.setOccurrenceReferences(occurrences);
 };
 
 export class CompilerService {
@@ -809,6 +823,7 @@ export class CompilerService {
         // compile are redundant. Below full, re-derive them from this parse.
         if (highestLayer === 'full') {
           symbolTable.setOccurrenceReferences([]);
+          symbolTable.setMetadata({ occurrencesIncomplete: false });
         } else if (options.collectBodyOccurrences !== false) {
           collectBodyOccurrences(symbolTable, parseTree, fileName);
         }

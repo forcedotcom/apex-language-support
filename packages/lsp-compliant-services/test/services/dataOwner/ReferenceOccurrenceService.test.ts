@@ -198,6 +198,22 @@ describe('ReferenceOccurrenceService', () => {
     expect(result.occurrences.length).toBeGreaterThanOrEqual(1);
   });
 
+  it('counts a table whose body occurrence pass failed as degraded', async () => {
+    const { service, symbolManager } = await setup([
+      { uri: CALLER, content: CALLER_SRC },
+    ]);
+    const table = await symbolManager.getSymbolTableForFile(CALLER);
+    table!.setMetadata({ occurrencesIncomplete: true });
+
+    const result = await scan(service, {
+      symbolName: 'compute',
+      symbolKind: 'method',
+    });
+
+    expect(result.scannedTableCount).toBe(1);
+    expect(result.degradedTableCount).toBe(1);
+  });
+
   it('drops a v1 call site when v2 is a broken re-parse and marks the table degraded', async () => {
     const v1 = [
       'public class Caller {',

@@ -55,6 +55,7 @@ export const SerializedCompilationSymbolTable = Schema.Struct({
     documentVersion: Schema.Number,
     hasErrors: Schema.optional(Schema.Boolean),
     parseCompleteness: Schema.Literals(['complete', 'incomplete', 'unknown']),
+    occurrencesIncomplete: Schema.optional(Schema.Boolean),
   }),
   fileUri: Schema.String,
 });

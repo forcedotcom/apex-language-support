@@ -174,7 +174,8 @@ export function resolveOccurrencesForCursorEffect(
         const cursorMetadata = table?.getMetadata();
         const cursorDegraded =
           cursorMetadata?.hasErrors === true ||
-          cursorMetadata?.parseCompleteness === 'incomplete';
+          cursorMetadata?.parseCompleteness === 'incomplete' ||
+          cursorMetadata?.occurrencesIncomplete === true;
         const found: CursorOccurrence[] = table
           ? findOccurrencesInFile(table, req.textDocument.uri, target).map(
               (m) => ({ uri: m.uri, identifierRange: m.identifierRange }),

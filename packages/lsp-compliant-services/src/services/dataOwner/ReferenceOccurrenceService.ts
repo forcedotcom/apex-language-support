@@ -104,7 +104,11 @@ export class ReferenceOccurrenceService {
 
         scannedTableCount++;
         const metadata = table.getMetadata();
-        if (metadata.hasErrors || metadata.parseCompleteness === 'incomplete') {
+        if (
+          metadata.hasErrors ||
+          metadata.parseCompleteness === 'incomplete' ||
+          metadata.occurrencesIncomplete === true
+        ) {
           degradedTableCount++;
         }
         for (const match of findOccurrencesInFile(table, uri, {
