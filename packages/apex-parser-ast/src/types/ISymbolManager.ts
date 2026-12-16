@@ -169,6 +169,7 @@ export interface ISymbolManager extends SymbolProvider {
     fileUri: string,
     documentVersion?: number,
     hasErrors?: boolean,
+    options?: { supersede?: boolean },
   ): Effect.Effect<void, never, never>;
 
   registerSymbolTableForFile(
@@ -177,6 +178,7 @@ export interface ISymbolManager extends SymbolProvider {
     options?: {
       mergeReferences?: boolean;
       hasErrors?: boolean;
+      supersede?: boolean;
     },
   ): Effect.Effect<SymbolTableRegistrationResult, never, never>;
 

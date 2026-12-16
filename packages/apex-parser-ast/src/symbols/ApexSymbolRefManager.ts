@@ -2478,6 +2478,13 @@ export class ApexSymbolRefManager {
       mergeReferences?: boolean;
       hasErrors?: boolean;
       hasHardIncompleteParse?: boolean;
+      /**
+       * The caller already verified on its serial write lane that this table
+       * was parsed from the document text currently stored, so it must win
+       * over an existing table regardless of version ordering: it is never
+       * rejected as stale and replaces (rather than merges with) the old table.
+       */
+      supersede?: boolean;
     },
   ): SymbolTableRegistrationResult {
     // Normalize URI the same way getSymbolId() does to ensure consistency
@@ -2516,6 +2523,7 @@ export class ApexSymbolRefManager {
     });
 
     if (
+      !options?.supersede &&
       incomingVersion !== undefined &&
       storedVersion !== undefined &&
       incomingVersion < storedVersion
@@ -2536,8 +2544,9 @@ export class ApexSymbolRefManager {
     }
 
     const isNewerVersion =
-      incomingVersion !== undefined &&
-      (storedVersion === undefined || incomingVersion > storedVersion);
+      options?.supersede === true ||
+      (incomingVersion !== undefined &&
+        (storedVersion === undefined || incomingVersion > storedVersion));
 
     // Parser-error safeguard: only fallback when we have hard incomplete signals.
     const newSymbolCount = symbolTable.getAllSymbols().length;
@@ -2705,8 +2714,11 @@ export class ApexSymbolRefManager {
 
       // Occurrence references (method-body call sites kept apart from the
       // main list) are not carried by below-full ingest payloads. Same-version
-      // merges describe the same source, so union them; replacement and the
-      // incomplete-parse fallback may hold stale ranges and never carry.
+      // merges of editor-versioned documents describe the same source, so union
+      // them; that assumption does not hold for workspace-ingested text (the
+      // client stamps it version 1 on every reload), which is why trusted
+      // commits pass `supersede`. Replacement and the incomplete-parse fallback
+      // may hold stale ranges and never carry.
       if (!useReplace && !isIncompleteParse && incomingDetailLevel !== 'full') {
         const mainKeys = new Set(
           symbolTable.getAllReferences().map(referenceKey),
