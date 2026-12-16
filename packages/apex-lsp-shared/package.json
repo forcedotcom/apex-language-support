@@ -152,7 +152,7 @@
   "dependencies": {
     "@effect/opentelemetry": "^4.2.0",
     "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/context-async-hooks": "^2.11.0",
+    "@opentelemetry/context-async-hooks": "^2.12.1",
     "@opentelemetry/core": "^2.11.0",
     "effect": "^4.2.0",
     "vscode-jsonrpc": "^8.2.1",
