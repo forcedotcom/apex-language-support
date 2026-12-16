@@ -2790,6 +2790,12 @@ export class ApexSymbolCollectorListener
         this.getCurrentScopeSymbol(),
       );
       if (existingSymbol && existingSymbol.kind === SymbolKind.Variable) {
+        if (this.isSameVariableDeclaration(existingSymbol, ctx)) {
+          // A prior layered pass may already have captured this exact parser
+          // declaration. Preserve that parser-owned symbol rather than treating
+          // a re-walk of the same declaration as a source duplicate.
+          return;
+        }
         // Only report if it's a true duplicate variable (not a parameter shadowing case)
         const code = ErrorCodes.DUPLICATE_VARIABLE;
         this.addError(localizeTyped(code, name), ctx);
@@ -5497,6 +5503,18 @@ export class ApexSymbolCollectorListener
       const errorMessage = e instanceof Error ? e.message : String(e);
       this.addError(`Error in variable: ${errorMessage}`, ctx);
     }
+  }
+
+  /** Whether an existing local came from this exact parser declaration. */
+  private isSameVariableDeclaration(
+    symbol: ApexSymbol,
+    ctx: VariableDeclaratorContext,
+  ): boolean {
+    const range = symbol.location.symbolRange;
+    return (
+      range.startLine === ctx.start.line &&
+      range.startColumn === ctx.start.column
+    );
   }
 
   /**

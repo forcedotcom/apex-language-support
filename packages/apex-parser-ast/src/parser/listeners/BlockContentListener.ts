@@ -399,7 +399,59 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
       if (this.shouldSuppress(ctx)) {
         return;
       }
-      this.captureDotExpressionReference(ctx);
+
+      const anyId = ctx.anyId();
+      const objectExpr = ctx.expression();
+      if (!anyId || !objectExpr) return;
+
+      const receiverName = this.extractQualifierFromExpression(objectExpr);
+      if (!receiverName) return;
+
+      const memberName = anyId.getText();
+      const memberLocation = this.getLocationForReference(anyId);
+      this.symbolTable.addTypeReference(
+        SymbolReferenceFactory.createFieldAccessReference(
+          memberName,
+          memberLocation,
+          receiverName,
+          this.getCurrentMethodName(ctx),
+          'read',
+        ),
+      );
+
+      if (!this.isDirectMemberReceiver(objectExpr)) return;
+
+      const receiverLocation = this.getLocationForReference(objectExpr);
+      const receiver = this.createExpressionNode(
+        receiverName,
+        receiverLocation,
+        ReferenceContext.VARIABLE_USAGE,
+      );
+      const member = this.createExpressionNode(
+        memberName,
+        memberLocation,
+        ReferenceContext.FIELD_ACCESS,
+      );
+      this.symbolTable.addTypeReference(
+        new EnhancedSymbolReference(
+          `${receiverName}.${memberName}`,
+          {
+            symbolRange: {
+              startLine: receiverLocation.symbolRange.startLine,
+              startColumn: receiverLocation.symbolRange.startColumn,
+              endLine: memberLocation.symbolRange.endLine,
+              endColumn: memberLocation.symbolRange.endColumn,
+            },
+            identifierRange: memberLocation.identifierRange,
+          },
+          ReferenceContext.FIELD_ACCESS,
+          {
+            parentContext: this.getCurrentMethodName(ctx),
+            chainNodes: [receiver, member],
+            accessValidationState: 'syntax_only',
+          },
+        ),
+      );
     } catch (error) {
       this.logger.warn(() => `Error capturing dot expression: ${error}`);
     }
@@ -1059,39 +1111,6 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
     this.symbolTable.addTypeReference(reference);
   }
 
-  private captureDotExpressionReference(ctx: DotExpressionContext): void {
-    const anyId = ctx.anyId();
-    if (!anyId) {
-      return;
-    }
-
-    const fieldName = anyId.getText();
-    if (!fieldName) {
-      return;
-    }
-    const fieldLocation = this.getLocationForReference(anyId);
-    const objectExpr = ctx.expression();
-    const parentContext = this.getCurrentMethodName(ctx);
-
-    if (objectExpr) {
-      const objectIdentifiers =
-        this.extractIdentifiersFromExpression(objectExpr);
-      // Do not create VARIABLE_USAGE for the base - it may be a class (SomeClass.STATIC_FIELD)
-      // or variable (obj.field). Field access resolution handles both via the object name
-
-      const objectName = objectIdentifiers[0];
-      if (!objectName) return;
-      const fieldRef = SymbolReferenceFactory.createFieldAccessReference(
-        fieldName,
-        fieldLocation,
-        objectName,
-        parentContext,
-        'read',
-      );
-      this.symbolTable.addTypeReference(fieldRef);
-    }
-  }
-
   private processStandaloneMethodCall(
     ctx: DotMethodCallContext,
     methodName: string,
@@ -1242,6 +1261,18 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
   private extractQualifierFromExpression(expr: any): string | undefined {
     const identifiers = this.extractIdentifiersFromExpression(expr);
     return identifiers[0];
+  }
+
+  /** Whether the grammar proves that this member has a single-token receiver. */
+  private isDirectMemberReceiver(expr: ParserRuleContext): boolean {
+    if (!isContextType(expr, PrimaryExpressionContext)) return false;
+    const primary = expr.primary();
+    return (
+      isContextType(primary, IdPrimaryContext) ||
+      isContextType(primary, ThisPrimaryContext) ||
+      isContextType(primary, SuperPrimaryContext) ||
+      isContextType(primary, TypeRefPrimaryContext)
+    );
   }
 
   private createExpressionNode(

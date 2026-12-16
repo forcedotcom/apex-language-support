@@ -82,6 +82,16 @@ export const ForwardReferenceValidator: Validator = {
           continue;
         }
 
+        // Forward references are variable *uses*. Other parser-classified
+        // references may happen to resolve to a variable during later
+        // enrichment, but cannot be treated as a lexical variable use. In
+        // particular, a TYPE_DECLARATION reference is parser-proven to be a
+        // type token and must not become a forward reference because it shares
+        // a case-insensitive name with its declared variable.
+        if (reference.context !== ReferenceContext.VARIABLE_USAGE) {
+          continue;
+        }
+
         // Find the declaration for this reference
         // We need to look in the reference's scope and parent scopes
         const refSymbol = reference.resolvedSymbolId
