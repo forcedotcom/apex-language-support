@@ -102,6 +102,7 @@ import {
   ensureWorkspaceLoaded,
   isWorkspaceLoaded,
   isWorkspaceLoading,
+  isWorkspaceIngestionPending,
   awaitWorkspaceLoadSettled,
   type WorkspaceLoadTriggerOutcome,
   type WorkspaceLoadWaitOutcome,
@@ -908,11 +909,15 @@ export class LCSAdapter {
           // The coordinator marks the load in flight synchronously in the
           // trigger, so this cannot race the data owner's session start. If
           // the budget elapses the request proceeds and the result is partial.
-          // Only wait when a completion notification can still arrive: a
-          // suppressed or failed trigger never sets a load in flight.
+          // Only wait when a completion can still arrive: a suppressed or
+          // failed trigger never sets a load in flight. A load the client has
+          // reported complete may still be ingesting on the server, so wait
+          // for that too.
           const trigger = await this.triggerWorkspaceLoadIfNeeded('references');
           const wait =
-            trigger === 'requested' || trigger === 'in-flight'
+            trigger === 'requested' ||
+            trigger === 'in-flight' ||
+            isWorkspaceIngestionPending()
               ? await this.awaitReferencesWorkspaceLoad(token)
               : 'not-needed';
           return this.handleLspRequest(

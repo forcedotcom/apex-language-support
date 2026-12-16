@@ -95,6 +95,17 @@ const hasFailedRef = Effect.runSync(Ref.make(false));
 const waitTimedOutRef = Effect.runSync(Ref.make(false));
 
 /**
+ * Server-side batch-processing sessions still running. The client sends
+ * `apex/workspaceLoadComplete` as soon as `apex/processWorkspaceBatches` is
+ * acknowledged, but that handler only schedules the work: decode, data-owner
+ * ingest, compilation and the deferred-reference drain run afterwards in the
+ * background. Until they finish the data owner does not hold the new symbol
+ * tables, so a workspace-wide read that only waits for `isLoading` would see
+ * a partial graph.
+ */
+const pendingIngestionsRef = Effect.runSync(Ref.make(0));
+
+/**
  * Send workspace load request notification to client (pure Effect)
  * Returns immediately (fire-and-forget notification)
  *
@@ -315,6 +326,37 @@ export function hasWorkspaceLoadFailed(): boolean {
 }
 
 /**
+ * Record that a server-side batch-processing session has been scheduled. Call
+ * synchronously before `apex/processWorkspaceBatches` returns so the session
+ * is visible before the client's `apex/workspaceLoadComplete` can arrive.
+ */
+export function beginWorkspaceIngestion(): void {
+  Effect.runSync(Ref.update(pendingIngestionsRef, (n) => n + 1));
+}
+
+/**
+ * Record that a batch-processing session finished (successfully or not).
+ * Exactly one call per {@link beginWorkspaceIngestion}.
+ */
+export function endWorkspaceIngestion(): void {
+  const remaining = Effect.runSync(
+    Ref.updateAndGet(pendingIngestionsRef, (n) => Math.max(0, n - 1)),
+  );
+  // The lifecycle a timed-out wait belonged to is over once nothing is left
+  // to ingest.
+  if (remaining === 0) Effect.runSync(Ref.set(waitTimedOutRef, false));
+}
+
+/**
+ * Check if a server-side batch-processing session is still running
+ *
+ * @returns true while ingested files may still be missing from the data owner
+ */
+export function isWorkspaceIngestionPending(): boolean {
+  return Effect.runSync(Ref.get(pendingIngestionsRef)) > 0;
+}
+
+/**
  * Outcome of {@link awaitWorkspaceLoadSettled}.
  * - `settled`: the load finished (successfully or not) or none is in flight.
  * - `timeout`: the budget elapsed while a load was still in flight.
@@ -339,8 +381,9 @@ export const REFERENCES_WORKSPACE_LOAD_WAIT_MS = 8000;
  * sent, so a request that triggers the load and then calls this is never
  * racing the data owner's own session start. `isLoading` clears when the
  * client's `apex/workspaceLoadComplete` / `workspaceLoadFailed` notification
- * arrives, which the client sends only after every batch (and the data-owner
- * deferred-reference drain) has been acknowledged.
+ * arrives, but the client sends that once batch processing is merely
+ * scheduled, so the wait also covers every server-side ingestion session
+ * still running (see {@link beginWorkspaceIngestion}).
  *
  * The wait happens at most once per load lifecycle: a client that never
  * answers the load request (it leaves `isLoading` latched) must not stall
@@ -354,10 +397,15 @@ export function awaitWorkspaceLoadSettled(
 ): Effect.Effect<WorkspaceLoadWaitOutcome> {
   return Effect.gen(function* () {
     if (yield* Ref.get(waitTimedOutRef)) return 'skipped' as const;
-    const isLoading = Ref.get(isLoadingRef);
-    if (!(yield* isLoading)) return 'settled' as const;
+    const isBusy = Effect.gen(function* () {
+      return (
+        (yield* Ref.get(isLoadingRef)) ||
+        (yield* Ref.get(pendingIngestionsRef)) > 0
+      );
+    });
+    if (!(yield* isBusy)) return 'settled' as const;
     const settled = yield* Effect.gen(function* () {
-      while (yield* isLoading) {
+      while (yield* isBusy) {
         yield* Effect.sleep(`${WORKSPACE_LOAD_POLL_MS} millis`);
       }
       return true as const;
@@ -379,6 +427,7 @@ export function reset(): void {
   Effect.runSync(Ref.set(isLoadedRef, false));
   Effect.runSync(Ref.set(isLoadingRef, false));
   Effect.runSync(Ref.set(hasFailedRef, false));
+  Effect.runSync(Ref.set(pendingIngestionsRef, 0));
 }
 
 /**

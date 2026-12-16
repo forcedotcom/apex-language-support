@@ -18,6 +18,10 @@ import {
   ApexSettingsManager,
   LSP_SPAN_NAMES,
 } from '@salesforce/apex-lsp-shared';
+import {
+  beginWorkspaceIngestion,
+  endWorkspaceIngestion,
+} from '@salesforce/apex-lsp-compliant-services';
 import { provideCoordinatorTracing } from '@salesforce/apex-lsp-shared/observability/coordinatorEffectTracing';
 import { context as otelContext } from '@opentelemetry/api';
 import { extractTraceContext } from './traceContextInjection';
@@ -896,13 +900,18 @@ export async function handleProcessWorkspaceBatchesRequest(
       0,
     );
 
-    // Start processing in background - use setTimeout(0) for cross-platform compatibility
+    // Start processing in background - use setTimeout(0) for cross-platform compatibility.
+    // Mark the session pending before returning: the client reports the load
+    // complete as soon as this request is acknowledged, and workspace-wide
+    // reads must keep waiting until the data owner holds the files.
     const parentContext = extractTraceContext(params.traceContext);
+    beginWorkspaceIngestion();
     setTimeout(() => {
       otelContext.with(parentContext, () => {
         Effect.runPromise(
           processStoredBatches(sessionId, batches, totalFiles).pipe(
             provideCoordinatorTracing(),
+            Effect.ensuring(Effect.sync(endWorkspaceIngestion)),
           ),
         ).catch((error) => {
           logger.error(

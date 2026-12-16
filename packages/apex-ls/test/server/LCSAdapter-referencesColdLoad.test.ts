@@ -36,6 +36,8 @@ vi.mock('@salesforce/apex-lsp-compliant-services', async () => {
 import { LCSAdapter } from '../../src/server/LCSAdapter';
 import { LSPConfigurationManager } from '@salesforce/apex-lsp-shared';
 import {
+  beginWorkspaceIngestion,
+  endWorkspaceIngestion,
   onWorkspaceLoadComplete,
   reset as resetWorkspaceLoadState,
 } from '@salesforce/apex-lsp-compliant-services';
@@ -123,6 +125,41 @@ describe('LCSAdapter references on a cold workspace', () => {
     await Effect.runPromise(
       onWorkspaceLoadComplete({ success: true }, console as any),
     );
+    await pending;
+    expect(submitReferencesRequest).toHaveBeenCalledTimes(1);
+  });
+
+  // The client sends load-complete once batch processing is scheduled; the
+  // data owner holds the files only when server-side ingestion ends. Answering
+  // in between returned just the declaration on the first web request.
+  it('holds the first request until server-side ingestion ends', async () => {
+    const handler = registerReferencesHandler();
+
+    const pending = handler(params, token);
+    beginWorkspaceIngestion();
+    await Effect.runPromise(
+      onWorkspaceLoadComplete({ success: true }, console as any),
+    );
+    await new Promise((r) => setTimeout(r, 200));
+    expect(submitReferencesRequest).not.toHaveBeenCalled();
+
+    endWorkspaceIngestion();
+    await pending;
+    expect(submitReferencesRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for ingestion still running after the load was reported complete', async () => {
+    const handler = registerReferencesHandler();
+    await Effect.runPromise(
+      onWorkspaceLoadComplete({ success: true }, console as any),
+    );
+    beginWorkspaceIngestion();
+
+    const pending = handler(params, token);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(submitReferencesRequest).not.toHaveBeenCalled();
+
+    endWorkspaceIngestion();
     await pending;
     expect(submitReferencesRequest).toHaveBeenCalledTimes(1);
   });

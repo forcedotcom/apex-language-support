@@ -16,8 +16,11 @@ import {
 } from '@salesforce/apex-lsp-shared';
 import {
   awaitWorkspaceLoadSettled,
+  beginWorkspaceIngestion,
+  endWorkspaceIngestion,
   ensureWorkspaceLoaded,
   hasWorkspaceLoadFailed,
+  isWorkspaceIngestionPending,
   isWorkspaceLoading,
   LocalWorkspaceLoadCoordinator,
   onWorkspaceLoadComplete,
@@ -229,6 +232,59 @@ describe('awaitWorkspaceLoadSettled', () => {
     await expect(
       Effect.runPromise(awaitWorkspaceLoadSettled(100)),
     ).resolves.toBe('skipped');
+  });
+
+  // The client reports the load complete once batch processing is scheduled;
+  // the data owner only holds the files when server-side ingestion finishes.
+  it('keeps waiting after load-complete until server-side ingestion ends', async () => {
+    const coord = new LocalWorkspaceLoadCoordinator(connection, getLogger());
+    await Effect.runPromise(coord.ensureLoaded());
+    beginWorkspaceIngestion();
+    await Effect.runPromise(
+      onWorkspaceLoadComplete({ success: true }, getLogger()),
+    );
+
+    const waiting = Effect.runPromise(awaitWorkspaceLoadSettled(5000));
+    let done = false;
+    void waiting.then(() => {
+      done = true;
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(done).toBe(false);
+
+    endWorkspaceIngestion();
+    await expect(waiting).resolves.toBe('settled');
+  });
+
+  it('waits for every overlapping ingestion session', async () => {
+    beginWorkspaceIngestion();
+    beginWorkspaceIngestion();
+    endWorkspaceIngestion();
+    expect(isWorkspaceIngestionPending()).toBe(true);
+    await expect(
+      Effect.runPromise(awaitWorkspaceLoadSettled(100)),
+    ).resolves.toBe('timeout');
+
+    endWorkspaceIngestion();
+    expect(isWorkspaceIngestionPending()).toBe(false);
+    // The finished ingestion clears the timeout latch.
+    await expect(
+      Effect.runPromise(awaitWorkspaceLoadSettled(100)),
+    ).resolves.toBe('settled');
+  });
+
+  it('never lets an unmatched end make the pending count negative', async () => {
+    endWorkspaceIngestion();
+    beginWorkspaceIngestion();
+    expect(isWorkspaceIngestionPending()).toBe(true);
+    endWorkspaceIngestion();
+    expect(isWorkspaceIngestionPending()).toBe(false);
+  });
+
+  it('reset clears pending ingestion', () => {
+    beginWorkspaceIngestion();
+    resetWorkspaceLoadState();
+    expect(isWorkspaceIngestionPending()).toBe(false);
   });
 });
 
