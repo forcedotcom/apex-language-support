@@ -2049,6 +2049,17 @@ export class SymbolTable {
   }
 
   /**
+   * Drop every collected reference (and its position/member-access indexes) so
+   * a re-collection from the same parse tree starts from a clean list. Does not
+   * touch symbols, hierarchical references or occurrence references.
+   */
+  clearReferences(): void {
+    this.references = [];
+    this.referencesByEndPosition.clear();
+    this.memberAccessByOperatorStart.clear();
+  }
+
+  /**
    * Replace the method-body occurrence references (see the field comment).
    * Callers pass only references the main reference list does not hold.
    */

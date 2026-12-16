@@ -684,6 +684,22 @@ export class CompilerService {
 
       const namespace = options.projectNamespace || this.projectNamespace;
 
+      // Enriching an existing table re-collects every reference from this same
+      // parse tree below. Start from an empty list so the layer listeners and
+      // the full-detail pass do not stack duplicates on the references the
+      // table already holds. Kept as-is when nothing re-collects (no
+      // collectReferences) or when the table is already full detail but this
+      // pass stops short of it: re-collecting would drop the body-level
+      // references the richer table holds.
+      if (
+        existingSymbolTable &&
+        options.collectReferences === true &&
+        (requestedLayers[requestedLayers.length - 1] === 'full' ||
+          existingSymbolTable.getDetailLevel() !== 'full')
+      ) {
+        symbolTable.clearReferences();
+      }
+
       // Step 0: Establish block structure (must run first)
       const structureListener = new StructureListener(symbolTable);
       structureListener.setCurrentFileUri(fileName);
