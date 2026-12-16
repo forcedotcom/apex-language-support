@@ -7,29 +7,6 @@
  */
 
 import { test, expect } from '../fixtures/apexFixtures';
-import type { ApexEditorPage } from '../pages/ApexEditorPage';
-
-/**
- * Find-references reads unopened workspace files from the data owner's symbol
- * tables, which exist only once the workspace is loaded. The first request on
- * a cold workspace triggers that load and waits (bounded) for it; the retry
- * below is a safety net for a load that outlasts that wait, where the first
- * answer is partial.
- */
-const findReferencesAfterWorkspaceLoad = async (
-  apexEditor: ApexEditorPage,
-  expected: number,
-): Promise<number> => {
-  let count = await apexEditor.findReferences();
-  await apexEditor.closePeek();
-  for (let attempt = 0; attempt < 5 && count !== expected; attempt++) {
-    await apexEditor.waitForWorkspaceReady();
-    count = await apexEditor.findReferences();
-    if (count === expected) break;
-    await apexEditor.closePeek();
-  }
-  return count;
-};
 
 /**
  * E2E tests for Apex Find All References (W-22692429 / 6.13).
@@ -118,9 +95,29 @@ test.describe('Apex Find All References', () => {
     await test.step('Find references from the method declaration', async () => {
       // Inside `findRefsCompute` on line 6 (1-based).
       await apexEditor.goToPosition(6, 30);
-      const count = await findReferencesAfterWorkspaceLoad(apexEditor, 3);
+      const count = await apexEditor.findReferences();
       // The declaration plus the two real call sites; the comment and string
       // literal mentioning the name are not references.
+      expect(count).toBe(3);
+      await apexEditor.closePeek();
+    });
+  });
+
+  test('finds call sites in an unopened file on the first request, without waiting for workspace load', async ({
+    apexEditor,
+  }) => {
+    await test.step('Open only the declaring file and wait for the language server', async () => {
+      // Deliberately no waitForWorkspaceReady(): the request itself triggers
+      // the workspace load (or joins the one in flight) and waits for it,
+      // bounded, so one request is deterministic whether the load is still
+      // running or already finished.
+      await apexEditor.openFile('FindRefsTarget.cls');
+      await apexEditor.waitForLanguageServerReady();
+    });
+
+    await test.step('Find references once, from the method declaration', async () => {
+      await apexEditor.goToPosition(6, 30);
+      const count = await apexEditor.findReferences();
       expect(count).toBe(3);
       await apexEditor.closePeek();
     });
@@ -138,7 +135,7 @@ test.describe('Apex Find All References', () => {
     await test.step('Find references to the utility class', async () => {
       // Inside `CrossFileUtility` on its class declaration line (line 6).
       await apexEditor.goToPosition(6, 20);
-      const count = await findReferencesAfterWorkspaceLoad(apexEditor, 5);
+      const count = await apexEditor.findReferences();
       // The declaration plus the four usages in CrossFileCaller.
       expect(count).toBe(5);
       await apexEditor.closePeek();
@@ -167,6 +164,8 @@ test.describe('Apex Find All References', () => {
     await apexEditor.openFile('ApexClassExample.cls');
     await apexEditor.waitForLanguageServerReady();
     await apexEditor.positionCursorOnWord('accounts');
+    // Time the request itself, not workspace ingestion.
+    await apexEditor.waitForWorkspaceReady();
 
     const startTime = Date.now();
     await apexEditor.findReferences();
