@@ -15,7 +15,9 @@ import {
   setLogLevel,
 } from '@salesforce/apex-lsp-shared';
 import {
+  awaitWorkspaceLoadSettled,
   LocalWorkspaceLoadCoordinator,
+  onWorkspaceLoadComplete,
   RemoteWorkspaceLoadCoordinator,
   reset as resetWorkspaceLoadState,
 } from '../../src/services/WorkspaceLoadCoordinator';
@@ -178,5 +180,50 @@ describe('LocalWorkspaceLoadCoordinator — capability gating', () => {
     await Effect.runPromise(coord.ensureLoaded());
 
     expect(sendNotification).not.toHaveBeenCalled();
+  });
+});
+
+describe('awaitWorkspaceLoadSettled', () => {
+  const connection = { sendNotification: vi.fn() } as any;
+
+  beforeEach(() => {
+    resetWorkspaceLoadState();
+    setLogLevel('error');
+  });
+
+  it('settles immediately when no load is in flight', async () => {
+    await expect(
+      Effect.runPromise(awaitWorkspaceLoadSettled(1000)),
+    ).resolves.toBe('settled');
+  });
+
+  it('waits for the load-complete notification, not just the trigger', async () => {
+    const coord = new LocalWorkspaceLoadCoordinator(connection, getLogger());
+    await Effect.runPromise(coord.ensureLoaded());
+
+    const waiting = Effect.runPromise(awaitWorkspaceLoadSettled(5000));
+    let done = false;
+    void waiting.then(() => {
+      done = true;
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(done).toBe(false);
+
+    await Effect.runPromise(
+      onWorkspaceLoadComplete({ success: true }, getLogger()),
+    );
+    await expect(waiting).resolves.toBe('settled');
+  });
+
+  it('times out when the load never completes, then skips later waits', async () => {
+    const coord = new LocalWorkspaceLoadCoordinator(connection, getLogger());
+    await Effect.runPromise(coord.ensureLoaded());
+
+    await expect(
+      Effect.runPromise(awaitWorkspaceLoadSettled(100)),
+    ).resolves.toBe('timeout');
+    await expect(
+      Effect.runPromise(awaitWorkspaceLoadSettled(100)),
+    ).resolves.toBe('skipped');
   });
 });

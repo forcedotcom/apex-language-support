@@ -42,7 +42,7 @@ export class OccurrenceCandidateService {
       // does) so the rename declines and preserves uncertainty.
       if (svc.symbolManager.isWorkspaceLoadSessionActive()) {
         yield* Effect.annotateCurrentSpan(
-          'references.outcome',
+          'rename.outcome',
           'incomplete-workspace',
         );
         return yield* Effect.fail({
@@ -66,13 +66,13 @@ export class OccurrenceCandidateService {
         () => `[RENAME] FindOccurrenceCandidates: ${candidates.length} docs`,
       );
       yield* Effect.annotateCurrentSpan({
-        'references.document_count': candidates.length,
-        'references.candidate_count': candidates.length,
-        'references.content_chars': candidates.reduce(
+        'rename.document_count': candidates.length,
+        'rename.candidate_count': candidates.length,
+        'rename.content_chars': candidates.reduce(
           (sum, candidate) => sum + candidate.content.length,
           0,
         ),
-        'references.outcome': candidates.length > 0 ? 'found' : 'empty',
+        'rename.outcome': candidates.length > 0 ? 'found' : 'empty',
       });
       return { candidates };
     });

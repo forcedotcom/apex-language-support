@@ -131,7 +131,7 @@ cat ~/.sf/vscode-spans/*.jsonl | jq -s '[.[] | select(.attributes["data_owner.qu
 ```bash
 # Stage latency and aggregate scan metrics. Candidate scans are intentionally
 # aggregate-only: do not expect per-file spans or source, URI, or symbol values.
-cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.cursor.compile" or .name == "references.cursor.prerequisites" or .name == "references.discovery.roundTrip" or .name == "references.candidates.scan" or .name == "references.response.assemble" or .name == "dataOwner.references.discovery") | {name, duration_ms: (((.endTimeUnixNano | tonumber) - (.startTimeUnixNano | tonumber)) / 1000000), attributes}' | jq -s .
+cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.cursor.compile" or .name == "references.cursor.prerequisites" or .name == "references.discovery.roundTrip" or .name == "references.candidates.scan" or .name == "references.response.assemble" or .name == "dataOwner.rename.candidates") | {name, duration_ms: (((.endTimeUnixNano | tonumber) - (.startTimeUnixNano | tonumber)) / 1000000), attributes}' | jq -s .
 
 # Candidate scan pressure and reliability: compare parser time with occurrence
 # scan time, then investigate any nonzero unreliable-candidate count.
@@ -143,7 +143,7 @@ cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.response.assemb
 
 # Data-owner discovery remains serial-fiber work; use its queue values to
 # distinguish candidate lookup contention from request-pool parse/scan cost.
-cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "dataOwner.references.discovery") | {documents: .attributes["references.document_count"], candidates: .attributes["references.candidate_count"], chars: .attributes["references.content_chars"], queue_wait_ms: .attributes["data_owner.queue_wait_ms"], queue_depth: .attributes["data_owner.queue_depth"]}' | jq -s .
+cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "dataOwner.rename.candidates") | {documents: .attributes["rename.document_count"], candidates: .attributes["rename.candidate_count"], chars: .attributes["rename.content_chars"], queue_wait_ms: .attributes["data_owner.queue_wait_ms"], queue_depth: .attributes["data_owner.queue_depth"]}' | jq -s .
 ```
 
 ## Troubleshooting

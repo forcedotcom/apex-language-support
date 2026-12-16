@@ -179,7 +179,7 @@ missing parents inside the captured server/worker subtree.
   another worker's spans.
 - The request-pool to data-owner assistance route currently does not preserve a
   single trace ID. In particular, `references.*` spans and
-  `dataOwner.references.discovery` must be correlated by request timing and
+  `dataOwner.rename.candidates` must be correlated by request timing and
   aggregate attributes, not a parent/child relationship.
 - For routes expected to preserve W3C context, verify the coordinator trace ID
   and parent span ID, then verify that workers receive and propagate trace

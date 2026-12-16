@@ -12,9 +12,9 @@ import type { ApexEditorPage } from '../pages/ApexEditorPage';
 /**
  * Find-references reads unopened workspace files from the data owner's symbol
  * tables, which exist only once the workspace is loaded. The first request on
- * a cold workspace triggers that load and returns the cursor file's
- * occurrences only (a repeat after the load completes returns the full
- * result), so retry until the count settles.
+ * a cold workspace triggers that load and waits (bounded) for it; the retry
+ * below is a safety net for a load that outlasts that wait, where the first
+ * answer is partial.
  */
 const findReferencesAfterWorkspaceLoad = async (
   apexEditor: ApexEditorPage,

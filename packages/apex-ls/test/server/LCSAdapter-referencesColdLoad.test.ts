@@ -1,0 +1,126 @@
+/*
+ * Copyright (c) 2026, salesforce.com, inc.
+ * All rights reserved.
+ * Licensed under the BSD 3-Clause license.
+ * For full license text, see LICENSE.txt file in the
+ * repo root or https://opensource.org/licenses/BSD-3-Clause
+ */
+
+import { Effect } from 'effect';
+import { vi } from 'vitest';
+
+vi.mock('@salesforce/apex-lsp-shared', async () => {
+  const actual = await vi.importActual('@salesforce/apex-lsp-shared');
+  return {
+    ...actual,
+    LSPConfigurationManager: { getInstance: vi.fn() },
+  };
+});
+
+const { submitReferencesRequest } = vi.hoisted(() => ({
+  submitReferencesRequest: vi.fn(),
+}));
+
+vi.mock('@salesforce/apex-lsp-compliant-services', async () => {
+  const actual = await vi.importActual(
+    '@salesforce/apex-lsp-compliant-services',
+  );
+  return {
+    ...actual,
+    LSPQueueManager: {
+      getInstance: () => ({ submitReferencesRequest }),
+    },
+  };
+});
+
+import { LCSAdapter } from '../../src/server/LCSAdapter';
+import { LSPConfigurationManager } from '@salesforce/apex-lsp-shared';
+import {
+  onWorkspaceLoadComplete,
+  reset as resetWorkspaceLoadState,
+} from '@salesforce/apex-lsp-compliant-services';
+
+const makeConnection = () => {
+  const cache = new Map<string, any>();
+  return new Proxy(
+    {},
+    {
+      get(_t, prop: string) {
+        if (!cache.has(prop)) cache.set(prop, vi.fn());
+        return cache.get(prop);
+      },
+    },
+  ) as any;
+};
+
+const params = {
+  textDocument: { uri: 'file:///w/Target.cls' },
+  position: { line: 1, character: 1 },
+  context: { includeDeclaration: true },
+};
+const token = {
+  isCancellationRequested: false,
+  onCancellationRequested: vi.fn(() => ({ dispose: vi.fn() })),
+};
+
+const registerReferencesHandler = () => {
+  const connection = makeConnection();
+  (LSPConfigurationManager.getInstance as any).mockReturnValue({
+    getCapabilities: vi.fn().mockReturnValue({ referencesProvider: true }),
+    getSettings: vi.fn().mockReturnValue({ apex: {} }),
+    getCapabilitiesManager: vi
+      .fn()
+      .mockReturnValue({ getMode: vi.fn().mockReturnValue('production') }),
+    getExtendedServerCapabilities: vi.fn().mockReturnValue({}),
+  });
+  const logger = {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    log: vi.fn(),
+    alwaysLog: vi.fn(),
+  };
+  // @ts-expect-error - private constructor, protocol handler registration only
+  const adapter = new LCSAdapter({ connection, logger });
+  (adapter as any).runWithSpanAndRecord = vi.fn(
+    (_n: string, fn: () => Promise<unknown>) => fn(),
+  );
+  (adapter as any).setupProtocolHandlers();
+  return connection.onReferences.mock.calls[0][0] as (
+    p: typeof params,
+    t: typeof token,
+  ) => Promise<unknown>;
+};
+
+describe('LCSAdapter references on a cold workspace', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetWorkspaceLoadState();
+    submitReferencesRequest.mockResolvedValue([]);
+  });
+
+  it('holds the first request until the triggered load completes', async () => {
+    const handler = registerReferencesHandler();
+
+    const pending = handler(params, token);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(submitReferencesRequest).not.toHaveBeenCalled();
+
+    await Effect.runPromise(
+      onWorkspaceLoadComplete({ success: true }, console as any),
+    );
+    await pending;
+    expect(submitReferencesRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait when the workspace is already loaded', async () => {
+    const handler = registerReferencesHandler();
+    await Effect.runPromise(
+      onWorkspaceLoadComplete({ success: true }, console as any),
+    );
+
+    await handler(params, token);
+    expect(submitReferencesRequest).toHaveBeenCalledTimes(1);
+  });
+});

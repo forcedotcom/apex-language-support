@@ -4345,7 +4345,7 @@ export const workerHandlers = {
               req,
             );
           }),
-          { spanName: 'dataOwner.references.discovery' },
+          { spanName: 'dataOwner.rename.candidates' },
         ),
       ),
     ),
