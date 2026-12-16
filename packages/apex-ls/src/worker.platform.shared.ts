@@ -170,6 +170,7 @@ import {
   type ReadinessLatch,
 } from './worker/dataOwnerQueue.ts';
 import { documentSemanticLifecycleStage } from './worker/documentSemanticState.ts';
+import { collectOccurrencesWithReadiness } from './worker/referenceOccurrenceReadiness.ts';
 import {
   completionResultForWire,
   type PositionReq,
@@ -4440,49 +4441,25 @@ export const workerHandlers = {
             }),
             { spanName: 'dataOwner.references.occurrences' },
           );
-          const first = yield* scanAll;
-          const occurrences = [...first.scan.occurrences];
-          let scannedTableCount = first.scan.scannedTableCount;
-          let degradedTableCount = first.scan.degradedTableCount;
-          const incompleteUris: string[] = [];
-
-          // Documents with no armed latch (e.g. workspace-load files that have
-          // not arrived) cannot be awaited; only latched ones are.
-          const awaitable = first.scan.pending.filter((p) => p.deferred);
-          for (const p of first.scan.pending) {
-            if (!p.deferred) incompleteUris.push(p.uri);
-          }
-
-          let waitedMs = 0;
-          if (awaitable.length > 0) {
-            const waitStartedAt = Date.now();
-            yield* Effect.forEach(
-              awaitable,
-              (p) =>
-                Deferred.await(p.deferred!).pipe(
-                  Effect.timeoutOrElse({
-                    duration: `${budgetMs} millis`,
-                    orElse: () => Effect.void,
-                  }),
-                ),
-              { concurrency: 'unbounded', discard: true },
-            );
-            waitedMs = Date.now() - waitStartedAt;
-            const retry = yield* dataOwnerRead(
-              Effect.gen(function* () {
-                const svc = yield* ensureDataOwnerServices;
-                return yield* svc.referenceOccurrenceService.scan(
-                  req,
-                  new Set(awaitable.map((p) => p.uri)),
-                );
-              }),
-              { spanName: 'dataOwner.references.occurrences.retry' },
-            );
-            occurrences.push(...retry.occurrences);
-            scannedTableCount += retry.scannedTableCount;
-            degradedTableCount += retry.degradedTableCount;
-            for (const p of retry.pending) incompleteUris.push(p.uri);
-          }
+          const {
+            first,
+            occurrences,
+            scannedTableCount,
+            degradedTableCount,
+            incompleteUris,
+            waitedMs,
+          } = yield* collectOccurrencesWithReadiness({
+            firstPass: scanAll,
+            rescan: (uris) =>
+              dataOwnerRead(
+                Effect.gen(function* () {
+                  const svc = yield* ensureDataOwnerServices;
+                  return yield* svc.referenceOccurrenceService.scan(req, uris);
+                }),
+                { spanName: 'dataOwner.references.occurrences.retry' },
+              ),
+            budgetMs,
+          });
 
           yield* Effect.annotateCurrentSpan({
             'references.document_count': first.scan.documentCount,

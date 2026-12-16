@@ -139,6 +139,7 @@ export { RenameAssistService } from './services/dataOwner/RenameAssistService';
 export { OccurrenceCandidateService } from './services/dataOwner/OccurrenceCandidateService';
 export {
   ReferenceOccurrenceService,
+  type ReferenceOccurrenceScan,
   type ReferenceReadiness,
 } from './services/dataOwner/ReferenceOccurrenceService';
 export type {
