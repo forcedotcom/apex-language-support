@@ -505,6 +505,7 @@ export type {
 } from './wireSchemas';
 export {
   createApexOrgArtifactUri,
+  APEX_ORG_ARTIFACT_SCHEME,
   type ApexOrgArtifactKind,
 } from './utils/ApexOrgArtifactUri';
 export { workspaceIdentifierKey } from './utils/WorkspaceIdentifierKey';

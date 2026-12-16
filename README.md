@@ -248,6 +248,11 @@ To build all packages, run the following command from the root of the repository
 pnpm run compile
 ```
 
+The root `tsconfig.json` is a TypeScript solution configuration: it contains no
+source files and references each package's own TypeScript project. Add a
+reference when adding a TypeScript package so editor language services and
+solution builds load the package through its package-level configuration.
+
 Other useful commands for development include:
 
 ```bash

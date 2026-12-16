@@ -10,13 +10,16 @@ import { URI } from 'vscode-uri';
 
 export type ApexOrgArtifactKind = 'apex-class' | 'trigger';
 
+/** URI scheme used for virtual Apex artifacts retrieved from an org. */
+export const APEX_ORG_ARTIFACT_SCHEME = 'apex-org-artifact';
+
 /** Construct the canonical virtual-document URI used for org artifacts. */
 export const createApexOrgArtifactUri = (
   kind: ApexOrgArtifactKind,
   fullName: string,
 ): string =>
   URI.from({
-    scheme: 'apex-org-artifact',
+    scheme: APEX_ORG_ARTIFACT_SCHEME,
     path: `/${kind}/${fullName.trim().toLowerCase()}${
       kind === 'apex-class' ? '.cls' : '.trigger'
     }`,
