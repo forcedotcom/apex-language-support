@@ -147,6 +147,11 @@ cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.cursor.compile"
 # ingestion-pending, ingestion-failed, wait-timeout, wait-skipped, wait-cancelled,
 # or `none`; the same list is on the request span as
 # references.workspace_incomplete_reasons).
+# A table is scanned only when its document version equals the stored text's
+# version and no ingest or open/change compile is pending. Mismatches are
+# withheld and counted in incomplete_count; the data-owner span attribute
+# references.stale_table_count says how many of those had a table that did not
+# match the stored text.
 cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.workspace.query") | {occurrences: .attributes["references.occurrence_count"], incomplete: .attributes["references.incomplete_count"], degraded: .attributes["references.degraded_count"], cursor_degraded: .attributes["references.cursor_degraded"], coordinator_reasons: .attributes["references.coordinator_incomplete_reasons"], outcome: .attributes["references.outcome"]}' | jq -s .
 
 # Cursor-file scan: occurrences found in its own table and whether it parsed cleanly.
@@ -154,7 +159,7 @@ cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.cursor.occurren
 
 # Data-owner sweep over stored tables. The sweep is one serial-lane item, so use
 # queue_wait_ms / queue_depth to see how long edit merges waited behind it.
-cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "dataOwner.references.occurrences" or .name == "dataOwner.references.occurrences.retry") | {name, documents: .attributes["references.document_count"], scanned: .attributes["references.scanned_table_count"], pending: .attributes["references.pending_count"], degraded: .attributes["references.degraded_count"], scan_ms: .attributes["references.scan_ms"], queue_wait_ms: .attributes["data_owner.queue_wait_ms"], queue_depth: .attributes["data_owner.queue_depth"]}' | jq -s .
+cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "dataOwner.references.occurrences" or .name == "dataOwner.references.occurrences.retry") | {name, documents: .attributes["references.document_count"], scanned: .attributes["references.scanned_table_count"], pending: .attributes["references.pending_count"], degraded: .attributes["references.degraded_count"], stale: .attributes["references.stale_table_count"], scan_ms: .attributes["references.scan_ms"], queue_wait_ms: .attributes["data_owner.queue_wait_ms"], queue_depth: .attributes["data_owner.queue_depth"]}' | jq -s .
 
 # Cold-workspace trigger and wait on the coordinator request span.
 cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.attributes["references.workspace_load_trigger"] != null) | {trigger: .attributes["references.workspace_load_trigger"], wait: .attributes["references.workspace_load_wait"], duration_ms: (((.endTimeUnixNano | tonumber) - (.startTimeUnixNano | tonumber)) / 1000000)}' | jq -s .

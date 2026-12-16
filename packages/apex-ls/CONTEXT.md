@@ -103,6 +103,21 @@ position → target symbol, then collect occurrences with `findOccurrencesInFile
 over the cursor file's table and the data owner's stored tables (not the reverse
 index). Runs after stored-table discovery.
 
+**Ingest-pending marker**:
+Per-URI data-owner record that workspace text was stored by a batch session
+whose compile commit has not landed. The client stamps workspace text version 1
+on every (re)load, so version alone cannot prove a table is current; a marked
+file is pending (awaitable while its compile runs, incomplete once its session
+failed or ended). Trusted commits (batch commit, `CompileDocument`) pass
+`supersede` so their table replaces a higher-versioned leftover. Known gap: two
+loads of different content at the same version with no marker or event in
+between are not distinguishable without a content fingerprint.
+
+**Stale table**:
+A table whose document version differs from the stored text's version. The
+find-references scan drops its ranges and counts the file as incomplete, so the
+result is partial rather than wrong.
+
 **Self reference**:
 The declaration site of the target symbol. Included as a location when
 `context.includeDeclaration` is set, so N genuine call-site references return as
