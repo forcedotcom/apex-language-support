@@ -82,14 +82,17 @@ test.describe('Apex Find All References', () => {
   test('finds call sites in an unopened workspace file', async ({
     apexEditor,
   }) => {
-    await test.step('Open only the declaring file', async () => {
+    await test.step('Open only the declaring file and load the workspace', async () => {
       // FindRefsCaller.cls is never opened: its call sites (in a public
       // method and a private helper) must come from the workspace index.
       await apexEditor.openFile('FindRefsTarget.cls');
       await apexEditor.waitForLanguageServerReady();
-      // Workspace ingestion is what makes the unopened caller's table
-      // available; without it the data owner has nothing to read.
-      await apexEditor.waitForWorkspaceReady();
+      await apexEditor.waitForLanguageClientStarted();
+      // Ready alone does not mean a load ran (on-demand loading). Prime from
+      // the class name and wait for the observed load cycle, so the request
+      // below is genuinely warm.
+      await apexEditor.goToPosition(5, 14);
+      await apexEditor.primeWorkspaceLoad();
     });
 
     await test.step('Find references from the method declaration', async () => {
@@ -128,14 +131,17 @@ test.describe('Apex Find All References', () => {
   test('finds every cross-file usage without a hover warm-up', async ({
     apexEditor,
   }) => {
-    await test.step('Open only the declaring file', async () => {
+    await test.step('Open only the declaring file and load the workspace', async () => {
       await apexEditor.openFile('CrossFileUtility.cls');
       await apexEditor.waitForLanguageServerReady();
-      await apexEditor.waitForWorkspaceReady();
+      await apexEditor.waitForLanguageClientStarted();
+      // Load via the workspace (not a hover), so the single request below is
+      // warm. Prime from the class declaration line (line 6).
+      await apexEditor.goToPosition(6, 20);
+      await apexEditor.primeWorkspaceLoad();
     });
 
     await test.step('Find references to the utility class', async () => {
-      // Inside `CrossFileUtility` on its class declaration line (line 6).
       await apexEditor.goToPosition(6, 20);
       const count = await apexEditor.findReferences();
       // The declaration plus the four usages in CrossFileCaller.
@@ -165,10 +171,13 @@ test.describe('Apex Find All References', () => {
   test('find-references is responsive', async ({ apexEditor }) => {
     await apexEditor.openFile('ApexClassExample.cls');
     await apexEditor.waitForLanguageServerReady();
+    await apexEditor.waitForLanguageClientStarted();
     await apexEditor.positionCursorOnWord('accounts');
-    // Time the request itself, not workspace ingestion.
-    await apexEditor.waitForWorkspaceReady();
+    // The first request triggers the workspace load and waits for it; its
+    // latency is not what this test measures.
+    await apexEditor.primeWorkspaceLoad();
 
+    // Time only a second request, against the loaded workspace.
     const startTime = Date.now();
     await apexEditor.findReferences();
     const elapsedTime = Date.now() - startTime;

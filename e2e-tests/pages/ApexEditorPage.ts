@@ -17,6 +17,7 @@ import { expandWorkspaceFolders } from '../shared/utils/fileHelpers';
 import {
   waitForLSPInitialization,
   waitForWorkspaceIngestion,
+  waitForWorkspaceLoadCycle,
 } from '../utils/vscode-interaction';
 
 /**
@@ -163,9 +164,11 @@ export class ApexEditorPage extends BasePage {
   }
 
   /**
-   * Wait for full workspace ingestion to complete (status bar reaches the
-   * "Apex-LS-TS Server Ready" state), which is when cross-file symbol
-   * resolution becomes available.
+   * Wait until the status bar reads "Apex-LS-TS Server Ready" (the same check
+   * as {@link waitForLanguageClientStarted}). This does NOT imply a workspace
+   * load ran: with on-demand loading (the e2e default) the client is Ready at
+   * startup, before any load. Use {@link primeWorkspaceLoad} when a test needs
+   * a genuinely loaded workspace.
    *
    * `waitForLanguageServerReady()` only gates on LSP init + editor readiness,
    * which is enough for same-file navigation but races cross-file resolution:
@@ -182,6 +185,22 @@ export class ApexEditorPage extends BasePage {
    */
   async waitForWorkspaceReady(timeout?: number): Promise<void> {
     await waitForWorkspaceIngestion(this.page, { timeout, strict: true });
+  }
+
+  /**
+   * Load the workspace and wait until the load finished, so later requests in
+   * the test are genuinely warm. Runs `trigger` (default: find-references at
+   * the current cursor, then close the peek; position the cursor first) and
+   * waits for the status bar's busy -> "Apex-LS-TS Server Ready" cycle; fails
+   * if no cycle is observed. See {@link waitForWorkspaceLoadCycle}.
+   */
+  async primeWorkspaceLoad(
+    trigger: () => Promise<void> = async () => {
+      await this.findReferences();
+      await this.closePeek();
+    },
+  ): Promise<void> {
+    await waitForWorkspaceLoadCycle(this.page, trigger);
   }
 
   /**
