@@ -28,7 +28,7 @@ Use GitHub Actions for these workflows:
 - `package.yml` for VSIX packaging checks
 - `nightly.yml` for the nightly extension release flow (including dry-run)
 - `promote-prerelease.yml`, `promote-stable.yml`, and `manual-publish.yml` for marketplace publication
-- `release-npm.yml` for npm package release flow (currently broken: it calls the deleted `.github/scripts/index.ts`)
+- `release-npm.yml` for manual npm package releases; use its default `dry-run` first
 
 ## Suggested Validation Order
 

@@ -62,15 +62,14 @@ graph TB
 
 ## Script Integration
 
-Extension release automation (change detection, conventional-commit bump analysis, even/odd version bumping, packaging, GitHub release creation, and marketplace publishing) runs in shared reusable workflows from [`salesforcecli/github-workflows`](https://github.com/salesforcecli/github-workflows). This repository's workflows call them with repo-specific inputs.
+Extension release automation (change detection, conventional-commit bump analysis, even/odd version bumping, packaging, GitHub release creation, and marketplace publishing) runs in shared reusable workflows from [`salesforcecli/github-workflows`](https://github.com/salesforcecli/github-workflows). This repository's workflows call them with repo-specific inputs. Workspace npm releases use this repository's reusable `npm-workspace-release.yml` workflow and `npm-release.mjs` script.
 
-The scripts that remain in `.github/scripts/` support the paired hotfix workflows; see [`.github/scripts/README.md`](../scripts/README.md):
+The scripts in `.github/scripts/` support paired hotfixes and workspace npm releases; see [`.github/scripts/README.md`](../scripts/README.md):
 
 - `validate-extension-api-release.mjs`: Calculate and validate the independent API SemVer
 - `verify-marketplace-host.mjs`: Verify the published Marketplace host version and checksum
 - `publish-paired-api.mjs`: Publish and verify the paired API tarball on npm
-
-> **Note:** `release-npm.yml` still calls `pnpm exec tsx .github/scripts/index.ts npm-*`, but `index.ts` and the `npm-*` modules were removed from this repository.
+- `npm-release.mjs`: Plan, pack, publish, and tag workspace npm package releases
 
 ## Workflow Details
 
@@ -198,7 +197,7 @@ If automatic API publishing fails, manually dispatch **Publish Extension API** w
 
 **Triggers:**
 
-- Manual dispatch only — inputs: `packages` (default `none`) and `dry-run` (default `false`)
+- Manual dispatch only — inputs: `packages` (default `changed`), `npm-dist-tag` (default `latest`), and `dry-run` (default `true`)
 
 **Purpose:** Publishes `@salesforce/apex-lsp-shared`, `apex-lsp-parser-ast`, `apex-lsp-client` and `apex-ls` together, each with its own version. `apex-language-server-extension-api` is excluded in `.github/npm-release.json`; it is published only after its matching Marketplace publication.
 
@@ -414,8 +413,8 @@ sequenceDiagram
 ### NPM Packages
 
 - **Published:** `@salesforce/apex-language-server-extension-api`, by `publish-extension-api.yml` after each matching extension release.
-- **Listed as `release-npm.yml` choices:** `apex-lsp-shared`, `apex-parser-ast`, `apex-ls`, `lsp-compliant-services`, `apex-lsp-testbed`. None is published; the workflow is broken (see the note above).
-- **Internal only:** `apex-lsp-shared` and `apex-lsp-client` (`"private": true`).
+- **Released by `release-npm.yml`:** `@salesforce/apex-lsp-shared`, `@salesforce/apex-lsp-parser-ast`, `@salesforce/apex-lsp-client`, and `@salesforce/apex-ls`. They remain manual-only until the packages have been created on npm and registered for trusted publishing.
+- **Internal only:** `@salesforce/apex-lsp-compliant-services`, `@salesforce/apex-lsp-testbed`, and `@salesforce/esbuild-presets`.
 
 ### VS Code Extensions (1 total)
 
@@ -512,7 +511,7 @@ gh workflow run promote-stable.yml -f dry-run=true
 ### Common Issues
 
 1. **Artifact not found**: Check if package workflow completed successfully
-2. **`release-npm.yml` fails**: It calls the deleted `.github/scripts/index.ts`; see the note above
+2. **npm release plan or readiness fails**: Run `pnpm run release:config` after changing package dependencies or bundling, then run `pnpm run release:readiness`; see [Releasing the npm packages](../../docs/releasing-npm-packages.md).
 3. **Permission errors**: Verify `IDEE_GH_TOKEN`, `VSCE_PERSONAL_ACCESS_TOKEN`, and `NPM_TOKEN` secrets are set, and that trusted publishers are registered for the OIDC workflows
 4. **Branch issues**: Ensure workflows are called with correct branch parameter
 5. **Script errors**: Check environment variables are set correctly
@@ -581,7 +580,7 @@ gh workflow run promote-stable.yml
 1. **Extension Releases**: Scheduled nightly GitHub Releases, weekly pre-release promotion, manual stable promotion and Manual Publish
 2. **Nightly Builds**: Active scheduled builds for `main` branch (pre-releases, daily at 4:00 AM UTC)
 3. **MD5 Checksums**: Automatic MD5 checksum generation for all VSIX files packaged by `package.yml`
-4. **NPM Package Releases**: Manual trigger via `release-npm.yml` (see the missing-scripts note above)
+4. **NPM Package Releases**: Manual trigger via `release-npm.yml`; package planning, release ordering, tarball checks, and trusted publishing are documented above.
 5. **Performance Benchmarks**: Run on push and pull requests to main
 6. **PR Validation**: Active validation for PRs targeting `main`
 7. **Automerge**: Scheduled merges of eligible Dependabot PRs

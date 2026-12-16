@@ -1,12 +1,12 @@
 # Releasing npm packages from JavaScript monorepos
 
-> **Status (2026-12-15):** Proposed. Work item W-25318394.
+> **Status (2026-12-15):** Proposed cross-repository design. Its repository-local first step is implemented; see [Publishing this repo's npm packages as a group](2026-12-15-npm-group-release-plan.md). Work item W-25318394.
 >
 > The first step, limited to this repo, is [Publishing this repo's npm packages as a group](2026-12-15-npm-group-release-plan.md).
 
 ## Summary
 
-`release-npm.yml` is broken: it calls `.github/scripts/index.ts`, which `ff7d8e52` deleted. Repairing it exposed a wider gap. Salesforce's shared release tooling publishes one package at a time and can't handle packages in one repo that depend on each other.
+At the time of this design, `release-npm.yml` was broken because it called `.github/scripts/index.ts`, which `ff7d8e52` deleted. Its repository-local repair exposed a wider gap: Salesforce's shared release tooling publishes one package at a time and can't handle packages in one repo that depend on each other.
 
 This design keeps the current tooling and adds only what monorepos need:
 
@@ -86,14 +86,14 @@ About 52 public `salesforcecli` and `forcedotcom` repos (December 2026):
 
 Monorepos that publish npm packages:
 
-| Monorepo                                                | Package manager  | Publishing today                                                            |
-| ------------------------------------------------------- | ---------------- | --------------------------------------------------------------------------- |
-| `salesforcecli/mcp` (~9 packages, depend on each other) | Yarn 1           | Custom scripts, `NPM_TOKEN`                                                 |
-| `lightning-language-server` (3)                         | Yarn 1 + Lerna 3 | `lerna publish from-package`, `NPM_TOKEN`                                   |
-| `code-analyzer-core` (~11)                              | npm              | Custom script rewrites internal versions, then `npm publish`                |
-| `soql-tooling` (4)                                      | Lerna            | release-please, then `npm publish`                                          |
-| `salesforcedx-vscode` (5 npm packages)                  | pnpm             | One `conventional-changelog-action` + `npmPublish.yml` workflow per package |
-| `apex-language-support`                                 | pnpm             | `npmPublish.yml` for the extension API; `release-npm.yml` broken            |
+| Monorepo                                                | Package manager  | Publishing today                                                                                          |
+| ------------------------------------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `salesforcecli/mcp` (~9 packages, depend on each other) | Yarn 1           | Custom scripts, `NPM_TOKEN`                                                                               |
+| `lightning-language-server` (3)                         | Yarn 1 + Lerna 3 | `lerna publish from-package`, `NPM_TOKEN`                                                                 |
+| `code-analyzer-core` (~11)                              | npm              | Custom script rewrites internal versions, then `npm publish`                                              |
+| `soql-tooling` (4)                                      | Lerna            | release-please, then `npm publish`                                                                        |
+| `salesforcedx-vscode` (5 npm packages)                  | pnpm             | One `conventional-changelog-action` + `npmPublish.yml` workflow per package                               |
+| `apex-language-support`                                 | pnpm             | `npmPublish.yml` for the extension API; repository-local workspace release flow for other public packages |
 
 ## Gaps
 
@@ -104,7 +104,7 @@ Monorepos that publish npm packages:
   - No later run retried it, because later runs create no new version.
   - It depends on `"@salesforce/salesforcedx-utils": "*"`, which isn't on npm. Plain `npm publish` doesn't touch that spec, so a published 1.9.0 would fail to install.
 - **This repo's extension API:** `publish-extension-api.yml` passed `packageManagerVersion: '12.11.2'`, but the root `package.json` moved to `pnpm@12.26.0` on 2026-12-08 (`ace96f36`). `pnpm/action-setup` fails when the two differ (`src/install-pnpm/run.ts`), and Dependabot automerge was already failing this way. PR #901 (W-25306613) sets the value to `''` in four workflows, so the action reads the `packageManager` field instead.
-- **This repo's other packages:** `release-npm.yml` calls a deleted script and can't run.
+- **This repo's other packages (at the time):** `release-npm.yml` called a deleted script and could not run. The repository-local repair is now implemented.
 
 ### What's missing
 

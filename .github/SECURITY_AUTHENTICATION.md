@@ -24,13 +24,13 @@ This document outlines the authentication requirements and token usage across al
 ### **NPM Publishing Token**
 
 - **Name**: `NPM_TOKEN`
-- **Usage**: Publishing packages to npmjs.org (`release-npm.yml`, `paired-hotfix-release.yml`, `resume-paired-hotfix-api.yml`). `publish-extension-api.yml` uses npm trusted publishing instead.
+- **Usage**: Publishing packages to npmjs.org in the paired hotfix workflows (`paired-hotfix-release.yml`, `resume-paired-hotfix-api.yml`). `release-npm.yml` and `publish-extension-api.yml` use npm trusted publishing instead.
 - **Permissions**: NPM package publishing
 
 ### **Service Account Token**
 
 - **Name**: `IDEE_GH_TOKEN` (`svc-idee-bot`)
-- **Usage**: Release commits/tags with branch-protection bypass, checkout in `release-npm.yml`, Dependabot automerge, and dispatching follow-up workflows with `gh workflow run`
+- **Usage**: Release commits/tags with branch-protection bypass for extension releases, Dependabot automerge, and dispatching follow-up workflows with `gh workflow run`
 
 ## 🛡️ Authentication Security Measures
 
@@ -101,9 +101,9 @@ permissions:
 
 ### **Release NPM Workflow** (`release-npm.yml`)
 
-- **Token**: `IDEE_GH_TOKEN`, `NPM_TOKEN`
-- **Operations**: NPM package publishing. ⚠️ The workflow calls the deleted `.github/scripts/index.ts`, so it fails if run.
-- **Permissions**: Repository default (no explicit `permissions` block)
+- **Token**: `GITHUB_TOKEN` and GitHub Actions OIDC; no stored npm token
+- **Operations**: Plans, builds, packs, publishes, verifies, and tags npm package releases.
+- **Permissions**: Workflow `contents: read`; reusable release jobs receive `contents: write` to create tags and `id-token: write` for npm trusted publishing.
 
 ### **Automerge Workflow** (`automerge.yml`)
 

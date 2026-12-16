@@ -214,13 +214,19 @@ For detailed information about server mode configuration and capabilities, see:
 
 ### npm Packages
 
-The only package published to npm is the extension activation API, released by `publish-extension-api.yml` alongside each extension release:
+The extension activation API is published to npm by `publish-extension-api.yml`
+alongside each extension release:
 
 ```bash
 npm install @salesforce/apex-language-server-extension-api
 ```
 
-All other packages (including `apex-ls` and `apex-lsp-testbed`) are internal workspace packages. They are consumed through pnpm workspace links (`workspace:*`) and are not published.
+`release-npm.yml` is prepared to publish `@salesforce/apex-lsp-shared`,
+`@salesforce/apex-lsp-parser-ast`, `@salesforce/apex-lsp-client`, and
+`@salesforce/apex-ls` once the packages are created on npm and registered for
+trusted publishing. The remaining workspace packages are internal and consumed
+through pnpm workspace links (`workspace:*`). See
+[Releasing the npm packages](docs/releasing-npm-packages.md).
 
 ## Requirements
 
@@ -344,7 +350,7 @@ This project uses GitHub Actions for continuous integration and releases. Extens
 
 The `release-npm.yml` workflow publishes the npm packages:
 
-- **Supported Packages**: `@salesforce/apex-lsp-shared`, `apex-lsp-parser-ast`, `apex-lsp-client` and `apex-ls`. Other workspace packages are private, or (the extension API) released with the extension.
+- **Supported Packages**: `@salesforce/apex-lsp-shared`, `@salesforce/apex-lsp-parser-ast`, `@salesforce/apex-lsp-client`, and `@salesforce/apex-ls`. Other workspace packages are private, or (the extension API) released with the extension.
 - **Triggers**: Manual dispatch
 - **Features**:
   - Conventional commit-based version bumping, per package
@@ -378,7 +384,7 @@ To manually trigger a release:
    # Set dry-run=true to test first
    ```
 
-2. **NPM Packages**: `release-npm.yml` is currently broken (see above). The extension API is published automatically by `publish-extension-api.yml` after each extension release.
+2. **NPM Packages**: Dispatch `release-npm.yml` with `dry-run: true` first. The extension API is published automatically by `publish-extension-api.yml` after each extension release.
 
 ### Dry-Run Mode
 

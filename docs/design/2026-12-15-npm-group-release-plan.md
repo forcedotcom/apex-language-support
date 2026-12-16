@@ -14,9 +14,9 @@ Publish `@salesforce/apex-lsp-shared`, `@salesforce/apex-lsp-parser-ast`, `@sale
 
 `@salesforce/apex-language-server-extension-api` stays on `publish-extension-api.yml` and the paired hotfix flow, because its version follows the extension.
 
-## Starting point
+## Historical starting point
 
-**Already on branch `ph/W-25318394-fix-npm-release-workflow`** (uncommitted):
+**Before implementation on branch `ph/W-25318394-fix-npm-release-workflow`:**
 
 - `.github/workflows/release-npm.yml`: manual dispatch, with `plan`, `build` and `publish` jobs.
 - `.github/scripts/npm-release.mjs` (about 630 lines) with `plan`, `prepare`, `pack`, `publish` and `tag` commands, and `test-npm-release.mjs` (43 tests).
