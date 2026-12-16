@@ -35,6 +35,7 @@ import {
 import { CommentAssociator } from '../utils/CommentAssociator';
 import { SymbolKind, SymbolTable, type Range } from '../types/symbol';
 import type { SymbolReference } from '../types/symbolReference';
+import { referenceKey } from '../symbols/ops/referenceIdentityKey';
 import { isBlockSymbol } from '../utils/symbolNarrowing';
 import { NamespaceResolutionService } from '../namespace/NamespaceResolutionService';
 import { ApexSymbolCollectorListener } from './listeners/ApexSymbolCollectorListener';
@@ -159,11 +160,6 @@ const walkRoot = (
   if (anonymousRoot) listener.enterAnonymousUnit?.(anonymousRoot);
   ApexParseTreeWalker.DEFAULT.walk(listener, parseTree);
   if (anonymousRoot) listener.exitAnonymousUnit?.();
-};
-
-const referenceKey = (ref: SymbolReference): string => {
-  const r = ref.location.identifierRange;
-  return `${ref.name}|${ref.context}|${r.startLine}:${r.startColumn}-${r.endLine}:${r.endColumn}`;
 };
 
 /**

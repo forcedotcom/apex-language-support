@@ -223,8 +223,10 @@ describe('ReferenceOccurrenceService', () => {
     expect(before.occurrences).toHaveLength(1);
     expect(before.degradedTableCount).toBe(0);
 
+    // A re-parse of edited source carries a newer document version; same-version
+    // registrations merge and keep earlier occurrence references.
     await Effect.runPromise(
-      symbolManager.addSymbolTable(compilePublicApi(v2, CALLER), CALLER),
+      symbolManager.addSymbolTable(compilePublicApi(v2, CALLER), CALLER, 2),
     );
     const after = await scan(service, {
       symbolName: 'compute',

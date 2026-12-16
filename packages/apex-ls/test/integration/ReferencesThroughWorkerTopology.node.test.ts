@@ -1000,4 +1000,93 @@ describe('find-references through the worker topology (location count)', () => {
     expect(key(before)).toHaveLength(3);
     expect(key(after)).toEqual(key(before));
   }, 120_000);
+
+  it('keeps body call sites when a same-version write-back omits occurrence references', async () => {
+    // Pool ingests and below-full write-backs omit occurrence references. A
+    // same-version table without them must merge into the data owner's table
+    // without dropping the method-body call sites find-references reads.
+    const program = Effect.gen(function* () {
+      const topology = yield* initializeTopology({
+        poolSize: 1,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const dispatcher = makeWorkerDispatcher(
+        topology,
+        logger,
+        (uri) => SOURCES[uri],
+      );
+      wireProductionMediator(topology, dispatcher, logger);
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentOpen', {
+          document: {
+            uri: UTIL_URI,
+            languageId: 'apex',
+            version: 1,
+            getText: () => UTIL_SRC,
+          },
+          textDocument: { uri: UTIL_URI },
+          text: UTIL_SRC,
+        }),
+      );
+      const ingest = dispatcher.createBatchIngestionDispatcher();
+      const compile = dispatcher.createDataOwnerCompileDispatcher();
+      yield* Effect.promise(() => ingest('wf-refs-occ-merge', ALL_ENTRIES));
+      yield* Effect.promise(() =>
+        compile({ sessionId: 'wf-refs-occ-merge', entries: ALL_ENTRIES }),
+      );
+
+      const callerBCount = () =>
+        Effect.promise(() =>
+          dispatcher.dispatch('references', {
+            textDocument: { uri: UTIL_URI },
+            position: { line: 1, character: 18 }, // `greet` declaration
+            context: { includeDeclaration: false },
+          }),
+        ).pipe(
+          Effect.map(
+            (r) =>
+              toLocations(r).filter((l) =>
+                (l.uri ?? l.targetUri ?? '').includes('RefCallerB'),
+              ).length,
+          ),
+        );
+      const before = yield* callerBCount();
+
+      const subset = (yield* Effect.promise(() =>
+        dispatcher.queryDataOwner('QuerySymbolSubset', {
+          uris: [CALLER_B_URI],
+          includeEntries: true,
+        }),
+      )) as {
+        entries: Record<string, Record<string, unknown>>;
+        versions: Record<string, number>;
+      };
+      const entry = { ...subset.entries[CALLER_B_URI] };
+      delete entry.occurrenceReferences;
+      const update = (yield* Effect.promise(() =>
+        dispatcher.queryDataOwner('UpdateSymbolSubset', {
+          uri: CALLER_B_URI,
+          documentVersion: subset.versions[CALLER_B_URI],
+          enrichedSymbolTable: entry,
+          enrichedDetailLevel: 'protected',
+          sourceWorkerId: 'test',
+        }),
+      )) as { accepted: boolean };
+
+      const after = yield* callerBCount();
+      return { before, update, after };
+    }).pipe(Effect.scoped);
+
+    const { before, update, after } = await Effect.runPromise(program);
+    expect(before).toBe(2);
+    expect(update.accepted).toBe(true);
+    expect(after).toBe(2);
+  }, 120_000);
 });
