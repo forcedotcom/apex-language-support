@@ -87,6 +87,9 @@ grammars/
 packages/apex-lsp-vscode-extension/server-bundle/
 /.windsurf
 
+# npm release workflow scratch output (.github/scripts/npm-release.mjs)
+/npm-release/
+
 # E2E Testing artifacts
 .e2e-artifacts/
 e2e-tests/test-results/

@@ -1,6 +1,5 @@
 {
   "name": "@salesforce/apex-lsp-shared",
-  "private": true,
   "version": "1.0.0",
   "description": "Apex LSP shared utilities",
   "main": "out/index.js",
@@ -41,7 +40,14 @@
     }
   },
   "sideEffects": false,
+  "files": [
+    "out",
+    "README.md"
+  ],
   "license": "BSD-3-Clause",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/forcedotcom/apex-language-support.git",

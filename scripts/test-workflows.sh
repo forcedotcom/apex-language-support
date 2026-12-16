@@ -263,6 +263,17 @@ test_paired_hotfix_release() {
     fi
 }
 
+test_npm_release_planner() {
+    print_status "INFO" "Testing npm release planner..."
+
+    if node .github/scripts/test-npm-release.mjs; then
+        print_status "SUCCESS" "npm release planner validation passed"
+    else
+        print_status "ERROR" "npm release planner validation failed"
+        return 1
+    fi
+}
+
 # Function to test artifact naming
 test_artifact_naming() {
     print_status "INFO" "Testing artifact naming logic..."
@@ -333,6 +344,7 @@ main() {
         "test_version_bumping"
         "test_extension_api_release_semver"
         "test_paired_hotfix_release"
+        "test_npm_release_planner"
         "test_artifact_naming"
     )
     

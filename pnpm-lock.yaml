@@ -375,15 +375,6 @@ importers:
       '@opentelemetry/sdk-trace-node':
         specifier: ^2.11.0
         version: 2.12.0(@opentelemetry/api@1.10.0)
-      '@salesforce/apex-lsp-compliant-services':
-        specifier: workspace:*
-        version: link:../lsp-compliant-services
-      '@salesforce/apex-lsp-parser-ast':
-        specifier: workspace:*
-        version: link:../apex-parser-ast
-      '@salesforce/apex-lsp-shared':
-        specifier: workspace:*
-        version: link:../apex-lsp-shared
       data-structure-typed:
         specifier: ^2.6.4
         version: 2.6.4
@@ -403,6 +394,15 @@ importers:
         specifier: ^3.2.0
         version: 3.2.0
     devDependencies:
+      '@salesforce/apex-lsp-compliant-services':
+        specifier: workspace:*
+        version: link:../lsp-compliant-services
+      '@salesforce/apex-lsp-parser-ast':
+        specifier: workspace:*
+        version: link:../apex-parser-ast
+      '@salesforce/apex-lsp-shared':
+        specifier: workspace:*
+        version: link:../apex-lsp-shared
       '@salesforce/esbuild-presets':
         specifier: workspace:*
         version: link:../esbuild-presets
@@ -461,7 +461,7 @@ importers:
   packages/apex-lsp-client:
     dependencies:
       '@salesforce/apex-lsp-shared':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../apex-lsp-shared
       effect:
         specifier: ^4.2.0
@@ -639,7 +639,7 @@ importers:
         specifier: ^2.9.4
         version: 2.11.1
       '@salesforce/apex-lsp-shared':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../apex-lsp-shared
       antlr4:
         specifier: 4.13.2

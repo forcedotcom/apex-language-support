@@ -1,6 +1,5 @@
 {
   "name": "@salesforce/apex-lsp-client",
-  "private": true,
   "version": "1.0.0",
   "description": "Apex LSP client SDK (transport-agnostic ApexClientCore + RpcConnection port)",
   "main": "out/index.js",
@@ -26,9 +25,12 @@
   "sideEffects": false,
   "files": [
     "out",
-    "dist"
+    "README.md"
   ],
   "license": "BSD-3-Clause",
+  "publishConfig": {
+    "access": "public"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/forcedotcom/apex-language-support.git",
@@ -140,7 +142,7 @@
     }
   },
   "dependencies": {
-    "@salesforce/apex-lsp-shared": "workspace:*",
+    "@salesforce/apex-lsp-shared": "workspace:^",
     "effect": "^4.2.0",
     "fflate": "^0.8.3",
     "vscode-jsonrpc": "^8.2.1",

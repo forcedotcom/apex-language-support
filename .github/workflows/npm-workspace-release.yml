@@ -1,0 +1,332 @@
+# Releases a workspace's npm packages as a group, level by level.
+#
+#   plan              versions from Conventional Commits since each package's
+#                     `<unscoped-name>-v<version>` tag, plus dependents and
+#                     bundlers that must follow (.github/npm-release.json)
+#   build             write versions, build, test, check the release file, pack
+#                     every tarball once and record its SHA-256
+#   publish-level-N   publish level N in parallel (npm-publish-tarball.yml);
+#                     level N+1 starts once level N's versions are on npm
+#   tag               tag every planned package that reached npm (rerunnable)
+#
+# A failed package blocks only packages that need it at install time: later
+# levels still run, and each publish refuses to start while a runtime
+# dependency is missing from npm. Rerunning the failed jobs is the recovery.
+#
+# Nothing is committed to the calling branch. Each release is tagged on a
+# child commit of the released source that records the written manifests.
+#
+# The caller must grant `contents: write` and `id-token: write`, and is the
+# workflow registered as trusted publisher on npm. Only the pnpm adapter in
+# npm-release.mjs exists so far, so the setup steps assume pnpm.
+name: npm workspace release
+
+on:
+  workflow_call:
+    inputs:
+      packages:
+        description: >-
+          'changed', 'all', or a comma-separated list of package folders or
+          names. A first publish must be selected explicitly or with 'all'.
+        required: false
+        default: changed
+        type: string
+      dist-tag:
+        description: npm dist-tag to publish under
+        required: false
+        default: latest
+        type: string
+      dry-run:
+        description: Plan, build, test and pack without publishing or tagging
+        required: false
+        default: true
+        type: boolean
+      release-branch:
+        description: Branch that publishing runs must start from
+        required: false
+        default: main
+        type: string
+      node-version:
+        description: Node.js version for planning and building
+        required: false
+        default: '22.x'
+        type: string
+      check-command:
+        description: >-
+          Command run after the build, before packing. Usually the repo's
+          release file check, for example `pnpm run release:config:check`.
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      has-releases: ${{ steps.plan.outputs.has-releases }}
+      packages: ${{ steps.plan.outputs.packages }}
+    steps:
+      - name: Require the release branch for publishing
+        if: ${{ !inputs.dry-run && github.ref != format('refs/heads/{0}', inputs.release-branch) }}
+        env:
+          RELEASE_BRANCH: ${{ inputs.release-branch }}
+        run: |
+          echo "Publishing is only allowed from $RELEASE_BRANCH (got $GITHUB_REF)."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      # No version input: pnpm/action-setup reads the packageManager field.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Plan release
+        id: plan
+        env:
+          NPM_RELEASE_PACKAGES: ${{ inputs.packages }}
+        run: node .github/scripts/npm-release.mjs plan
+
+      - name: Upload plan
+        uses: actions/upload-artifact@v7
+        with:
+          name: npm-release-plan-${{ github.run_id }}
+          overwrite: true
+          path: npm-release/plan.json
+          if-no-files-found: error
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.has-releases == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      level-0: ${{ steps.pack.outputs.level-0 }}
+      level-1: ${{ steps.pack.outputs.level-1 }}
+      level-2: ${{ steps.pack.outputs.level-2 }}
+      level-3: ${{ steps.pack.outputs.level-3 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      # No version input: pnpm/action-setup reads the packageManager field.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Download plan
+        uses: actions/download-artifact@v8
+        with:
+          name: npm-release-plan-${{ github.run_id }}
+          path: npm-release
+
+      - name: Verify source
+        run: |
+          PLANNED=$(jq -r .sourceSha npm-release/plan.json)
+          [ "$PLANNED" = "$(git rev-parse HEAD)" ] || { echo "Plan was made at $PLANNED, not HEAD"; exit 1; }
+
+      # Before building and packing, so builds embed the release versions and
+      # pnpm fills in siblings' versions from the workspace at pack time.
+      - name: Set release versions
+        run: node .github/scripts/npm-release.mjs prepare
+
+      - name: Build, test, and lint
+        env:
+          PACKAGES: ${{ needs.plan.outputs.packages }}
+        run: |
+          FILTERS=()
+          IFS=',' read -ra NAMES <<< "$PACKAGES"
+          for name in "${NAMES[@]}"; do FILTERS+=(--filter "$name..."); done
+          pnpm "${FILTERS[@]}" run --if-present compile
+          pnpm "${FILTERS[@]}" run --if-present bundle
+          for name in "${NAMES[@]}"; do
+            pnpm --filter "$name" run --if-present test
+            pnpm --filter "$name" run --if-present lint
+          done
+
+      - name: Check release file
+        if: inputs.check-command != ''
+        env:
+          CHECK_COMMAND: ${{ inputs.check-command }}
+        run: bash -c "$CHECK_COMMAND"
+
+      - name: Pack and check tarballs
+        id: pack
+        run: node .github/scripts/npm-release.mjs pack
+
+      - name: Record release commit
+        run: |
+          mapfile -t MANIFESTS < npm-release/manifests.txt
+          if [ "${#MANIFESTS[@]}" -gt 0 ]; then git add -- "${MANIFESTS[@]}"; fi
+          UNEXPECTED=$(git diff --cached --name-only | grep -Ev '(^|/)package\.json$' || true)
+          [ -z "$UNEXPECTED" ] || { echo "Unexpected staged paths: $UNEXPECTED"; exit 1; }
+          TREE=$(git write-tree)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          RELEASE_SHA=$(git commit-tree "$TREE" -p HEAD -m "chore(release): npm $(jq -r '[.releases[] | "\(.name)@\(.version)"] | join(", ")' npm-release/plan.json) [skip ci]")
+          git update-ref refs/npm-release/commit "$RELEASE_SHA"
+          git bundle create npm-release/release.bundle refs/npm-release/commit ^HEAD
+
+      - name: Upload release
+        uses: actions/upload-artifact@v7
+        with:
+          name: npm-release-${{ github.run_id }}
+          overwrite: true
+          path: |
+            npm-release/plan.json
+            npm-release/*.tgz
+            npm-release/release.bundle
+          if-no-files-found: error
+
+  # A matrix over an empty list is an error, so empty levels are skipped.
+  # Later levels run after a failure; npm-release.mjs publish-one refuses a
+  # package whose runtime dependencies aren't on npm.
+  publish-level-0:
+    needs: build
+    if: ${{ always() && !inputs.dry-run && needs.build.result == 'success' && needs.build.outputs.level-0 != '[]' }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.build.outputs.level-0) }}
+    uses: ./.github/workflows/npm-publish-tarball.yml
+    with:
+      tarball-artifact: npm-release-${{ github.run_id }}
+      tarball-file: ${{ matrix.release.file }}
+      tarball-sha256: ${{ matrix.release.sha256 }}
+      expected-name: ${{ matrix.release.name }}
+      expected-version: ${{ matrix.release.version }}
+      requires: ${{ matrix.release.requires }}
+      dist-tag: ${{ inputs.dist-tag }}
+
+  publish-level-1:
+    needs: [build, publish-level-0]
+    if: ${{ always() && !inputs.dry-run && needs.build.result == 'success' && needs.build.outputs.level-1 != '[]' }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.build.outputs.level-1) }}
+    uses: ./.github/workflows/npm-publish-tarball.yml
+    with:
+      tarball-artifact: npm-release-${{ github.run_id }}
+      tarball-file: ${{ matrix.release.file }}
+      tarball-sha256: ${{ matrix.release.sha256 }}
+      expected-name: ${{ matrix.release.name }}
+      expected-version: ${{ matrix.release.version }}
+      requires: ${{ matrix.release.requires }}
+      dist-tag: ${{ inputs.dist-tag }}
+
+  publish-level-2:
+    needs: [build, publish-level-1]
+    if: ${{ always() && !inputs.dry-run && needs.build.result == 'success' && needs.build.outputs.level-2 != '[]' }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.build.outputs.level-2) }}
+    uses: ./.github/workflows/npm-publish-tarball.yml
+    with:
+      tarball-artifact: npm-release-${{ github.run_id }}
+      tarball-file: ${{ matrix.release.file }}
+      tarball-sha256: ${{ matrix.release.sha256 }}
+      expected-name: ${{ matrix.release.name }}
+      expected-version: ${{ matrix.release.version }}
+      requires: ${{ matrix.release.requires }}
+      dist-tag: ${{ inputs.dist-tag }}
+
+  publish-level-3:
+    needs: [build, publish-level-2]
+    if: ${{ always() && !inputs.dry-run && needs.build.result == 'success' && needs.build.outputs.level-3 != '[]' }}
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.build.outputs.level-3) }}
+    uses: ./.github/workflows/npm-publish-tarball.yml
+    with:
+      tarball-artifact: npm-release-${{ github.run_id }}
+      tarball-file: ${{ matrix.release.file }}
+      tarball-sha256: ${{ matrix.release.sha256 }}
+      expected-name: ${{ matrix.release.name }}
+      expected-version: ${{ matrix.release.version }}
+      requires: ${{ matrix.release.requires }}
+      dist-tag: ${{ inputs.dist-tag }}
+
+  # Runs whatever the levels did, so every package that reached npm gets its
+  # tag and the next 'changed' run plans the rest again. Safe to rerun.
+  tag:
+    needs:
+      [
+        build,
+        publish-level-0,
+        publish-level-1,
+        publish-level-2,
+        publish-level-3,
+      ]
+    if: ${{ always() && !cancelled() && !inputs.dry-run && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Download release
+        uses: actions/download-artifact@v8
+        with:
+          name: npm-release-${{ github.run_id }}
+          path: npm-release
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Install release tooling
+        run: npm install --no-save --no-package-lock --ignore-scripts --no-workspaces --prefix .github/scripts semver@7
+
+      - name: Tag published releases
+        run: |
+          git fetch npm-release/release.bundle refs/npm-release/commit:refs/npm-release/commit
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          NPM_RELEASE_COMMIT=$(git rev-parse refs/npm-release/commit) node .github/scripts/npm-release.mjs tag
