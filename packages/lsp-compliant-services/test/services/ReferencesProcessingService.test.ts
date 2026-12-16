@@ -260,6 +260,57 @@ describe('ReferencesProcessingService', () => {
         expect(r?.outcome).toBe('partial');
       });
 
+      it('is partial when only the coordinator reports incomplete reasons', async () => {
+        const clean = {
+          occurrences: [],
+          incompleteCount: 0,
+          degradedTableCount: 0,
+          workspaceLoadActive: false,
+        };
+        const withReasons = (
+          workspaceIncompleteReasons: Array<'wait-timeout' | 'load-failed'>,
+        ) =>
+          resolveOccurrencesForCursor(
+            { symbolManager: new ApexSymbolManager() },
+            makePort(clean),
+            {
+              textDocument: { uri: URI },
+              position: {
+                line: 1,
+                character: SRC.split('\n')[1].indexOf('compute') + 1,
+              },
+              content: SRC,
+              workspaceIncompleteReasons,
+            },
+          );
+        expect((await withReasons(['wait-timeout']))?.outcome).toBe('partial');
+        expect(
+          (await withReasons(['load-failed', 'wait-timeout']))?.outcome,
+        ).toBe('partial');
+        expect((await withReasons([]))?.outcome).toBe('complete');
+        expect((await resolve(clean))?.outcome).toBe('complete');
+      });
+
+      it('classifyReferencesOutcome treats coordinator reasons as partial', () => {
+        const base = {
+          incompleteCount: 0,
+          degradedTableCount: 0,
+          workspaceLoadActive: false,
+        };
+        expect(
+          classifyReferencesOutcome({
+            ...base,
+            coordinatorIncompleteReasons: ['wait-timeout'],
+          }),
+        ).toBe('partial');
+        expect(
+          classifyReferencesOutcome({
+            ...base,
+            coordinatorIncompleteReasons: [],
+          }),
+        ).toBe('complete');
+      });
+
       it('classifyReferencesOutcome ORs every partial reason', () => {
         const base = {
           incompleteCount: 0,

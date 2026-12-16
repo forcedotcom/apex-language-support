@@ -49,6 +49,7 @@ import type {
   FindMissingArtifactParams,
   FindMissingArtifactResult,
   LSPRequestType,
+  WorkspaceIncompleteReason,
 } from '@salesforce/apex-lsp-shared';
 import type {
   DocumentLoadParams,
@@ -98,6 +99,8 @@ type DocumentCloseResult = { readonly accepted: boolean };
 type ReferenceDispatchParams = Omit<ReferenceParams, 'context'> & {
   // The dispatcher preserves the current compatibility default of false.
   readonly context?: ReferenceParams['context'];
+  /** Coordinator snapshot of why the workspace may be incomplete. */
+  readonly workspaceIncompleteReasons?: readonly WorkspaceIncompleteReason[];
 };
 
 type PoolDocumentParams = {

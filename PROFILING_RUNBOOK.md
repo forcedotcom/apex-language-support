@@ -141,9 +141,13 @@ cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.cursor.compile"
 
 # Workspace query completeness. `partial` is telemetry only (LSP has no
 # incomplete marker): it means unready files (incomplete_count), tables from a
-# parse with errors (degraded_count), a workspace load still running, or a cursor
-# file that parsed with errors (cursor_degraded).
-cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.workspace.query") | {occurrences: .attributes["references.occurrence_count"], incomplete: .attributes["references.incomplete_count"], degraded: .attributes["references.degraded_count"], cursor_degraded: .attributes["references.cursor_degraded"], outcome: .attributes["references.outcome"]}' | jq -s .
+# parse with errors (degraded_count), a workspace load still running, a cursor
+# file that parsed with errors (cursor_degraded), or any coordinator-side reason
+# (coordinator_reasons: comma-separated not-loaded, load-in-flight, load-failed,
+# ingestion-pending, ingestion-failed, wait-timeout, wait-skipped, wait-cancelled,
+# or `none`; the same list is on the request span as
+# references.workspace_incomplete_reasons).
+cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.workspace.query") | {occurrences: .attributes["references.occurrence_count"], incomplete: .attributes["references.incomplete_count"], degraded: .attributes["references.degraded_count"], cursor_degraded: .attributes["references.cursor_degraded"], coordinator_reasons: .attributes["references.coordinator_incomplete_reasons"], outcome: .attributes["references.outcome"]}' | jq -s .
 
 # Cursor-file scan: occurrences found in its own table and whether it parsed cleanly.
 cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.cursor.occurrences") | {occurrences: .attributes["references.occurrence_count"], cursor_degraded: .attributes["references.cursor_degraded"], outcome: .attributes["references.outcome"]}' | jq -s .

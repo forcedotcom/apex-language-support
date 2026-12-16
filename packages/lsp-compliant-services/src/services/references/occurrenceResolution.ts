@@ -17,7 +17,10 @@
 
 import { Effect } from 'effect';
 import { findOccurrencesInFile } from '@salesforce/apex-lsp-parser-ast';
-import { getLogger } from '@salesforce/apex-lsp-shared';
+import {
+  getLogger,
+  type WorkspaceIncompleteReason,
+} from '@salesforce/apex-lsp-shared';
 import type { WorkerAssistancePort } from '../assistance/WorkerAssistancePort';
 import {
   targetSymbolForCursor,
@@ -44,14 +47,25 @@ export function classifyReferencesOutcome(input: {
   readonly degradedTableCount: number;
   readonly workspaceLoadActive: boolean;
   readonly cursorDegraded?: boolean;
+  /**
+   * What the coordinator knew when it dispatched the request (load state,
+   * ingestion, how the bounded wait ended). The data owner cannot observe
+   * these, so any entry makes the result partial.
+   */
+  readonly coordinatorIncompleteReasons?: readonly string[];
 }): 'complete' | 'partial' {
   return input.incompleteCount > 0 ||
     input.degradedTableCount > 0 ||
     input.workspaceLoadActive ||
-    input.cursorDegraded === true
+    input.cursorDegraded === true ||
+    (input.coordinatorIncompleteReasons?.length ?? 0) > 0
     ? 'partial'
     : 'complete';
 }
+
+type CoordinatorReasons = {
+  readonly workspaceIncompleteReasons?: readonly WorkspaceIncompleteReason[];
+};
 
 /** Targets that cannot be referenced from another file. */
 const FILE_LOCAL_KINDS: ReadonlySet<string> = new Set([
@@ -96,7 +110,7 @@ export type CursorOccurrenceResolution = {
 export async function resolveOccurrencesForCursor(
   svc: SymbolManagerHost,
   port: WorkerAssistancePort,
-  req: PositionReq,
+  req: PositionReq & CoordinatorReasons,
   logPrefix = 'OCCURRENCES',
 ): Promise<CursorOccurrenceResolution | null> {
   return Effect.runPromise(
@@ -108,7 +122,7 @@ export async function resolveOccurrencesForCursor(
 export function resolveOccurrencesForCursorEffect(
   svc: SymbolManagerHost,
   port: WorkerAssistancePort,
-  req: PositionReq,
+  req: PositionReq & CoordinatorReasons,
   logPrefix = 'OCCURRENCES',
 ): Effect.Effect<CursorOccurrenceResolution | null> {
   return Effect.gen(function* () {
@@ -206,6 +220,7 @@ export function resolveOccurrencesForCursorEffect(
           }),
         };
       }
+      const coordinatorIncompleteReasons = req.workspaceIncompleteReasons ?? [];
       const response = yield* Effect.tryPromise(() =>
         port.findReferenceOccurrences({
           symbolName: target.name,
@@ -228,6 +243,8 @@ export function resolveOccurrencesForCursorEffect(
           'references.occurrence_count': 0,
           'references.incomplete_count': 0,
           'references.degraded_count': 0,
+          'references.coordinator_incomplete_reasons':
+            coordinatorIncompleteReasons.join(',') || 'none',
           'references.outcome': 'partial',
         });
         return {
@@ -249,6 +266,7 @@ export function resolveOccurrencesForCursorEffect(
         degradedTableCount,
         workspaceLoadActive,
         cursorDegraded,
+        coordinatorIncompleteReasons,
       });
       if (outcome === 'partial') {
         getLogger().warn(
@@ -256,7 +274,9 @@ export function resolveOccurrencesForCursorEffect(
             `[${logPrefix}] result is partial: ${incompleteCount} workspace ` +
             `file(s) without a current symbol table, ${degradedTableCount} ` +
             'table(s) from a parse with errors, workspace load active: ' +
-            `${workspaceLoadActive}, cursor file degraded: ${cursorDegraded}`,
+            `${workspaceLoadActive}, cursor file degraded: ${cursorDegraded}, ` +
+            'coordinator reasons: ' +
+            `${coordinatorIncompleteReasons.join(',') || 'none'}`,
         );
         if (incompleteCount > 0) {
           getLogger().debug(
@@ -271,6 +291,8 @@ export function resolveOccurrencesForCursorEffect(
         'references.incomplete_count': incompleteCount,
         'references.degraded_count': degradedTableCount,
         'references.cursor_degraded': cursorDegraded,
+        'references.coordinator_incomplete_reasons':
+          coordinatorIncompleteReasons.join(',') || 'none',
         'references.outcome': outcome,
       });
       return { occurrences, outcome };

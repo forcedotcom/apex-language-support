@@ -25,8 +25,10 @@ import {
   LocalWorkspaceLoadCoordinator,
   onWorkspaceLoadComplete,
   onWorkspaceLoadFailed,
+  recordWorkspaceIngestionFailed,
   RemoteWorkspaceLoadCoordinator,
   reset as resetWorkspaceLoadState,
+  workspaceIncompleteReasons,
 } from '../../src/services/WorkspaceLoadCoordinator';
 
 // The load-state Refs (isLoadedRef / isLoadingRef) are module-level
@@ -411,5 +413,94 @@ describe('ensureWorkspaceLoaded outcomes and wait state machine', () => {
     await expect(run(awaitWorkspaceLoadSettled(60))).resolves.toBe('timeout');
     await run(onWorkspaceLoadComplete({ success: true }, logger()));
     await expect(run(awaitWorkspaceLoadSettled(60))).resolves.toBe('settled');
+  });
+});
+
+describe('workspaceIncompleteReasons', () => {
+  const logger = () => getLogger();
+
+  beforeEach(() => {
+    resetWorkspaceLoadState();
+    enableConsoleLogging();
+    setLogLevel('error');
+  });
+
+  afterEach(() => {
+    resetWorkspaceLoadState();
+  });
+
+  it('reports not-loaded before any load was requested', () => {
+    expect(workspaceIncompleteReasons('not-needed')).toEqual(['not-loaded']);
+  });
+
+  it('reports load-in-flight while a load runs', async () => {
+    await Effect.runPromise(
+      ensureWorkspaceLoaded({ sendNotification: vi.fn() } as any, logger()),
+    );
+    expect(workspaceIncompleteReasons('settled')).toEqual(['load-in-flight']);
+  });
+
+  it('reports load-failed after a failed load', async () => {
+    await Effect.runPromise(
+      onWorkspaceLoadFailed({ success: false, error: 'boom' }, logger()),
+    );
+    expect(workspaceIncompleteReasons('not-needed')).toEqual(['load-failed']);
+  });
+
+  it('reports ingestion-pending while a batch session runs', async () => {
+    await Effect.runPromise(
+      onWorkspaceLoadComplete({ success: true }, logger()),
+    );
+    beginWorkspaceIngestion();
+    expect(workspaceIncompleteReasons('not-needed')).toEqual([
+      'ingestion-pending',
+    ]);
+    endWorkspaceIngestion();
+    expect(workspaceIncompleteReasons('not-needed')).toEqual([]);
+  });
+
+  it('reports ingestion-failed after a failed session until the next begins', async () => {
+    await Effect.runPromise(
+      onWorkspaceLoadComplete({ success: true }, logger()),
+    );
+    beginWorkspaceIngestion();
+    recordWorkspaceIngestionFailed();
+    endWorkspaceIngestion();
+    expect(workspaceIncompleteReasons('settled')).toEqual(['ingestion-failed']);
+
+    beginWorkspaceIngestion();
+    expect(workspaceIncompleteReasons('settled')).toEqual([
+      'ingestion-pending',
+    ]);
+    endWorkspaceIngestion();
+    expect(workspaceIncompleteReasons('settled')).toEqual([]);
+  });
+
+  it('clears ingestion-failed on reset', () => {
+    recordWorkspaceIngestionFailed();
+    expect(workspaceIncompleteReasons('settled')).toContain('ingestion-failed');
+    resetWorkspaceLoadState();
+    expect(workspaceIncompleteReasons('settled')).not.toContain(
+      'ingestion-failed',
+    );
+  });
+
+  it.each([
+    ['timeout', 'wait-timeout'],
+    ['skipped', 'wait-skipped'],
+    ['cancelled', 'wait-cancelled'],
+  ] as const)('reports %s as %s', async (wait, reason) => {
+    await Effect.runPromise(
+      onWorkspaceLoadComplete({ success: true }, logger()),
+    );
+    expect(workspaceIncompleteReasons(wait)).toEqual([reason]);
+  });
+
+  it('is empty once a load completed and nothing is pending', async () => {
+    await Effect.runPromise(
+      onWorkspaceLoadComplete({ success: true }, logger()),
+    );
+    expect(workspaceIncompleteReasons('settled')).toEqual([]);
+    expect(workspaceIncompleteReasons('not-needed')).toEqual([]);
   });
 });

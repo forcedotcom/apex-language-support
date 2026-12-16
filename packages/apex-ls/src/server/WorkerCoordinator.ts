@@ -74,6 +74,8 @@ import {
   type LspRequestMessage,
   type WorkerRole,
   type MissingArtifactPayload,
+  type WorkspaceIncompleteReason,
+  LSPConfigurationManager,
 } from '@salesforce/apex-lsp-shared';
 import {
   extractWorkspaceEditCapabilities,
@@ -87,7 +89,6 @@ import {
   type WorkerDispatchArgs,
   type WorkerDispatchResult,
 } from '@salesforce/apex-lsp-compliant-services';
-import { LSPConfigurationManager } from '@salesforce/apex-lsp-shared';
 import { injectTraceContextFromOtelSpan } from './traceContextInjection';
 import {
   DataOwnerWorkerRpcGroup,
@@ -1759,6 +1760,7 @@ interface PositionBasedParams {
   readonly position: { readonly line: number; readonly character: number };
   readonly context?: { readonly includeDeclaration: boolean };
   readonly content?: string;
+  readonly workspaceIncompleteReasons?: readonly WorkspaceIncompleteReason[];
 }
 
 /** Params shape for document-only enrichment dispatches (symbols, lenses). */
@@ -1922,6 +1924,9 @@ function buildLspRequestMessage(
         // isn't empty (same as documentSymbol). Without it find-references
         // returns [] on the pool.
         content: getDocumentContent?.(r.textDocument.uri),
+        ...(r.workspaceIncompleteReasons !== undefined
+          ? { workspaceIncompleteReasons: r.workspaceIncompleteReasons }
+          : {}),
       });
     }
     case 'rename': {

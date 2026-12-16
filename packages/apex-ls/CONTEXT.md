@@ -72,7 +72,11 @@ symbol tables (`FindReferenceOccurrences` / `ReferenceOccurrenceService`). No
 source text is read. Stale/missing tables are awaited ~2s, then the result is
 reported partial. Partial is telemetry plus a warn log only (LSP has no
 incomplete marker); it also covers degraded tables (parse errors), an active
-workspace load, and a cursor file that parsed with errors. The sweep is one
+workspace load, a cursor file that parsed with errors, and any coordinator-side
+reason (`workspaceIncompleteReasons` on `DispatchReferences`, snapshotted by the
+coordinator after its bounded load wait: not loaded, load in flight/failed,
+ingestion pending/failed, wait timeout/skipped/cancelled; absent means no
+signal). The sweep is one
 `dataOwnerRead` item on the serial fiber: `Effect.yieldNow` does not free the
 lane, so edit merges wait the whole sweep (under ~250ms at 2000 tables).
 Chunking is deferred: a document added between chunks could be missed

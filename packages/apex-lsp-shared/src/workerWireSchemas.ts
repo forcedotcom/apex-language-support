@@ -789,6 +789,26 @@ export class DispatchCodeAction extends Schema.TaggedClass<DispatchCodeAction>()
   static readonly failure = DispatchError;
 }
 
+/**
+ * Why the coordinator knew the workspace could be missing files when it
+ * dispatched find-references (its view of load, ingestion and the bounded
+ * wait). The data owner cannot see this, so a result that is otherwise clean
+ * is still classified partial when any reason is present.
+ */
+export const WORKSPACE_INCOMPLETE_REASONS = [
+  'not-loaded',
+  'load-in-flight',
+  'load-failed',
+  'ingestion-pending',
+  'ingestion-failed',
+  'wait-timeout',
+  'wait-skipped',
+  'wait-cancelled',
+] as const;
+
+export type WorkspaceIncompleteReason =
+  (typeof WORKSPACE_INCOMPLETE_REASONS)[number];
+
 export class DispatchReferences extends Schema.TaggedClass<DispatchReferences>()(
   'DispatchReferences',
   {
@@ -804,6 +824,13 @@ export class DispatchReferences extends Schema.TaggedClass<DispatchReferences>()
     // Without it the pool worker's storage misses and find-references returns
     // [] for every cursor — including cross-file usages.
     content: Schema.optional(Schema.String),
+    /**
+     * Coordinator snapshot taken after its bounded workspace-load wait and
+     * before queueing. Absent (direct dispatch) means no coordinator signal.
+     */
+    workspaceIncompleteReasons: Schema.optional(
+      Schema.Array(Schema.Literals(WORKSPACE_INCOMPLETE_REASONS)),
+    ),
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),
   },

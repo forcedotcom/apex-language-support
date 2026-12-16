@@ -103,6 +103,7 @@ import {
   isWorkspaceLoaded,
   isWorkspaceLoading,
   isWorkspaceIngestionPending,
+  workspaceIncompleteReasons,
   awaitWorkspaceLoadSettled,
   type WorkspaceLoadTriggerOutcome,
   type WorkspaceLoadWaitOutcome,
@@ -920,17 +921,26 @@ export class LCSAdapter {
             isWorkspaceIngestionPending()
               ? await this.awaitReferencesWorkspaceLoad(token)
               : 'not-needed';
+          // Snapshot after the wait, before queueing: the data owner cannot
+          // see coordinator-side load state or how the wait ended, so it
+          // rides the request and the pool classifies the result with it.
+          const reasons = workspaceIncompleteReasons(wait);
           return this.handleLspRequest(
             LSP_SPAN_NAMES.REFERENCES,
             'textDocument/references',
             params,
             (p) =>
-              LSPQueueManager.getInstance().submitReferencesRequest(p, token),
+              LSPQueueManager.getInstance().submitReferencesRequest(
+                { ...p, workspaceIncompleteReasons: reasons },
+                token,
+              ),
             null,
             {
               'document.position': `${params.position.line}:${params.position.character}`,
               'references.workspace_load_trigger': trigger,
               'references.workspace_load_wait': wait,
+              'references.workspace_incomplete_reasons':
+                reasons.join(',') || 'none',
             },
           );
         },

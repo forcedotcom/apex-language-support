@@ -1089,4 +1089,131 @@ describe('find-references through the worker topology (location count)', () => {
     expect(update.accepted).toBe(true);
     expect(after).toBe(2);
   }, 120_000);
+
+  it('classifies a clean result partial when the coordinator reports wait-timeout', async () => {
+    type SpanAttr = {
+      key: string;
+      value: { intValue?: string; stringValue?: string; boolValue?: boolean };
+    };
+    const spans: Array<{ name: string; attributes: SpanAttr[] }> = [];
+    const collector = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        for (const resource of body.resourceSpans ?? []) {
+          for (const scope of resource.scopeSpans ?? []) {
+            spans.push(...(scope.spans ?? []));
+          }
+        }
+        res.writeHead(200);
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) =>
+      collector.listen(0, '127.0.0.1', resolve),
+    );
+    const address = collector.address();
+    if (!address || typeof address === 'string')
+      throw new Error('No collector port');
+    initCoordinatorTracing(`http://127.0.0.1:${address.port}`);
+    const queryAttrs = () => {
+      const query = spans.filter(
+        (span) => span.name === 'references.workspace.query',
+      );
+      return query.map((span) =>
+        Object.fromEntries(
+          span.attributes.map(({ key, value }) => [
+            key,
+            value.intValue !== undefined
+              ? Number(value.intValue)
+              : (value.stringValue ?? value.boolValue),
+          ]),
+        ),
+      );
+    };
+    try {
+      const program = Effect.gen(function* () {
+        const topology = yield* initializeTopology({
+          poolSize: 1,
+          enableResourceLoader: true,
+          logger,
+          logLevel: LOG_LEVEL,
+          compilationPoolSize: COMPILATION_POOL_SIZE,
+          compilationConcurrency: 1,
+          workerLayerFactory,
+          spanCollectorUrl: `http://127.0.0.1:${address.port}`,
+        });
+        const dispatcher = makeWorkerDispatcher(
+          topology,
+          logger,
+          (uri) => SOURCES[uri],
+        );
+        wireProductionMediator(topology, dispatcher, logger);
+        yield* runRemoteStdlibWarmupPhase(topology, 1);
+        yield* Effect.promise(() =>
+          dispatcher.dispatch('documentOpen', {
+            document: {
+              uri: UTIL_URI,
+              languageId: 'apex',
+              version: 1,
+              getText: () => UTIL_SRC,
+            },
+            textDocument: { uri: UTIL_URI },
+            text: UTIL_SRC,
+          }),
+        );
+        const ingest = dispatcher.createBatchIngestionDispatcher();
+        const compile = dispatcher.createDataOwnerCompileDispatcher();
+        yield* Effect.promise(() => ingest('wf-refs-reasons', ALL_ENTRIES));
+        yield* Effect.promise(() =>
+          compile({ sessionId: 'wf-refs-reasons', entries: ALL_ENTRIES }),
+        );
+
+        const dispatchRefs = (workspaceIncompleteReasons?: string[]) =>
+          Effect.promise(() =>
+            dispatcher.dispatch('references', {
+              textDocument: { uri: CALLER_A_URI },
+              position: { line: 2, character: 8 },
+              context: { includeDeclaration: true },
+              ...(workspaceIncompleteReasons
+                ? { workspaceIncompleteReasons }
+                : {}),
+            }),
+          );
+        const waitForQuerySpans = (count: number) =>
+          Effect.gen(function* () {
+            const deadline = Date.now() + 10_000;
+            while (queryAttrs().length < count && Date.now() < deadline) {
+              yield* Effect.sleep('100 millis');
+            }
+          });
+
+        // A workspace the data owner fully covers reports complete...
+        const clean = yield* dispatchRefs();
+        yield* waitForQuerySpans(1);
+        // ...but the coordinator's wait-timeout alone makes it partial.
+        const flagged = yield* dispatchRefs(['wait-timeout']);
+        yield* waitForQuerySpans(2);
+        return { clean, flagged };
+      }).pipe(Effect.scoped);
+
+      const { clean, flagged } = await Effect.runPromise(program);
+      expect(toLocations(flagged)).toHaveLength(toLocations(clean).length);
+      const [cleanAttrs, flaggedAttrs] = queryAttrs();
+      expect(cleanAttrs).toMatchObject({
+        'references.outcome': 'complete',
+        'references.coordinator_incomplete_reasons': 'none',
+      });
+      expect(flaggedAttrs).toMatchObject({
+        'references.outcome': 'partial',
+        'references.coordinator_incomplete_reasons': 'wait-timeout',
+        'references.incomplete_count': 0,
+        'references.degraded_count': 0,
+      });
+    } finally {
+      await shutdownCoordinatorTracing();
+      await new Promise<void>((resolve) => collector.close(() => resolve()));
+    }
+  }, 120_000);
 });

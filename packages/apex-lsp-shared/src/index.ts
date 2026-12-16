@@ -579,6 +579,8 @@ export {
   WIRE_PROTOCOL_VERSION,
   INCOMPLETE_URI_SAMPLE_LIMIT,
   sampleIncompleteUris,
+  WORKSPACE_INCOMPLETE_REASONS,
+  type WorkspaceIncompleteReason,
   isAllowedTag,
 } from './workerWireSchemas';
 

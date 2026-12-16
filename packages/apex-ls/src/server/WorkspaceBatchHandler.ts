@@ -21,6 +21,7 @@ import {
 import {
   beginWorkspaceIngestion,
   endWorkspaceIngestion,
+  recordWorkspaceIngestionFailed,
 } from '@salesforce/apex-lsp-compliant-services';
 import { provideCoordinatorTracing } from '@salesforce/apex-lsp-shared/observability/coordinatorEffectTracing';
 import { context as otelContext } from '@opentelemetry/api';
@@ -550,6 +551,7 @@ function processStoredBatches(
             `[BATCH-PROCESSING] Error for session ${sessionId}: ${errorMessage}`,
         );
         batchStorage.removeSession(sessionId);
+        recordWorkspaceIngestionFailed();
         ingestionCompleteCallback?.();
         return undefined;
       }),
@@ -914,6 +916,7 @@ export async function handleProcessWorkspaceBatchesRequest(
             Effect.ensuring(Effect.sync(endWorkspaceIngestion)),
           ),
         ).catch((error) => {
+          recordWorkspaceIngestionFailed();
           logger.error(
             () =>
               '[BATCH-PROCESSING] Background processing failed: ' +

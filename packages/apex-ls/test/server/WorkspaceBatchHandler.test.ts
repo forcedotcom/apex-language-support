@@ -31,6 +31,7 @@ import {
 import {
   beginWorkspaceIngestion,
   endWorkspaceIngestion,
+  recordWorkspaceIngestionFailed,
 } from '@salesforce/apex-lsp-compliant-services';
 
 // Mock dependencies
@@ -90,6 +91,7 @@ vi.mock('@salesforce/apex-lsp-parser-ast', () => ({
 vi.mock('@salesforce/apex-lsp-compliant-services', () => ({
   beginWorkspaceIngestion: vi.fn(),
   endWorkspaceIngestion: vi.fn(),
+  recordWorkspaceIngestionFailed: vi.fn(),
   DocumentProcessingService: vi.fn().mockImplementation(() => ({
     processDocumentOpenBatch: vi.fn().mockResolvedValue([]),
   })),
@@ -655,6 +657,7 @@ describe('WorkspaceBatchHandler', () => {
       await vi.waitFor(() =>
         expect(endWorkspaceIngestion).toHaveBeenCalledTimes(1),
       );
+      expect(recordWorkspaceIngestionFailed).not.toHaveBeenCalled();
     });
 
     it('ends pending ingestion when processing fails', async () => {
@@ -680,6 +683,14 @@ describe('WorkspaceBatchHandler', () => {
       expect(beginWorkspaceIngestion).toHaveBeenCalledTimes(1);
       await vi.waitFor(() =>
         expect(endWorkspaceIngestion).toHaveBeenCalledTimes(1),
+      );
+      // The failure is recorded (before the session ends) so find-references
+      // does not read the post-failure state as a loaded workspace.
+      expect(recordWorkspaceIngestionFailed).toHaveBeenCalledTimes(1);
+      expect(
+        vi.mocked(recordWorkspaceIngestionFailed).mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        vi.mocked(endWorkspaceIngestion).mock.invocationCallOrder[0],
       );
     });
 

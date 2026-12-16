@@ -13,6 +13,7 @@ import {
   RequestWorkspaceLoadParams,
   WorkspaceLoadCompleteParams,
   WorkspaceLoadReason,
+  type WorkspaceIncompleteReason,
 } from '@salesforce/apex-lsp-shared';
 import { Effect, Option, Ref } from 'effect';
 
@@ -104,6 +105,13 @@ const waitTimedOutRef = Effect.runSync(Ref.make(false));
  * a partial graph.
  */
 const pendingIngestionsRef = Effect.runSync(Ref.make(0));
+
+/**
+ * Set when a server-side batch-processing session failed (files may never
+ * have reached the data owner) even though {@link endWorkspaceIngestion} still
+ * ran. Cleared when the next session begins and by {@link reset}.
+ */
+const hasIngestionFailedRef = Effect.runSync(Ref.make(false));
 
 /**
  * Send workspace load request notification to client (pure Effect)
@@ -331,7 +339,17 @@ export function hasWorkspaceLoadFailed(): boolean {
  * is visible before the client's `apex/workspaceLoadComplete` can arrive.
  */
 export function beginWorkspaceIngestion(): void {
+  Effect.runSync(Ref.set(hasIngestionFailedRef, false));
   Effect.runSync(Ref.update(pendingIngestionsRef, (n) => n + 1));
+}
+
+/**
+ * Record that a batch-processing session failed. Call before
+ * {@link endWorkspaceIngestion}; the failure stays visible to
+ * {@link workspaceIncompleteReasons} until the next session begins.
+ */
+export function recordWorkspaceIngestionFailed(): void {
+  Effect.runSync(Ref.set(hasIngestionFailedRef, true));
 }
 
 /**
@@ -420,9 +438,39 @@ export function awaitWorkspaceLoadSettled(
 }
 
 /**
+ * Everything the coordinator knows that can make a workspace-wide read miss
+ * files, snapshotted synchronously. Empty means no coordinator-side signal of
+ * incompleteness.
+ *
+ * @param wait How the caller's bounded {@link awaitWorkspaceLoadSettled}
+ *   ended (`not-needed` when it did not wait, `cancelled` when the request
+ *   was cancelled while waiting)
+ */
+export function workspaceIncompleteReasons(
+  wait: WorkspaceLoadWaitOutcome | 'cancelled' | 'not-needed',
+): WorkspaceIncompleteReason[] {
+  const loaded = isWorkspaceLoaded();
+  const loading = isWorkspaceLoading();
+  const failed = hasWorkspaceLoadFailed();
+  const reasons: WorkspaceIncompleteReason[] = [];
+  if (!loaded && !loading && !failed) reasons.push('not-loaded');
+  if (loading) reasons.push('load-in-flight');
+  if (failed) reasons.push('load-failed');
+  if (isWorkspaceIngestionPending()) reasons.push('ingestion-pending');
+  if (Effect.runSync(Ref.get(hasIngestionFailedRef))) {
+    reasons.push('ingestion-failed');
+  }
+  if (wait === 'timeout') reasons.push('wait-timeout');
+  if (wait === 'skipped') reasons.push('wait-skipped');
+  if (wait === 'cancelled') reasons.push('wait-cancelled');
+  return reasons;
+}
+
+/**
  * Reset the workspace load state (useful for testing)
  */
 export function reset(): void {
+  Effect.runSync(Ref.set(hasIngestionFailedRef, false));
   Effect.runSync(Ref.set(waitTimedOutRef, false));
   Effect.runSync(Ref.set(isLoadedRef, false));
   Effect.runSync(Ref.set(isLoadingRef, false));
