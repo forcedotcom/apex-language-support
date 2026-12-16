@@ -194,7 +194,7 @@ describe('occurrence reference storage', () => {
       );
     });
 
-    it('serializes occurrence references into dependent entries', async () => {
+    it('omits occurrence references from dependent entries (never read on the pool)', async () => {
       const depUri = 'file:///Dep.cls';
       const manager = new ApexSymbolManager();
       for (const [uri, source] of Object.entries({
@@ -211,9 +211,9 @@ describe('occurrence reference storage', () => {
       );
       const { entries } = await resolveDependentUris(manager, TARGET_URI);
       expect(Object.keys(entries)).toEqual([depUri]);
-      expect(entries[depUri].occurrenceReferences.map((r) => r.name)).toContain(
-        'compute',
-      );
+      expect(entries[depUri]).not.toHaveProperty('occurrenceReferences');
+      // Main references still travel: they feed the reverse index on the pool.
+      expect(entries[depUri].references.length).toBeGreaterThan(0);
     });
   });
 });

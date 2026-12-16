@@ -3977,6 +3977,13 @@ export const workerHandlers = {
             const graphRevisions: Record<string, number> = {};
             const includeEntries = req.includeEntries !== false;
 
+            // `occurrenceReferences` must stay in this payload (unlike
+            // ResolveDependentUris): the pool holds the fetched copy of the
+            // cursor file's table and writeBackEnrichedSymbols re-serializes it
+            // to the data owner (DispatchCrossFileEnrichment, diagnostic
+            // prerequisite enrichment). Dropping the field here would make that
+            // write-back erase the file's body occurrences, which
+            // find-references reads from the data owner's tables.
             const serializeSt = (
               st: Awaited<ReturnType<typeof sm.getSymbolTableForFile>> & object,
             ) =>
