@@ -1,6 +1,6 @@
 # Org artifact resolution
 
-> **Status (2026-12-14):** Implemented as written (W-25041453, e95b330d #897). See `apex-lsp-vscode-extension/src/services/{org-metadata-catalog-adapter,default-org-change-watcher,salesforce-services-extension}.ts`, `missing-artifact-handler.ts`, `FileLifecycleService.evictUriScheme`, and `MAX_SOBJECT_WIRE_BYTES` in `apex-lsp-shared/src/wireSchemas.ts`.
+> **Status (2026-12-16):** Implemented as written (W-25041453, e95b330d #897). See `apex-lsp-vscode-extension/src/services/{org-metadata-catalog-adapter,org-sobject-document-store,default-org-change-watcher,salesforce-services-extension}.ts`, `missing-artifact-handler.ts`, `FileLifecycleService.evictUriScheme`, and `MAX_SOBJECT_WIRE_BYTES` in `apex-lsp-shared/src/wireSchemas.ts`.
 
 Missing-artifact resolution is workspace-first. When the workspace has no
 matching file, the desktop extension uses the Salesforce services extension API
@@ -19,23 +19,28 @@ Catalog artifacts use the read-only `sf-org-metadata:` scheme. Apex classes and
 triggers retain their real `.cls` or `.trigger` bodies so normal parsing, hover,
 completion, and navigation work. They are not written into the workspace.
 
-sObjects use catalog document URIs only as deterministic navigation targets. The
-server receives the describe payload and composes a native sObject symbol table;
-it does not compile the rendered document. Generated faux sObject `.cls` files
-are therefore no longer server inputs. Existing external generators are not
-changed by this feature. For each described sObject, the adapter queries its
-catalog children and assigns a field's `definitionTarget` to its matching,
-catalog-recorded `CustomField` document when available. A REST describe can
-list standard fields that do not have retrievable metadata source, so it does
-not by itself authorize a field-document URI. Fields without a matching child
-retain the parent sObject target.
+sObjects use a catalog document URI when metadata source exists. The server
+receives the describe payload and composes a native sObject symbol table; it
+does not compile the rendered document. Generated faux sObject `.cls` files are
+therefore no longer server inputs. Existing external generators are not changed
+by this feature. When a corresponding `CustomObject` component exists,
+the adapter queries its catalog children and assigns a field's
+`definitionTarget` to its matching, catalog-recorded `CustomField` document
+when available. A REST describe can list standard fields that do not have
+retrievable metadata source, so it does not by itself authorize a field-document
+URI. Fields without a matching child retain the parent sObject target. When an
+sObject has a describe but no component, the extension stages the describe as a
+read-only `apex-org-artifact:/sobject/{name}.sobject.json` document. Object and
+field navigation target exact ranges in that document, which is not synchronized
+to the language server as Apex source or written to the Org Metadata Catalog.
 
 ## Default-org changes
 
 The extension watches the API v2 `TargetOrgRef`. A change in org ID calls
-`workspace/executeCommand` with `apex.languageServer.evictUriScheme` and the
-registered `sf-org-metadata` scheme; a username-only change does not evict
-catalog state or restart the language server.
+`workspace/executeCommand` with `apex.languageServer.evictUriScheme` for the
+registered `sf-org-metadata` and `apex-org-artifact` schemes, then clears the
+describe-only document store. A username-only change does not evict catalog
+state or restart the language server.
 
 The server evicts catalog artifacts from storage, the symbol graph, and
 per-document caches. It identifies artifacts by the `sf-org-metadata:` URI or a

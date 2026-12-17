@@ -30,9 +30,12 @@ describe('getDebuggerCommandUri', () => {
 });
 
 describe('getEvictableUriScheme', () => {
-  it('accepts the registered org metadata scheme', () => {
-    expect(getEvictableUriScheme(['sf-org-metadata'])).toBe('sf-org-metadata');
-  });
+  it.each(['sf-org-metadata', 'apex-org-artifact'] as const)(
+    'accepts the registered %s scheme',
+    (scheme) => {
+      expect(getEvictableUriScheme([scheme])).toBe(scheme);
+    },
+  );
 
   it.each([undefined, [], [42], ['file'], ['sf-org-metadata', 'extra']])(
     'rejects an invalid eviction command argument list: %p',

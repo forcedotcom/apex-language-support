@@ -382,23 +382,29 @@ Enable automatic finding and loading of missing artifacts when go-to-definition 
 Resolution checks the workspace first. If no workspace artifact matches, the
 desktop extension uses the Salesforce services extension API v2
 `OrgMetadataCatalog` to find Apex classes, triggers, and sObjects in the active
-default org. Catalog results use read-only `sf-org-metadata:` URIs and are not
-written into the workspace.
+default org. Apex classes and triggers use read-only `sf-org-metadata:` URIs
+and are not written into the workspace.
 
 For sObjects, the language server consumes the catalog describe payload and
 builds a native symbol table. It does not compile generated faux `.cls` files.
-When the catalog exposes a matching, recorded `CustomField` child,
-go-to-definition for that field opens its metadata document; otherwise it opens
-the parent sObject catalog document. A REST describe may include standard fields
-without retrievable metadata source, so a described field alone does not create
-a field-document target.
+When a matching `CustomObject` component exists, object navigation targets its
+component document. A matching, recorded `CustomField` child is used for field
+navigation; otherwise the field targets the object document. A REST describe
+may include standard fields without retrievable metadata source, so a described
+field alone does not create a catalog field-document target. For a described
+sObject with no `CustomObject` component, the extension instead stages a
+read-only `apex-org-artifact:/sobject/{name}.sobject.json` virtual JSON
+document. Object and field navigation target ranges in that document. It is an
+extension-owned content provider, is not synchronized to the language server as
+Apex source, and does not modify the Org Metadata Catalog.
+
 If there is no active default org, authorization fails, source is protected, or
 the services extension or its v2 catalog is unavailable, resolution degrades to
 the existing suppressed/not-found behavior without retrying in a loop. A
-`TargetOrgRef` change to a different org ID evicts catalog-derived documents,
-symbols, and per-document caches; a username-only change does not. Eviction uses
-the language server's validated
-`workspace/executeCommand` URI-scheme eviction command, then refreshes
+`TargetOrgRef` change to a different org ID evicts `sf-org-metadata` and
+`apex-org-artifact` language-server state and clears the staged describe-only
+documents; a username-only change does not. Eviction uses the language server's
+validated `workspace/executeCommand` URI-scheme eviction command, then refreshes
 diagnostics; it does not restart the language server. A serialized sObject
 describe larger than 5 MiB is rejected before it crosses the worker boundary.
 

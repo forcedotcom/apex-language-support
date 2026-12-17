@@ -28,6 +28,10 @@ import {
   getServicesApi,
   type ServicesApiProvider,
 } from './salesforce-services-extension';
+import {
+  getOrgSObjectDocumentStore,
+  type OrgSObjectDocumentStore,
+} from './org-sobject-document-store';
 
 interface CatalogLookup {
   readonly results: readonly OrgMetadataCatalogFindResult[];
@@ -42,6 +46,7 @@ export class OrgMetadataCatalogAdapter {
 
   constructor(
     private readonly provider: ServicesApiProvider = vscodeServicesApiProvider,
+    private readonly sObjectDocumentStore: OrgSObjectDocumentStore = getOrgSObjectDocumentStore(),
   ) {}
 
   isAvailable(): boolean {
@@ -64,12 +69,17 @@ export class OrgMetadataCatalogAdapter {
       // workspace source: doing so makes the resolver issue a second catalog
       // lookup in its org fallback, which can make Services materialize the
       // same remote metadata twice.
-      if (sobject && component) {
+      if (sobject) {
         resolutions.push([
           key,
           {
             kind: 'sobject',
-            artifact: toSObjectPayload(sobject, component, results.children),
+            artifact: toSObjectPayload(
+              sobject,
+              component,
+              results.children,
+              this.sObjectDocumentStore,
+            ),
           },
         ]);
       } else if (component?.entry.workspaceUri) {
@@ -86,7 +96,9 @@ export class OrgMetadataCatalogAdapter {
     return Effect.tryPromise(() =>
       this.find([identifierForRequest(request)]),
     ).pipe(
-      Effect.map((results) => toSearchResult(request, results)),
+      Effect.map((results) =>
+        toSearchResult(request, results, this.sObjectDocumentStore),
+      ),
       Effect.catch(() => Effect.succeed(notFoundResult(request))),
     );
   }
@@ -208,6 +220,7 @@ function findSObject(
 function toSearchResult(
   request: OrgArtifactRequest,
   lookup: CatalogLookup,
+  sObjectDocumentStore: OrgSObjectDocumentStore,
 ): OrgArtifactSearchResult {
   const reference = evidenceForIdentifier(identifierForRequest(request));
   const component = componentResults(lookup.results).get(
@@ -215,10 +228,15 @@ function toSearchResult(
   );
   if (request.kind === 'sobject') {
     const sobject = findSObject(lookup.results, reference);
-    return sobject && component
+    return sobject
       ? toSObjectSearchResult(
           request,
-          toSObjectPayload(sobject, component, lookup.children),
+          toSObjectPayload(
+            sobject,
+            component,
+            lookup.children,
+            sObjectDocumentStore,
+          ),
         )
       : notFoundResult(request);
   }
@@ -243,29 +261,48 @@ function toSObjectSearchResult(
 
 function toSObjectPayload(
   result: Extract<OrgMetadataCatalogFindResult, { _tag: 'sobject' }>,
-  component: Extract<OrgMetadataCatalogFindResult, { _tag: 'component' }>,
+  component:
+    Extract<OrgMetadataCatalogFindResult, { _tag: 'component' }> | undefined,
   children: readonly OrgMetadataCatalogEntry[],
+  sObjectDocumentStore: OrgSObjectDocumentStore,
 ): MissingArtifactPayload {
-  const uri = (
-    component.entry.workspaceUri ?? component.entry.documentUri
-  ).toString();
-  const definitionTarget = { uri };
-  return {
-    identifierType: 'sobject',
-    name: result.description.name,
-    describe: {
-      ...result.description,
-      labelPlural: result.description.label,
-      definitionTarget,
-      fields: result.description.fields.map(
-        ({ relationshipName, ...field }) => ({
+  const { name, label, custom, queryable, fields } = result.description;
+  const fallbackDocument = component
+    ? undefined
+    : sObjectDocumentStore.stage({
+        name,
+        ...(label !== undefined && { label, labelPlural: label }),
+        custom,
+        ...(queryable !== undefined && { queryable }),
+        fields: fields.map(({ relationshipName, ...field }) => ({
           ...field,
           ...(relationshipName ? { relationshipName } : {}),
-          definitionTarget:
-            definitionTargetForField(result.reference, field.name, children) ??
-            definitionTarget,
-        }),
-      ),
+        })),
+      });
+  const definitionTarget = component
+    ? {
+        uri: (
+          component.entry.workspaceUri ?? component.entry.documentUri
+        ).toString(),
+      }
+    : fallbackDocument!.definitionTarget;
+  return {
+    identifierType: 'sobject',
+    name,
+    describe: {
+      name,
+      ...(label !== undefined && { label, labelPlural: label }),
+      custom,
+      ...(queryable !== undefined && { queryable }),
+      definitionTarget,
+      fields: fields.map(({ relationshipName, ...field }) => ({
+        ...field,
+        ...(relationshipName ? { relationshipName } : {}),
+        definitionTarget:
+          definitionTargetForField(result.reference, field.name, children) ??
+          fallbackDocument?.fieldTargets.get(field.name.toLowerCase()) ??
+          definitionTarget,
+      })),
     },
   };
 }
