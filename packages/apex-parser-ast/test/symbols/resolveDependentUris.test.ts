@@ -31,6 +31,7 @@ function symbolTableFor(uri: string) {
     getAllSymbols: () => [{ uri }],
     getAllReferences: () => [],
     getAllHierarchicalReferences: () => [],
+    getOccurrenceReferences: () => [],
     getMetadata: () => ({ fileUri: uri }),
     getFileUri: () => uri,
   } as any;

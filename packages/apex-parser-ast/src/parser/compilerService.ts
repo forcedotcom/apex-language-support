@@ -34,6 +34,8 @@ import {
 } from './listeners/ApexCommentCollectorListener';
 import { CommentAssociator } from '../utils/CommentAssociator';
 import { SymbolKind, SymbolTable, type Range } from '../types/symbol';
+import type { SymbolReference } from '../types/symbolReference';
+import { referenceKey } from '../symbols/ops/referenceIdentityKey';
 import { isBlockSymbol } from '../utils/symbolNarrowing';
 import { NamespaceResolutionService } from '../namespace/NamespaceResolutionService';
 import { ApexSymbolCollectorListener } from './listeners/ApexSymbolCollectorListener';
@@ -129,6 +131,13 @@ export interface CompilationOptions {
   resolveReferences?: boolean; // Resolve references using ApexReferenceResolver
   /** Record the lexer tokens on the result (see CompilationResult.tokens). */
   collectTokens?: boolean;
+  /**
+   * Run the references-only body pass for Visibility (public-api/protected/
+   * private) tables so qualified call sites in method bodies are recorded.
+   * Defaults to true. Internal A/B seam for parity tests and the blast-radius
+   * benchmark; production callers leave it unset.
+   */
+  collectBodyOccurrences?: boolean;
 }
 
 export interface LayeredCompilationOptions extends CompilationOptions {
@@ -151,6 +160,51 @@ const walkRoot = (
   if (anonymousRoot) listener.enterAnonymousUnit?.(anonymousRoot);
   ApexParseTreeWalker.DEFAULT.walk(listener, parseTree);
   if (anonymousRoot) listener.exitAnonymousUnit?.();
+};
+
+/**
+ * Record the method-body call sites a declaration-level (Visibility) table
+ * does not already hold as that table's occurrence references.
+ *
+ * Qualified calls such as `T.m()` / `t.m()` in bodies are owned by
+ * BlockContentListener, which at full detail also adds locals and scopes. Run
+ * it references-only into a scratch table and keep the references the main
+ * list lacks, so find-references sees every parser-collected call site while
+ * the main reference list (reverse index, cross-file resolution, hover, wire
+ * payloads for other features) stays declaration-level.
+ */
+const collectBodyOccurrences = (
+  table: SymbolTable,
+  parseTree: RawParseTree,
+  fileName: string,
+): void => {
+  try {
+    const scratch = new SymbolTable();
+    const listener = new BlockContentListener(scratch, {
+      referencesOnly: true,
+    });
+    listener.setCurrentFileUri(fileName);
+    walkRoot(listener, parseTree);
+    const held = new Set(table.getAllReferences().map(referenceKey));
+    const occurrences: SymbolReference[] = [];
+    for (const ref of scratch.getAllReferences()) {
+      const key = referenceKey(ref);
+      if (held.has(key)) continue;
+      held.add(key);
+      occurrences.push(ref);
+    }
+    table.setOccurrenceReferences(occurrences);
+    table.setMetadata({ occurrencesIncomplete: false });
+  } catch (error) {
+    // Best-effort pass: keep the declaration-level table (hover, definition
+    // and the rest depend on it) and flag it so find-references reports
+    // partial instead of silently missing body call sites.
+    getLogger().warn(
+      () => `Failed to collect body occurrences for ${fileName}: ${error}`,
+    );
+    table.setOccurrenceReferences([]);
+    table.setMetadata({ occurrencesIncomplete: true });
+  }
 };
 
 export class CompilerService {
@@ -281,6 +335,15 @@ export class CompilerService {
 
         // Walk parse tree again to collect references
         walkRoot(referenceCollector, parseTree);
+
+        // Declaration-level (Visibility) tables keep method-body call sites
+        // in separate occurrence storage (see collectBodyOccurrences).
+        if (
+          listener instanceof VisibilitySymbolListener &&
+          options.collectBodyOccurrences !== false
+        ) {
+          collectBodyOccurrences(symbolTable, parseTree, fileName);
+        }
 
         // Optionally resolve references
         if (resolveReferences) {
@@ -631,6 +694,22 @@ export class CompilerService {
 
       const namespace = options.projectNamespace || this.projectNamespace;
 
+      // Enriching an existing table re-collects every reference from this same
+      // parse tree below. Start from an empty list so the layer listeners and
+      // the full-detail pass do not stack duplicates on the references the
+      // table already holds. Kept as-is when nothing re-collects (no
+      // collectReferences) or when the table is already full detail but this
+      // pass stops short of it: re-collecting would drop the body-level
+      // references the richer table holds.
+      if (
+        existingSymbolTable &&
+        options.collectReferences === true &&
+        (requestedLayers[requestedLayers.length - 1] === 'full' ||
+          existingSymbolTable.getDetailLevel() !== 'full')
+      ) {
+        symbolTable.clearReferences();
+      }
+
       // Step 0: Establish block structure (must run first)
       const structureListener = new StructureListener(symbolTable);
       structureListener.setCurrentFileUri(fileName);
@@ -738,6 +817,16 @@ export class CompilerService {
 
         // Walk parse tree again to collect references
         walkRoot(referenceCollector, parseTree);
+
+        // Full detail records body call sites in the main reference list, so
+        // any occurrence references from an earlier declaration-level
+        // compile are redundant. Below full, re-derive them from this parse.
+        if (highestLayer === 'full') {
+          symbolTable.setOccurrenceReferences([]);
+          symbolTable.setMetadata({ occurrencesIncomplete: false });
+        } else if (options.collectBodyOccurrences !== false) {
+          collectBodyOccurrences(symbolTable, parseTree, fileName);
+        }
 
         // Optionally resolve references
         if (resolveReferences) {

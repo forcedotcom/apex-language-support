@@ -30,9 +30,8 @@ import {
  * Build a rename `WorkspaceEdit` for a LOCAL variable or parameter under the
  * cursor (W-23631077, W-23631080). Unlike find-references / renameField, a local
  * is single-file and lexically scoped, so this does NOT run the workspace-wide
- * two-phase scan (which would surface same-named locals in OTHER files). It
- * parses the cursor file STANDALONE — the same throwaway-SymbolTable parse
- * `scanCandidatesForOccurrences` uses — and delegates the scope-aware,
+ * scan (which would surface same-named locals in OTHER files). It
+ * parses the cursor file STANDALONE into a throwaway SymbolTable and delegates the scope-aware,
  * shadowing-safe occurrence binding to `findLocalOccurrences`.
  *
  * W-23631080 adds validation: after resolving the local, the newName is checked

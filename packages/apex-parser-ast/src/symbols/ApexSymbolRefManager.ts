@@ -39,6 +39,7 @@ import {
 } from '../types/UriBasedIdGenerator';
 import { CaseInsensitiveHashMap } from '../utils/CaseInsensitiveMap';
 import type { SymbolReference } from '../types/symbolReference';
+import { referenceKey } from './ops/referenceIdentityKey';
 
 interface BatchProcessingResult {
   needsRetry: boolean;
@@ -2477,6 +2478,13 @@ export class ApexSymbolRefManager {
       mergeReferences?: boolean;
       hasErrors?: boolean;
       hasHardIncompleteParse?: boolean;
+      /**
+       * The caller already verified on its serial write lane that this table
+       * was parsed from the document text currently stored, so it must win
+       * over an existing table regardless of version ordering: it is never
+       * rejected as stale and replaces (rather than merges with) the old table.
+       */
+      supersede?: boolean;
     },
   ): SymbolTableRegistrationResult {
     // Normalize URI the same way getSymbolId() does to ensure consistency
@@ -2515,6 +2523,7 @@ export class ApexSymbolRefManager {
     });
 
     if (
+      !options?.supersede &&
       incomingVersion !== undefined &&
       storedVersion !== undefined &&
       incomingVersion < storedVersion
@@ -2535,8 +2544,9 @@ export class ApexSymbolRefManager {
     }
 
     const isNewerVersion =
-      incomingVersion !== undefined &&
-      (storedVersion === undefined || incomingVersion > storedVersion);
+      options?.supersede === true ||
+      (incomingVersion !== undefined &&
+        (storedVersion === undefined || incomingVersion > storedVersion));
 
     // Parser-error safeguard: only fallback when we have hard incomplete signals.
     const newSymbolCount = symbolTable.getAllSymbols().length;
@@ -2562,6 +2572,9 @@ export class ApexSymbolRefManager {
 
     // If replacing an existing SymbolTable, decide whether to preserve old symbols
     if (existing && existing !== symbolTable) {
+      // Captured before old symbols fold into the incoming table (merge mode
+      // can raise its detail level to the existing table's).
+      const incomingDetailLevel = symbolTable.getDetailLevel();
       const existingReferences = existing.getAllReferences();
       const newReferences = symbolTable.getAllReferences();
       const existingSymbols = existing.getAllSymbols();
@@ -2697,6 +2710,33 @@ export class ApexSymbolRefManager {
               'existing references already present in new SymbolTable)',
           );
         }
+      }
+
+      // Occurrence references (method-body call sites kept apart from the
+      // main list) are not carried by below-full ingest payloads. Same-version
+      // merges of editor-versioned documents describe the same source, so union
+      // them; that assumption does not hold for workspace-ingested text (the
+      // client stamps it version 1 on every reload), which is why trusted
+      // commits pass `supersede`. Replacement and the incomplete-parse fallback
+      // may hold stale ranges and never carry.
+      if (!useReplace && !isIncompleteParse && incomingDetailLevel !== 'full') {
+        const mainKeys = new Set(
+          symbolTable.getAllReferences().map(referenceKey),
+        );
+        const merged = new Map<string, SymbolReference>();
+        const sources: SymbolReference[] = [
+          ...symbolTable.getOccurrenceReferences(),
+          ...existing.getOccurrenceReferences(),
+          // A full table holds body call sites in its main list.
+          ...(existing.getDetailLevel() === 'full' ? existingReferences : []),
+        ];
+        for (const ref of sources) {
+          const refKey = referenceKey(ref);
+          if (!mainKeys.has(refKey) && !merged.has(refKey)) {
+            merged.set(refKey, ref);
+          }
+        }
+        symbolTable.setOccurrenceReferences([...merged.values()]);
       }
     }
 

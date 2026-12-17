@@ -38,6 +38,7 @@ import {
   DispatchDocumentOpen,
   UpdateSymbolSubset,
   DataOwnerQuerySymbolByName,
+  ResolveDepUris,
   getLogger,
 } from '@salesforce/apex-lsp-shared';
 import {
@@ -148,6 +149,20 @@ describe('Cross-worker DataOwnerQuerySymbolByName Integration Tests', () => {
 
       // Owning file's symbol table is returned for the worker to ingest.
       expect(queryResult.entries[TARGET_URI]).toBeDefined();
+
+      // Ingest-only payloads omit body occurrence references: the pool never
+      // scans or writes these tables back. (QuerySymbolSubset keeps them.)
+      expect(queryResult.entries[TARGET_URI]).not.toHaveProperty(
+        'occurrenceReferences',
+      );
+      const depResult = yield* topology.dataOwner.ResolveDepUris(
+        new ResolveDepUris({ classNames: ['CrossWorkerTarget'] }),
+      );
+      const depEntries = Object.values(depResult.entries);
+      expect(depEntries.length).toBeGreaterThan(0);
+      for (const entry of depEntries) {
+        expect(entry).not.toHaveProperty('occurrenceReferences');
+      }
     }).pipe(Effect.scoped);
 
     await Effect.runPromise(program);

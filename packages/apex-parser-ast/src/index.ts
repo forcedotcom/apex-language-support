@@ -150,10 +150,6 @@ export {
   type SerializedSymbolTableEntry,
   type ResolveDependentUrisResult,
 } from './symbols/ops/resolveDependentUris';
-export {
-  escapeForRegExp,
-  textMentionsSymbol,
-} from './symbols/ops/textMentionsSymbol';
 export { lexMentionsIdentifier } from './symbols/ops/lexMentionsIdentifier';
 export {
   findOccurrencesInFile,

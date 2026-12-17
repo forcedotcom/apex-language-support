@@ -842,6 +842,12 @@ export interface SymbolTableMetadata {
   documentVersion: number;
   hasErrors?: boolean;
   parseCompleteness: SymbolTableParseCompleteness;
+  /**
+   * True when the references-only body pass failed, so the table's
+   * occurrence references are missing method-body call sites. Kept apart from
+   * `parseCompleteness`, which also drives registration (stale-symbol merge).
+   */
+  occurrencesIncomplete?: boolean;
 }
 
 /**
@@ -856,6 +862,8 @@ export interface SerializedSymbolTableData {
   symbols: ApexSymbol[];
   references?: SymbolReference[];
   hierarchicalReferences?: HierarchicalReference[];
+  /** Method-body occurrence references; see {@link SymbolTable.setOccurrenceReferences}. */
+  occurrenceReferences?: SymbolReference[];
   metadata?: Partial<SymbolTableMetadata>;
   fileUri?: string;
 }
@@ -874,6 +882,14 @@ export class SymbolTable {
   private references: SymbolReference[] = []; // Store symbol references
   private referencesByEndPosition = new Map<string, SymbolReference[]>();
   private memberAccessByOperatorStart = new Map<string, SymbolReference>();
+  /**
+   * Method-body call-site references a declaration-level (Visibility) compile
+   * records for find-references. Deliberately separate from `references`: they
+   * are not indexed by position, not returned by {@link getAllReferences}, and
+   * so never reach the reverse index, cross-file resolution or hover. Only
+   * occurrence scans ({@link getOccurrenceReferences}) read them.
+   */
+  private occurrenceReferences: SymbolReference[] = [];
   private hierarchicalReferences: HierarchicalReference[] = []; // NEW: Store hierarchical references
   // Array maintained incrementally to avoid expensive HashMap iterator in getAllSymbols()
   private symbolArray: ApexSymbol[] = [];
@@ -2039,6 +2055,30 @@ export class SymbolTable {
   }
 
   /**
+   * Drop every collected reference (and its position/member-access indexes) so
+   * a re-collection from the same parse tree starts from a clean list. Does not
+   * touch symbols, hierarchical references or occurrence references.
+   */
+  clearReferences(): void {
+    this.references = [];
+    this.referencesByEndPosition.clear();
+    this.memberAccessByOperatorStart.clear();
+  }
+
+  /**
+   * Replace the method-body occurrence references (see the field comment).
+   * Callers pass only references the main reference list does not hold.
+   */
+  setOccurrenceReferences(refs: readonly SymbolReference[]): void {
+    this.occurrenceReferences = [...refs];
+  }
+
+  /** Method-body occurrence references held apart from {@link getAllReferences}. */
+  getOccurrenceReferences(): SymbolReference[] {
+    return [...this.occurrenceReferences];
+  }
+
+  /**
    * Check if the symbol table has any references
    * @returns True if there are any references
    */
@@ -2366,6 +2406,9 @@ export class SymbolTable {
     if (data.hierarchicalReferences) {
       table.hierarchicalReferences = data.hierarchicalReferences;
     }
+    if (data.occurrenceReferences) {
+      table.occurrenceReferences = data.occurrenceReferences;
+    }
 
     return table;
   }
@@ -2386,6 +2429,7 @@ export class SymbolTable {
       symbols,
       references: json.references ?? [],
       hierarchicalReferences: json.hierarchicalReferences ?? [],
+      occurrenceReferences: json.occurrenceReferences ?? [],
       metadata: json.metadata,
       fileUri: json.fileUri,
     });

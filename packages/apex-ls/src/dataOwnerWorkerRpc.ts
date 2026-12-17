@@ -26,6 +26,7 @@ import {
   DispatchFilesRenamed,
   DrainDeferredReferences,
   FindOccurrenceCandidates,
+  FindReferenceOccurrences,
   InstallSObjectArtifacts,
   QueryDebuggerMetadata,
   QueryGraphData,
@@ -282,6 +283,23 @@ export const DataOwnerWorkerRpcHandlers = DataOwnerWorkerRpcGroup.toLayer({
       ),
       Effect.catch((error) =>
         Schema.decodeUnknownEffect(FindOccurrenceCandidates.failure)(
+          error,
+        ).pipe(Effect.orDie, Effect.flatMap(Effect.fail)),
+      ),
+    ),
+  FindReferenceOccurrences: (request) =>
+    withWorkerRequestTracing(
+      'FindReferenceOccurrences',
+      request as { readonly traceContext?: string },
+      dataOwnerWorkerHandlers.FindReferenceOccurrences(request),
+    ).pipe(
+      Effect.flatMap((result) =>
+        Schema.decodeUnknownEffect(FindReferenceOccurrences.success)(
+          result,
+        ).pipe(Effect.orDie),
+      ),
+      Effect.catch((error) =>
+        Schema.decodeUnknownEffect(FindReferenceOccurrences.failure)(
           error,
         ).pipe(Effect.orDie, Effect.flatMap(Effect.fail)),
       ),

@@ -48,11 +48,14 @@ export const SerializedCompilationSymbolTable = Schema.Struct({
   symbols: Schema.Array(Schema.Unknown),
   references: Schema.Array(Schema.Unknown),
   hierarchicalReferences: Schema.Array(Schema.Unknown),
+  // Method-body occurrence references kept apart from `references`.
+  occurrenceReferences: Schema.optional(Schema.Array(Schema.Unknown)),
   metadata: Schema.Struct({
     fileUri: Schema.String,
     documentVersion: Schema.Number,
     hasErrors: Schema.optional(Schema.Boolean),
     parseCompleteness: Schema.Literals(['complete', 'incomplete', 'unknown']),
+    occurrencesIncomplete: Schema.optional(Schema.Boolean),
   }),
   fileUri: Schema.String,
 });

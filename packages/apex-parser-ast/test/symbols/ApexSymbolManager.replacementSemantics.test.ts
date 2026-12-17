@@ -160,6 +160,36 @@ describe('Apex symbol replacement semantics', () => {
     expect(afterSecond.totalReferences).toBe(afterFirst.totalReferences);
   });
 
+  it('supersede lets a lower-versioned table replace a newer one; default still rejects it', async () => {
+    const fileUri = 'file:///test/SupersedeClass.cls';
+    const edited = 'public class SupersedeClass { public Integer editedOnly; }';
+    const disk = 'public class SupersedeClass { public Integer diskOnly; }';
+
+    await Effect.runPromise(
+      manager.addSymbolTable(compile(edited, fileUri), fileUri, 5),
+    );
+
+    await Effect.runPromise(
+      manager.addSymbolTable(compile(disk, fileUri), fileUri, 1),
+    );
+    const namesOf = async () =>
+      (await manager.getSymbolTableForFile(fileUri))!
+        .getAllSymbols()
+        .map((symbol) => symbol.name);
+    expect(await namesOf()).toContain('editedOnly');
+    expect(await namesOf()).not.toContain('diskOnly');
+
+    await Effect.runPromise(
+      manager.addSymbolTable(compile(disk, fileUri), fileUri, 1, undefined, {
+        supersede: true,
+      }),
+    );
+    const table = (await manager.getSymbolTableForFile(fileUri))!;
+    expect(table.getMetadata().documentVersion).toBe(1);
+    expect(await namesOf()).toContain('diskOnly');
+    expect(await namesOf()).not.toContain('editedOnly');
+  });
+
   it('replaces an sObject placeholder atomically and rejects stale versions', async () => {
     const ownerUri = ownerUriForSObject('Invoice__c');
     const placeholder = composeSObjectPlaceholderSymbolTable('Invoice__c', 1);

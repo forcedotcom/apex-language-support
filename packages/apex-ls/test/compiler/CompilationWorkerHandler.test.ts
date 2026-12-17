@@ -7,6 +7,8 @@
  */
 
 import { Effect, Schema } from 'effect';
+import { vi } from 'vitest';
+import { SymbolTable } from '@salesforce/apex-lsp-parser-ast';
 import {
   CompileApexFile,
   CompileApexFileSuccess,
@@ -64,6 +66,74 @@ describe('CompilationWorkerHandler', () => {
         (symbol) => typeof symbol === 'object' && symbol !== null,
       ),
     ).toBe(true);
+  });
+
+  it('ships method-body occurrence references apart from references', async () => {
+    const handlers = createCompilationWorkerHandlers();
+    const result = await Effect.runPromise(
+      handlers.CompileApexFile(
+        new CompileApexFile({
+          uri: URI,
+          content:
+            'public class WorkerFixture { public void run() { Target.compute(1); } }',
+          languageId: 'apex',
+          version: 1,
+          detailLevel: 'public-api',
+          collectReferences: true,
+        }),
+      ),
+    );
+
+    const decoded = Schema.decodeSync(CompileApexFileSuccess)(result);
+    const names = (refs: ReadonlyArray<unknown> | undefined) =>
+      (refs ?? []).map((r) => (r as { name: string }).name);
+    expect(names(decoded.symbolTable.occurrenceReferences)).toContain(
+      'compute',
+    );
+    expect(names(decoded.symbolTable.references)).not.toContain('compute');
+    expect(
+      reconstructCompiledSymbolTable(decoded)
+        .getOccurrenceReferences()
+        .map((r) => r.name),
+    ).toContain('compute');
+  });
+
+  it('still succeeds, flagged, when the body occurrence pass fails', async () => {
+    // The first setOccurrenceReferences call is the body pass's success path;
+    // the failure handler's own call then runs the real implementation.
+    const failing = vi
+      .spyOn(SymbolTable.prototype, 'setOccurrenceReferences')
+      .mockImplementationOnce(() => {
+        throw new Error('injected body pass failure');
+      });
+    try {
+      const handlers = createCompilationWorkerHandlers();
+      const result = await Effect.runPromise(
+        handlers.CompileApexFile(
+          new CompileApexFile({
+            uri: URI,
+            content:
+              'public class WorkerFixture { public void run() { Target.compute(1); } }',
+            languageId: 'apex',
+            version: 1,
+            detailLevel: 'public-api',
+            collectReferences: true,
+          }),
+        ),
+      );
+
+      expect(failing).toHaveBeenCalled();
+      const decoded = Schema.decodeSync(CompileApexFileSuccess)(result);
+      expect(decoded.symbolTable.metadata.occurrencesIncomplete).toBe(true);
+      expect(decoded.symbolTable.occurrenceReferences ?? []).toEqual([]);
+      expect(decoded.symbolTable.symbols.length).toBeGreaterThan(0);
+      expect(
+        reconstructCompiledSymbolTable(decoded).getMetadata()
+          .occurrencesIncomplete,
+      ).toBe(true);
+    } finally {
+      failing.mockRestore();
+    }
   });
 
   it('compiles private declarations for interactive documents', async () => {

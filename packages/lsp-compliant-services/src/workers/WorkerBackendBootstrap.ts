@@ -42,6 +42,10 @@ import type { ReferencesProcessingService } from '../services/ReferencesProcessi
 import type { RenameProcessingService } from '../services/RenameProcessingService';
 import { RenameAssistService } from '../services/dataOwner/RenameAssistService';
 import { OccurrenceCandidateService } from '../services/dataOwner/OccurrenceCandidateService';
+import {
+  ReferenceOccurrenceService,
+  type ReferenceReadiness,
+} from '../services/dataOwner/ReferenceOccurrenceService';
 import type { DocumentSymbolProcessingService } from '../services/DocumentSymbolProcessingService';
 import type { CodeLensProcessingService } from '../services/CodeLensProcessingService';
 import type { DiagnosticProcessingService } from '../services/DiagnosticProcessingService';
@@ -59,6 +63,7 @@ export interface DataOwnerServices {
   readonly documentCloseProcessingService: DocumentCloseProcessingService;
   readonly renameAssistService: RenameAssistService;
   readonly occurrenceCandidateService: OccurrenceCandidateService;
+  readonly referenceOccurrenceService: ReferenceOccurrenceService;
   readonly factory: ServiceFactory;
 }
 
@@ -98,35 +103,39 @@ const bootstrapSharedDeps = Effect.gen(function* () {
  * Bootstrap services for the data-owner worker role as an Effect.
  * Requires ResourceLoaderService to be provided by the caller.
  */
-export const bootstrapDataOwnerServicesEffect: Effect.Effect<
-  DataOwnerServices,
-  never,
-  ResourceLoaderService
-> = Effect.gen(function* () {
-  const { logger, symbolManager, storageManager, factory, stdlibProvider } =
-    yield* bootstrapSharedDeps;
+export const bootstrapDataOwnerServicesEffect = (
+  referenceReadiness: ReferenceReadiness,
+): Effect.Effect<DataOwnerServices, never, ResourceLoaderService> =>
+  Effect.gen(function* () {
+    const { logger, symbolManager, storageManager, factory, stdlibProvider } =
+      yield* bootstrapSharedDeps;
 
-  const { DocumentCloseProcessingService: DocClose } = yield* Effect.promise(
-    () => import('../services/DocumentCloseProcessingService'),
-  );
+    const { DocumentCloseProcessingService: DocClose } = yield* Effect.promise(
+      () => import('../services/DocumentCloseProcessingService'),
+    );
 
-  return {
-    symbolManager,
-    stdlibProvider,
-    storageManager,
-    documentProcessingService: factory.createDocumentProcessingService(),
-    documentCloseProcessingService: new DocClose(logger),
-    renameAssistService: new RenameAssistService({
+    return {
       symbolManager,
+      stdlibProvider,
       storageManager,
-    }),
-    occurrenceCandidateService: new OccurrenceCandidateService({
-      symbolManager,
-      storageManager,
-    }),
-    factory,
-  };
-});
+      documentProcessingService: factory.createDocumentProcessingService(),
+      documentCloseProcessingService: new DocClose(logger),
+      renameAssistService: new RenameAssistService({
+        symbolManager,
+        storageManager,
+      }),
+      occurrenceCandidateService: new OccurrenceCandidateService({
+        symbolManager,
+        storageManager,
+      }),
+      referenceOccurrenceService: new ReferenceOccurrenceService({
+        symbolManager,
+        storageManager,
+        readiness: referenceReadiness,
+      }),
+      factory,
+    };
+  });
 
 /**
  * Promise-based bootstrap for data-owner workers.
@@ -134,9 +143,13 @@ export const bootstrapDataOwnerServicesEffect: Effect.Effect<
  */
 export function bootstrapDataOwnerServices(
   resourceLoaderLayer: Layer.Layer<ResourceLoaderService>,
+  referenceReadiness: ReferenceReadiness,
 ): Promise<DataOwnerServices> {
   return Effect.runPromise(
-    Effect.provide(bootstrapDataOwnerServicesEffect, resourceLoaderLayer),
+    Effect.provide(
+      bootstrapDataOwnerServicesEffect(referenceReadiness),
+      resourceLoaderLayer,
+    ),
   );
 }
 

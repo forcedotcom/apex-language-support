@@ -102,7 +102,9 @@ export const createPrimaryAssistanceHandler = (
       // the local load-state machine).
       const p = params as { workDoneToken?: string | number };
       await Effect.runPromise(
-        ensureWorkspaceLoaded(connection, logger, p.workDoneToken),
+        Effect.asVoid(
+          ensureWorkspaceLoaded(connection, logger, p.workDoneToken),
+        ),
       );
       return undefined;
     }

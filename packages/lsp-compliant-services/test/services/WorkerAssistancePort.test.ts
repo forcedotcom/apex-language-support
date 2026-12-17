@@ -10,10 +10,16 @@ import { createWorkerAssistancePort } from '../../src/services/assistance/Worker
 
 describe('createWorkerAssistancePort', () => {
   it.each([
+    ['findOccurrenceCandidates', 'dataOwner:FindOccurrenceCandidates', {}],
     [
-      'findOccurrenceCandidates',
-      'dataOwner:FindOccurrenceCandidates',
-      { symbolName: 'Foo', skipTextFilter: true },
+      'findReferenceOccurrences',
+      'dataOwner:FindReferenceOccurrences',
+      {
+        symbolName: 'Foo',
+        symbolKind: 'method',
+        excludeUris: ['file:///A.cls'],
+        readinessBudgetMs: 2000,
+      },
     ],
     [
       'checkMemberConflicts',

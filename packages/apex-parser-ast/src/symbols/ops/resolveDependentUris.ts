@@ -109,6 +109,13 @@ export async function resolveDependentUris(
   return { entries };
 }
 
+/**
+ * Deliberately omits `occurrenceReferences`. Dependent tables are ingested on
+ * the request pool only to materialize reverse-index edges (go-to-implementation
+ * supertype edges); the pool never scans their occurrences and never writes
+ * them back (only the cursor file is written back, and a dependent excludes it).
+ * Find-references reads occurrences from the data owner's own tables.
+ */
 function serializeSymbolTable(st: SymbolTable): SerializedSymbolTableEntry {
   return {
     symbols: st.getAllSymbols(),

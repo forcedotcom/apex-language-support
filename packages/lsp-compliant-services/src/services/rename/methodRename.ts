@@ -503,14 +503,11 @@ export async function resolveMethodRename(
     const familyArityAmbiguous = family?.targetArityAmbiguous === true;
     const unrelatedFqns = new Set<string>(family?.unrelatedTypeFqns ?? []);
 
-    // Stage 5b: candidate discovery — ALL stored docs (no raw-text prefilter),
+    // Stage 5b: candidate discovery — ALL stored docs (unfiltered),
     // same correctness rationale as resolveFieldRename.
     let scan: FindOccurrenceCandidatesResult | null | undefined;
     try {
-      scan = await port.findOccurrenceCandidates({
-        symbolName: target.name,
-        skipTextFilter: true,
-      });
+      scan = await port.findOccurrenceCandidates();
     } catch (err) {
       const message =
         `Cannot verify references to '${target.name}': the workspace document ` +

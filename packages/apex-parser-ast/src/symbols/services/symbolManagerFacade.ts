@@ -192,11 +192,16 @@ export interface IEffectSymbolManagerShape {
     fileUri: string,
     documentVersion?: number,
     hasErrors?: boolean,
+    options?: { supersede?: boolean },
   ) => Effect.Effect<void>;
   readonly registerSymbolTableForFile: (
     symbolTable: SymbolTable,
     fileUri: string,
-    options?: { mergeReferences?: boolean; hasErrors?: boolean },
+    options?: {
+      mergeReferences?: boolean;
+      hasErrors?: boolean;
+      supersede?: boolean;
+    },
   ) => Effect.Effect<SymbolTableRegistrationResult>;
   readonly getSymbolTableForFile: (
     fileUri: string,
@@ -404,8 +409,8 @@ export const iEffectSymbolManagerFromLegacy = (
         // Legacy bridge — delegate to existing ApexSymbolManager
         addSymbol: (sym, uri) =>
           Effect.promise(() => legacyManager.addSymbol(sym, uri)),
-        addSymbolTable: (st, uri, ver, err) =>
-          legacyManager.addSymbolTable(st, uri, ver, err),
+        addSymbolTable: (st, uri, ver, err, opts) =>
+          legacyManager.addSymbolTable(st, uri, ver, err, opts),
         registerSymbolTableForFile: (st, uri, opts) =>
           legacyManager.registerSymbolTableForFile(st, uri, opts),
         resolveCrossFileReferencesForFile: (uri) =>

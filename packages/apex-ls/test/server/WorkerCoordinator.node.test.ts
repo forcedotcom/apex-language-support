@@ -997,6 +997,47 @@ describe('WorkerCoordinator', () => {
       expect(req.context.includeDeclaration).toBe(true);
     });
 
+    it('carries the coordinator workspace-incomplete reasons onto the references request', async () => {
+      const transport = new MockWorkerTransport();
+      const dispatcher = makeTransportDispatcher(
+        {
+          transport,
+          dataOwner: { _tag: 'WorkerHandle', role: 'dataOwner' },
+          requestPool: {
+            _tag: 'PoolHandle',
+            role: 'lspRequest',
+            size: 2,
+          },
+          resourceLoader: null,
+          compilationPoolSize: 2,
+          compilationConcurrency: 1,
+        },
+        createSpyLogger(),
+      );
+
+      await dispatcher.dispatch('references', {
+        textDocument: { uri: 'file:///Test.cls' },
+        position: { line: 3, character: 7 },
+        context: { includeDeclaration: true },
+        workspaceIncompleteReasons: ['wait-timeout', 'ingestion-pending'],
+      });
+      await dispatcher.dispatch('references', {
+        textDocument: { uri: 'file:///Test.cls' },
+        position: { line: 3, character: 7 },
+        context: { includeDeclaration: true },
+      });
+
+      const [withReasons, without] = transport.poolDispatchCalls.map(
+        (c) => c.request as DispatchReferences,
+      );
+      expect(withReasons.workspaceIncompleteReasons).toEqual([
+        'wait-timeout',
+        'ingestion-pending',
+      ]);
+      // Absent stays absent: direct dispatch carries no coordinator signal.
+      expect(without.workspaceIncompleteReasons).toBeUndefined();
+    });
+
     it('defaults references includeDeclaration to false when context is absent', async () => {
       const transport = new MockWorkerTransport();
       const logger = createSpyLogger();

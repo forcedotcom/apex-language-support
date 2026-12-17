@@ -16,8 +16,8 @@ import { ApexParserFactory } from '@apexdevtools/apex-parser';
  * or a comment does NOT match (those are distinct token kinds whose text is not
  * the bare identifier). Case-insensitive, matching Apex identifier semantics.
  *
- * Purpose (W-23631084 review): renameField scans EVERY stored document (it no
- * longer uses a raw-text prefilter for candidate discovery). The phase-2 guard
+ * Purpose (W-23631084 review): renameField scans EVERY stored document (it does
+ * no candidate filtering). The per-candidate guard
  * that declines the whole rename when a candidate fails to parse cleanly would
  * then be tripped by ANY unparseable file in the workspace — even one that does
  * not reference the field — making every field rename fail workspace-wide. This

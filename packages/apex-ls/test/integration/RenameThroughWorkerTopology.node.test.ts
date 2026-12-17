@@ -1183,8 +1183,8 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
     }, 120_000);
 
     it('renames despite an unrelated unparseable file that never mentions the field (W-23631084 review)', async () => {
-      // renameField now scans EVERY stored doc (no raw-text prefilter). The
-      // phase-2 "broken candidate → decline" guard is narrowed by a LEXER check:
+      // renameField now scans EVERY stored doc (no candidate filtering). The
+      // per-candidate "broken candidate → decline" guard is narrowed by a LEXER check:
       // a syntactically-broken file that does not even tokenize the field name
       // cannot reference it and must NOT block the rename. Here BrokenUnrelated
       // fails to parse and never mentions `total`, so Account.total still renames.
@@ -1262,7 +1262,7 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       // PARTIAL workspace: files referencing the field may not have arrived yet.
       // renameField must NOT treat the current store as the complete reference
       // set and edit the declaration (leaving not-yet-loaded references stale).
-      // FindOccurrenceCandidates fails closed for skipTextFilter while a load
+      // FindOccurrenceCandidates fails closed while a load
       // session is active, so the rename declines. LoadingBase is a plain final
       // class, so the local conflict fallback would otherwise proceed — this
       // proves the completeness guard, not the conflict check.
@@ -1874,8 +1874,8 @@ ${leafBlock('Wrapper', 'f')}
 
     // W-23631086 review finding #5: the cursor URI must ALWAYS be scanned with
     // the live buffer, even when the data-owner does not return it as a stored
-    // candidate. Rename now requests the FULL stored document set (skipTextFilter,
-    // W-23631084 review), but the cursor file can still be ABSENT from the store —
+    // candidate. Rename requests the FULL stored document set (W-23631084
+    // review), but the cursor file can still be ABSENT from the store —
     // an unsaved/newly-modified buffer that was never documentOpen'd. An empty (or
     // cursor-less) stored set is NOT a decline: the live cursor buffer is inserted
     // and scanned, so its implicit-this usages are still found and renamed.

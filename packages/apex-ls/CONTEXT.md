@@ -13,12 +13,13 @@ _Avoid_: enrichment worker, pool worker, lspRequest worker
 
 **Data-owner worker**:
 The single stateful worker that owns the authoritative workspace graph at
-public-api detail (method bodies stripped) plus all raw file content, and never
-evicts. Serves symbol-fetch requests, the find-references/rename candidate
-prefilter (`dataOwner:FindOccurrenceCandidates`), rename checks
-(`CheckMemberConflicts`, `ResolveMethodRenameFamily`), and graph-walk dependent
-discovery (`dataOwner:ResolveDependentUris`). All its work runs on one serial
-fiber (reads drained, then one write), so heavy compute must not run here. Log prefix
+public-api detail (declarations plus body references, no locals/scopes) plus raw
+file content, and never evicts. Serves symbol-fetch requests, find-references
+occurrences (`dataOwner:FindReferenceOccurrences`), rename candidates
+(`dataOwner:FindOccurrenceCandidates`), rename checks (`CheckMemberConflicts`,
+`ResolveMethodRenameFamily`), and graph-walk dependent discovery
+(`dataOwner:ResolveDependentUris`). All its work runs on one serial fiber
+(reads drained, then one write), so heavy compute must not run here. Log prefix
 `apex-worker-dataOwner`; assistance namespace `dataOwner:`.
 _Avoid_: graph owner, symbol store
 
@@ -58,49 +59,64 @@ data-owner through the typed `WorkerAssistancePort` that apex-ls injects in
 ## Dependent discovery
 
 **In-body caller**:
-A file that calls the target symbol only inside a method body. Invisible in the
-public-api graph (bodies stripped), so graph-walk discovery cannot find it;
-find-references and rename find it through the candidate prefilter plus a
-standalone parse.
+A file that calls the target symbol only inside a method body. Public-api tables
+hold declaration symbols plus parser-collected method-body occurrence references
+(a references-only `BlockContentListener` pass in `compilerService.compile`),
+stored apart from the table's main references (`getOccurrenceReferences`) so
+they never enter the reverse index; no locals/scopes. So in-body callers are
+found from stored tables.
+
+**Stored-table discovery**:
+Find-references runs `findOccurrencesInFile` on the data-owner over stored
+symbol tables (`FindReferenceOccurrences` / `ReferenceOccurrenceService`). No
+source text is read. Stale/missing tables are awaited ~2s, then the result is
+reported partial. Partial is telemetry plus a warn log only (LSP has no
+incomplete marker); it also covers degraded tables (parse errors), an active
+workspace load, a cursor file that parsed with errors, and any coordinator-side
+reason (`workspaceIncompleteReasons` on `DispatchReferences`, snapshotted by the
+coordinator after its bounded load wait: not loaded, load in flight/failed,
+ingestion pending/failed, wait timeout/skipped/cancelled; absent means no
+signal). The sweep is one
+`dataOwnerRead` item on the serial fiber: `Effect.yieldNow` does not free the
+lane, so edit merges wait the whole sweep (under ~250ms at 2000 tables).
+Chunking is deferred: a document added between chunks could be missed
+unreported.
+
+**Candidate discovery (rename)**:
+`FindOccurrenceCandidates` returns ALL stored docs, unfiltered. Rename-only: a
+false negative would dangle a reference, so no prefilter.
 
 **Graph-walk discovery**:
-Finding callers via `findReferencesTo` over the public-api reverse index
-(`resolveDependentUris`, served as `dataOwner:ResolveDependentUris`). Only
-surfaces edges that survive body-stripping (type/supertype/signature); misses
-in-body callers. No longer used by find-references or rename; still used by
-go-to-implementation (`loadDependentsForReferences`) to load implementor and
-subtype tables into the request-pool worker.
-
-**Candidate prefilter**:
-Phase 1 of find-references and rename. The data owner's
-`FindOccurrenceCandidates` (`OccurrenceCandidateService`) tests each stored
-document with `textMentionsSymbol` (a case-insensitive word-boundary match on
-the target name) and returns matching `{uri, content}` candidates. It only
-narrows which files to parse; it decides nothing semantic. Rename sets
-`skipTextFilter` to receive every stored document; that variant fails closed
-while a workspace-load session is still active.
-_Avoid_: content-prefilter discovery
-
-**Standalone candidate scan**:
-Phase 2. The request-pool worker parses each candidate on its own and scans
-that file's references for genuine usages of the target
-(`scanCandidatesForOccurrences`). Candidates are not ingested into the shared
-graph.
-
-**Full-detail recompile**:
-Recompiling the cursor file at full detail so the target under the cursor
-resolves to a name and kind (the data owner serves public-api detail, bodies
-stripped). Only the cursor file is recompiled; candidate files are handled by
-the standalone scan.
+Finding callers via `findReferencesTo` over the reverse index. The index holds
+same-file body edges, eager supertype edges, and cross-file edges resolved on
+demand; body occurrences from public-api compiles are kept out of it
+(`resolveDependentUris`, served as `dataOwner:ResolveDependentUris`). Not used by
+find-references or rename; still used by go-to-implementation
+(`loadDependentsForReferences`) to load implementor and subtype tables into the
+request-pool worker.
 
 ## Reference resolution
 
 **Reference resolution**:
-The cursor-to-occurrences pipeline shared by find-references and rename
-(`resolveOccurrencesForCursorEffect` in `services/references/occurrenceResolution.ts`):
-full-detail recompile of the cursor file → resolve target → candidate
-prefilter → standalone candidate scan. `ReferencesProcessingService.resolveReferences`
-then maps the occurrences to LSP `Location[]`.
+The final step (`ReferencesProcessingService.resolveReferences`): map cursor
+position → target symbol, then collect occurrences with `findOccurrencesInFile`
+over the cursor file's table and the data owner's stored tables (not the reverse
+index). Runs after stored-table discovery.
+
+**Ingest-pending marker**:
+Per-URI data-owner record that workspace text was stored by a batch session
+whose compile commit has not landed. The client stamps workspace text version 1
+on every (re)load, so version alone cannot prove a table is current; a marked
+file is pending (awaitable while its compile runs, incomplete once its session
+failed or ended). Trusted commits (batch commit, `CompileDocument`) pass
+`supersede` so their table replaces a higher-versioned leftover. Known gap: two
+loads of different content at the same version with no marker or event in
+between are not distinguishable without a content fingerprint.
+
+**Stale table**:
+A table whose document version differs from the stored text's version. The
+find-references scan drops its ranges and counts the file as incomplete, so the
+result is partial rather than wrong.
 
 **Self reference**:
 The declaration site of the target symbol. Included as a location when

@@ -99,23 +99,18 @@ export const DEFAULT_SERVICE_CONFIG: ServiceConfig[] = [
   {
     requestType: 'references',
     priority: getLspRequestPolicy('references').priority,
-    // Find All References runs a workspace-wide two-phase search: a lexical
-    // prefilter on the data-owner, then a FULL-detail recompile of every
-    // candidate file on the request-pool worker so in-body call edges resolve.
-    // That recompile is intrinsically heavier than the old public-api path
-    // (~6-10s on dreamhouse-lwc's GeocodingServiceTest, dominated by
-    // addSymbolTable's finalResolve/sameFileRefs phases — W-23272674). The
-    // former 5s budget fired mid-recompile and discarded a correct result;
-    // 15s matches the diagnostics budget, the comparable heavy cross-file
-    // operation. maxRetries is 0: a timeout here means the recompile genuinely
-    // needs more than the budget, and re-running the same deterministic work
-    // only multiplies the cost (the wasted 3x recompiles seen in traces). The
-    // addSymbolTable phase-trim that would let this drop back toward 5s is
-    // tracked separately (project-findreferences-addtable-bottleneck).
+    // Find All References recompiles the cursor file at full detail on the
+    // request-pool worker, then reads occurrences from the data owner's
+    // parser-built symbol tables (waiting up to ~2s for tables that are
+    // stale after an edit). The 15s budget matches the diagnostics budget, the
+    // comparable heavy cross-file operation, and covers a cold cursor-file
+    // recompile on a large workspace. maxRetries is 0: a timeout here means
+    // the work genuinely needs more than the budget, and re-running the same
+    // deterministic work only multiplies the cost.
     timeout: 15000,
     maxRetries: 0,
-    // References are normally answered by the request-pool worker's two-phase
-    // scan. This config entry also registers the priority/timeout the worker
+    // References are normally answered by the request-pool worker's
+    // symbol-table occurrence read. This config entry also registers the priority/timeout the worker
     // dispatch derives from `getTimeout('references')`. LSPQueueManager CAN
     // still fall through to this local handler on the cold-start race (worker
     // not yet wired, cold-read gate not ready, or a dispatch error). This stub

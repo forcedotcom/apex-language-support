@@ -23,10 +23,10 @@ function makeStore(uris: string[]) {
   return {
     docs,
     storage: {
-      getAllDocumentContents: vi.fn(async () =>
+      getAllDocumentVersions: vi.fn(async () =>
         [...docs.entries()].map(([uri, doc]) => ({
           uri,
-          content: doc.getText(),
+          version: doc.version,
         })),
       ),
       deleteDocument: vi.fn(async (uri: string) => docs.delete(uri)),

@@ -48,11 +48,8 @@ import {
 } from '@salesforce/apex-lsp-shared';
 import { Effect } from 'effect';
 import { vi } from 'vitest';
-import { CompilerService, SymbolTable } from '@salesforce/apex-lsp-parser-ast';
-import {
-  scanCandidatesForOccurrences,
-  resolveOccurrencesForCursor,
-} from '../../src/worker.platform.shared';
+import { CompilerService } from '@salesforce/apex-lsp-parser-ast';
+import { resolveOccurrencesForCursor } from '../../src/worker.platform.shared';
 import type { RequestServices } from '@salesforce/apex-lsp-compliant-services';
 import {
   initCoordinatorTracing,
@@ -181,7 +178,7 @@ function makeDelayedParentCollector<T extends { name: string }>(
         spans.filter(
           (span) =>
             span.name.startsWith('references.') ||
-            span.name === 'dataOwner.references.discovery',
+            span.name === 'dataOwner.references.occurrences',
         ).length === 6
       ) {
         parentExport = setTimeout(() => {
@@ -202,15 +199,15 @@ describe('delayed-parent span collector', () => {
     const spans: Array<{ name: string }> = [];
     const parentNames = [
       'worker.lspRequest.DispatchReferences',
-      'worker.dataOwner.FindOccurrenceCandidates',
+      'worker.dataOwner.FindReferenceOccurrences',
     ];
     const children = [
       'references.cursor.compile',
       'references.cursor.prerequisites',
-      'references.discovery.roundTrip',
-      'references.candidates.scan',
+      'references.cursor.occurrences',
+      'references.workspace.query',
       'references.response.assemble',
-      'dataOwner.references.discovery',
+      'dataOwner.references.occurrences',
     ].map((name) => ({ name }));
     const parents = parentNames.map((name) => ({ name }));
     const collector = makeDelayedParentCollector(spans, parentNames);
@@ -236,83 +233,8 @@ describe('delayed-parent span collector', () => {
   });
 });
 
-describe('references candidate scan reliability', () => {
+describe('references cursor flow', () => {
   afterEach(() => vi.restoreAllMocks());
-
-  it.each([
-    'null-result',
-    'missing-result',
-    'compiler-errors',
-    'incomplete-table',
-    'throw',
-  ])(
-    'counts %s once while retaining best-effort occurrences and scanning other candidates',
-    async (failure) => {
-      const compile = CompilerService.prototype.compile;
-      const brokenUri = 'file:///test/Broken.cls';
-      vi.spyOn(CompilerService.prototype, 'compile').mockImplementation(
-        function (this: CompilerService, ...args: Parameters<typeof compile>) {
-          if (args[1] !== brokenUri) return compile.apply(this, args);
-          if (failure === 'throw') throw new Error('compiler failure');
-          if (failure === 'missing-result') return undefined as never;
-          if (failure === 'null-result')
-            return {
-              fileName: brokenUri,
-              result: null,
-              errors: [],
-              warnings: [],
-            };
-          const result = compile.apply(this, args);
-          if (failure === 'compiler-errors') {
-            result.errors.push({
-              type: 'syntax',
-              severity: 'error',
-              message: 'incomplete parse',
-              line: 1,
-              column: 0,
-              fileUri: brokenUri,
-            } as never);
-          } else {
-            (result.result as SymbolTable).setMetadata({
-              parseCompleteness: 'incomplete',
-            });
-          }
-          return result;
-        },
-      );
-      const metrics = {
-        uniqueScanCount: 0,
-        contentChars: 0,
-        failureCount: 0,
-        parserMs: 0,
-        occurrenceScanMs: 0,
-      };
-      const candidates = [
-        { uri: brokenUri, content: CALLER_A_SRC },
-        { uri: CALLER_B_URI, content: CALLER_B_SRC },
-        { uri: brokenUri, content: CALLER_A_SRC },
-      ];
-      const occurrences = await scanCandidatesForOccurrences(
-        candidates,
-        { name: 'RefUtil', kind: 'class' },
-        metrics,
-      );
-      expect(
-        occurrences.filter((occ) => occ.uri === CALLER_B_URI),
-      ).toHaveLength(2);
-      if (failure === 'compiler-errors' || failure === 'incomplete-table')
-        expect(occurrences.filter((occ) => occ.uri === brokenUri)).toHaveLength(
-          2,
-        );
-      expect(metrics).toMatchObject({
-        uniqueScanCount: 2,
-        contentChars: CALLER_A_SRC.length + CALLER_B_SRC.length,
-        failureCount: 1,
-        parserMs: expect.any(Number),
-        occurrenceScanMs: expect.any(Number),
-      });
-    },
-  );
 
   it('preserves the exported async cursor flow no-text early return', async () => {
     const compile = vi.spyOn(CompilerService.prototype, 'compile');
@@ -357,7 +279,7 @@ describe('find-references through the worker topology (location count)', () => {
     }> = [];
     const parentNames = [
       'worker.lspRequest.DispatchReferences',
-      'worker.dataOwner.FindOccurrenceCandidates',
+      'worker.dataOwner.FindReferenceOccurrences',
     ];
     const delayedParents = makeDelayedParentCollector(spans, parentNames);
     const collector = http.createServer((req, res) => {
@@ -443,10 +365,10 @@ describe('find-references through the worker topology (location count)', () => {
         const expected = [
           'references.cursor.compile',
           'references.cursor.prerequisites',
-          'references.discovery.roundTrip',
-          'references.candidates.scan',
+          'references.cursor.occurrences',
+          'references.workspace.query',
           'references.response.assemble',
-          'dataOwner.references.discovery',
+          'dataOwner.references.occurrences',
         ];
         const deadline = Date.now() + 10_000;
         const required = [...expected, ...parentNames];
@@ -476,18 +398,25 @@ describe('find-references through the worker topology (location count)', () => {
                   : (value.doubleValue ?? value.stringValue ?? value.boolValue),
               ]),
           );
-        expect(attrs('references.candidates.scan')).toMatchObject({
-          'references.candidate_count': 3,
-          'references.unique_scan_count': 3,
-          'references.content_chars':
-            UTIL_SRC.length + CALLER_A_SRC.length + CALLER_B_SRC.length,
-          'references.candidate_failure_count': 0,
-          'references.candidate_success_count': 3,
-          'references.outcome': 'complete',
-          'references.occurrence_count': 4,
-          'references.parser_ms': expect.any(Number),
-          'references.occurrence_scan_ms': expect.any(Number),
+        // Occurrences come from parser-built tables: the cursor file's own
+        // full-detail table (RefCallerA: two `RefUtil` usages) and the data
+        // owner's held tables for every other file (RefCallerB: two usages).
+        expect(attrs('references.cursor.occurrences')).toMatchObject({
+          'references.occurrence_count': 2,
+          'references.outcome': 'scanned',
         });
+        expect(attrs('references.workspace.query')).toMatchObject({
+          'references.occurrence_count': 2,
+          'references.incomplete_count': 0,
+          'references.degraded_count': 0,
+          'references.outcome': 'complete',
+        });
+        // Find-references no longer discovers candidates by scanning text.
+        expect(
+          spans.some(
+            (span) => span.name === 'worker.dataOwner.FindOccurrenceCandidates',
+          ),
+        ).toBe(false);
         expect(attrs('references.response.assemble')).toMatchObject({
           'references.location_count': 5,
           'references.duplicate_location_count': 0,
@@ -496,9 +425,11 @@ describe('find-references through the worker topology (location count)', () => {
           'references.declaration_outcome': 'added',
           'references.outcome': 'assembled',
         });
-        expect(attrs('dataOwner.references.discovery')).toMatchObject({
-          'references.document_count': expect.any(Number),
-          'references.candidate_count': 3,
+        expect(attrs('dataOwner.references.occurrences')).toMatchObject({
+          'references.document_count': 3,
+          'references.scanned_table_count': 2,
+          'references.occurrence_count': 2,
+          'references.scan_ms': expect.any(Number),
           'data_owner.queue_wait_ms': expect.any(Number),
           'data_owner.queue_depth': expect.any(Number),
           'data_owner.queue_lane': 'read',
@@ -515,11 +446,11 @@ describe('find-references through the worker topology (location count)', () => {
         // Assert actual worker-local ancestry below, not a false shared trace.
         for (const span of aggregate) {
           const parent =
-            span.name === 'dataOwner.references.discovery'
+            span.name === 'dataOwner.references.occurrences'
               ? spans.find(
                   (candidate) =>
                     candidate.name ===
-                    'worker.dataOwner.FindOccurrenceCandidates',
+                    'worker.dataOwner.FindReferenceOccurrences',
                 )
               : requestSpan;
           expect(parent).toBeDefined();
@@ -576,12 +507,11 @@ describe('find-references through the worker topology (location count)', () => {
   }, 120_000);
 
   it('returns the same count on a repeat request after an intervening documentChange (W-23272674)', async () => {
-    // Regression: find-references was not idempotent. The phase-1 lexical
-    // prefilter scans the data-owner's stored document text; a documentChange
-    // used to overwrite that text with a blank placeholder (the write-back
-    // merges symbols but never restores text), so any file edited since the
-    // last full workspace ingest silently dropped out of the candidate set and
-    // its call sites vanished from the second request's result.
+    // Regression: find-references was not idempotent. A documentChange used to
+    // leave the edited file without a usable stored document/table (the
+    // write-back merges symbols but never restored text), so any file edited
+    // since the last full workspace ingest silently dropped out of the result
+    // and its call sites vanished from the second request.
     const program = Effect.gen(function* () {
       const topology = yield* initializeTopology({
         poolSize: 1,
@@ -669,15 +599,10 @@ describe('find-references through the worker topology (location count)', () => {
   }, 120_000);
 
   it('surfaces a cross-file usage whose casing differs from the declaration (W-23631075)', async () => {
-    // Regression: the phase-1 lexical prefilter (textMentionsSymbol) was
-    // case-sensitive. Apex identifiers are case-insensitive, so a caller that
-    // writes `u.GREET(...)` references the same method as the `greet`
-    // declaration — but a case-sensitive `\bgreet\b` prefilter never matched
-    // that file's text, so it was dropped from the candidate set before
-    // phase-2 (which already case-folds) could scan it. The differently-cased
-    // call site silently vanished from the result. For rename this is worse
-    // than a miss: the occurrence is left unrenamed and the build breaks with
-    // no error.
+    // Apex identifiers are case-insensitive, so a caller that writes
+    // `u.GREET(...)` references the same method as the `greet` declaration.
+    // Occurrence matching case-folds, so the differently-cased call site must
+    // come back.
     const DECL_URI = 'file:///test/CaseDeclUtil.cls';
     const DECL_SRC = `public class CaseDeclUtil {
     public String greet(String input) {
@@ -745,8 +670,7 @@ describe('find-references through the worker topology (location count)', () => {
       );
 
       // Cursor on the `greet` DECLARATION (line 1, char 18). The target name
-      // resolves to `greet`; the prefilter then scans the caller's text, which
-      // spells the call `GREET`. Only a case-insensitive prefilter surfaces it.
+      // resolves to `greet`; the caller's table holds a call spelled `GREET`.
       const result = yield* Effect.promise(() =>
         dispatcher.dispatch('references', {
           textDocument: { uri: DECL_URI },
@@ -853,5 +777,586 @@ describe('find-references through the worker topology (location count)', () => {
     });
     // includeDeclaration:false → the RefUtil type declaration line is excluded.
     expect(declHit).toBeUndefined();
+  }, 120_000);
+
+  it('ignores comments and string literals that mention the method name', async () => {
+    const NOISY_URI = 'file:///test/RefNoisy.cls';
+    const NOISY_SRC = `public class RefNoisy {
+    // greet is only mentioned in this comment
+    public String run() {
+        String s = 'greet';
+        return s;
+    }
+}`;
+    const entries = [
+      ...ALL_ENTRIES,
+      { uri: NOISY_URI, content: NOISY_SRC, languageId: 'apex', version: 1 },
+    ];
+    const sources = { ...SOURCES, [NOISY_URI]: NOISY_SRC };
+
+    const program = Effect.gen(function* () {
+      const topology = yield* initializeTopology({
+        poolSize: 1,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const dispatcher = makeWorkerDispatcher(
+        topology,
+        logger,
+        (uri) => sources[uri],
+      );
+      wireProductionMediator(topology, dispatcher, logger);
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentOpen', {
+          document: {
+            uri: UTIL_URI,
+            languageId: 'apex',
+            version: 1,
+            getText: () => UTIL_SRC,
+          },
+          textDocument: { uri: UTIL_URI },
+          text: UTIL_SRC,
+        }),
+      );
+      const ingest = dispatcher.createBatchIngestionDispatcher();
+      const compile = dispatcher.createDataOwnerCompileDispatcher();
+      yield* Effect.promise(() => ingest('wf-refs-noise', entries));
+      yield* Effect.promise(() =>
+        compile({ sessionId: 'wf-refs-noise', entries }),
+      );
+
+      // Cursor on the `greet` declaration (line 1, char 18).
+      return yield* Effect.promise(() =>
+        dispatcher.dispatch('references', {
+          textDocument: { uri: UTIL_URI },
+          position: { line: 1, character: 18 },
+          context: { includeDeclaration: false },
+        }),
+      );
+    }).pipe(Effect.scoped);
+
+    const uris = toLocations(await Effect.runPromise(program)).map(
+      (l) => l.uri ?? l.targetUri ?? '',
+    );
+    expect(uris.filter((u) => u.includes('RefNoisy'))).toEqual([]);
+    expect(uris.filter((u) => u.includes('RefCallerA'))).toHaveLength(1);
+    expect(uris.filter((u) => u.includes('RefCallerB'))).toHaveLength(2);
+  }, 120_000);
+
+  it("serves an edited file's calls immediately after documentChange (readiness wait)", async () => {
+    const EDITED_SRC = `public class RefCallerB {
+    public void run() {
+        RefUtil u = new RefUtil();
+        String a = u.greet('a');
+        String b = u.greet('b');
+        String c = u.greet('c');
+        String d = u.greet('d');
+    }
+}`;
+    const program = Effect.gen(function* () {
+      const topology = yield* initializeTopology({
+        poolSize: 1,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const dispatcher = makeWorkerDispatcher(
+        topology,
+        logger,
+        (uri) => SOURCES[uri],
+      );
+      wireProductionMediator(topology, dispatcher, logger);
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentOpen', {
+          document: {
+            uri: UTIL_URI,
+            languageId: 'apex',
+            version: 1,
+            getText: () => UTIL_SRC,
+          },
+          textDocument: { uri: UTIL_URI },
+          text: UTIL_SRC,
+        }),
+      );
+      const ingest = dispatcher.createBatchIngestionDispatcher();
+      const compile = dispatcher.createDataOwnerCompileDispatcher();
+      yield* Effect.promise(() => ingest('wf-refs-edit', ALL_ENTRIES));
+      yield* Effect.promise(() =>
+        compile({ sessionId: 'wf-refs-edit', entries: ALL_ENTRIES }),
+      );
+
+      // Edit RefCallerB (2 -> 4 `greet` calls) and ask for references with no
+      // pause: the data owner must wait for the edit's table, not serve the
+      // stale one.
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentChange', {
+          document: {
+            uri: CALLER_B_URI,
+            languageId: 'apex',
+            version: 2,
+            getText: () => EDITED_SRC,
+          },
+          textDocument: { uri: CALLER_B_URI },
+          text: EDITED_SRC,
+        }),
+      );
+      return yield* Effect.promise(() =>
+        dispatcher.dispatch('references', {
+          textDocument: { uri: UTIL_URI },
+          position: { line: 1, character: 18 },
+          context: { includeDeclaration: false },
+        }),
+      );
+    }).pipe(Effect.scoped);
+
+    const uris = toLocations(await Effect.runPromise(program)).map(
+      (l) => l.uri ?? l.targetUri ?? '',
+    );
+    expect(uris.filter((u) => u.includes('RefCallerA'))).toHaveLength(1);
+    expect(uris.filter((u) => u.includes('RefCallerB'))).toHaveLength(4);
+  }, 120_000);
+
+  it('keeps the count unchanged after a hover-triggered full-detail write-back', async () => {
+    const program = Effect.gen(function* () {
+      const topology = yield* initializeTopology({
+        poolSize: 1,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const dispatcher = makeWorkerDispatcher(
+        topology,
+        logger,
+        (uri) => SOURCES[uri],
+      );
+      wireProductionMediator(topology, dispatcher, logger);
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentOpen', {
+          document: {
+            uri: UTIL_URI,
+            languageId: 'apex',
+            version: 1,
+            getText: () => UTIL_SRC,
+          },
+          textDocument: { uri: UTIL_URI },
+          text: UTIL_SRC,
+        }),
+      );
+      const ingest = dispatcher.createBatchIngestionDispatcher();
+      const compile = dispatcher.createDataOwnerCompileDispatcher();
+      yield* Effect.promise(() => ingest('wf-refs-hover', ALL_ENTRIES));
+      yield* Effect.promise(() =>
+        compile({ sessionId: 'wf-refs-hover', entries: ALL_ENTRIES }),
+      );
+
+      const dispatchRefs = () =>
+        Effect.promise(() =>
+          dispatcher.dispatch('references', {
+            textDocument: { uri: UTIL_URI },
+            position: { line: 1, character: 18 }, // `greet` declaration
+            context: { includeDeclaration: false },
+          }),
+        );
+      const before = yield* dispatchRefs();
+
+      // Hover inside RefCallerB enriches that file to full detail and writes
+      // the enriched table back to the data owner.
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('hover', {
+          textDocument: { uri: CALLER_B_URI },
+          position: { line: 3, character: 21 }, // `greet` in `u.greet('b')`
+        }),
+      );
+      yield* Effect.sleep('500 millis');
+
+      const after = yield* dispatchRefs();
+      return { before, after };
+    }).pipe(Effect.scoped);
+
+    const { before, after } = await Effect.runPromise(program);
+    const key = (r: unknown) =>
+      toLocations(r)
+        .map((l) => {
+          const loc = l as { uri?: string; range?: { start: unknown } };
+          return `${loc.uri}@${JSON.stringify(loc.range?.start)}`;
+        })
+        .sort();
+    expect(key(before)).toHaveLength(3);
+    expect(key(after)).toEqual(key(before));
+  }, 120_000);
+
+  it('keeps body call sites when a same-version write-back omits occurrence references', async () => {
+    // Pool ingests and below-full write-backs omit occurrence references. A
+    // same-version table without them must merge into the data owner's table
+    // without dropping the method-body call sites find-references reads.
+    const program = Effect.gen(function* () {
+      const topology = yield* initializeTopology({
+        poolSize: 1,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const dispatcher = makeWorkerDispatcher(
+        topology,
+        logger,
+        (uri) => SOURCES[uri],
+      );
+      wireProductionMediator(topology, dispatcher, logger);
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentOpen', {
+          document: {
+            uri: UTIL_URI,
+            languageId: 'apex',
+            version: 1,
+            getText: () => UTIL_SRC,
+          },
+          textDocument: { uri: UTIL_URI },
+          text: UTIL_SRC,
+        }),
+      );
+      const ingest = dispatcher.createBatchIngestionDispatcher();
+      const compile = dispatcher.createDataOwnerCompileDispatcher();
+      yield* Effect.promise(() => ingest('wf-refs-occ-merge', ALL_ENTRIES));
+      yield* Effect.promise(() =>
+        compile({ sessionId: 'wf-refs-occ-merge', entries: ALL_ENTRIES }),
+      );
+
+      const callerBCount = () =>
+        Effect.promise(() =>
+          dispatcher.dispatch('references', {
+            textDocument: { uri: UTIL_URI },
+            position: { line: 1, character: 18 }, // `greet` declaration
+            context: { includeDeclaration: false },
+          }),
+        ).pipe(
+          Effect.map(
+            (r) =>
+              toLocations(r).filter((l) =>
+                (l.uri ?? l.targetUri ?? '').includes('RefCallerB'),
+              ).length,
+          ),
+        );
+      const before = yield* callerBCount();
+
+      const subset = (yield* Effect.promise(() =>
+        dispatcher.queryDataOwner('QuerySymbolSubset', {
+          uris: [CALLER_B_URI],
+          includeEntries: true,
+        }),
+      )) as {
+        entries: Record<string, Record<string, unknown>>;
+        versions: Record<string, number>;
+      };
+      const entry = { ...subset.entries[CALLER_B_URI] };
+      delete entry.occurrenceReferences;
+      const update = (yield* Effect.promise(() =>
+        dispatcher.queryDataOwner('UpdateSymbolSubset', {
+          uri: CALLER_B_URI,
+          documentVersion: subset.versions[CALLER_B_URI],
+          enrichedSymbolTable: entry,
+          enrichedDetailLevel: 'protected',
+          sourceWorkerId: 'test',
+        }),
+      )) as { accepted: boolean };
+
+      const after = yield* callerBCount();
+      return { before, update, after };
+    }).pipe(Effect.scoped);
+
+    const { before, update, after } = await Effect.runPromise(program);
+    expect(before).toBe(2);
+    expect(update.accepted).toBe(true);
+    expect(after).toBe(2);
+  }, 120_000);
+
+  it('does not serve a stale table for a re-ingested file until its recompile commits (W-23355599)', async () => {
+    // A workspace reload re-stores a changed file's text before its compile
+    // commits. The previous table (same client-stamped version 1, no readiness
+    // latch) must not be scanned as current: its ranges are dropped and the
+    // file counts as incomplete until the new table lands.
+    const CHANGED_B_SRC = `public class RefCallerB {
+    public void run() {
+        // moved down
+        // by two lines
+        RefUtil u = new RefUtil();
+        String x = u.greet('b');
+        String y = u.greet('c');
+    }
+}`;
+    const program = Effect.gen(function* () {
+      const topology = yield* initializeTopology({
+        poolSize: 1,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const dispatcher = makeWorkerDispatcher(
+        topology,
+        logger,
+        (uri) => SOURCES[uri],
+      );
+      wireProductionMediator(topology, dispatcher, logger);
+      yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentOpen', {
+          document: {
+            uri: UTIL_URI,
+            languageId: 'apex',
+            version: 1,
+            getText: () => UTIL_SRC,
+          },
+          textDocument: { uri: UTIL_URI },
+          text: UTIL_SRC,
+        }),
+      );
+      const ingest = dispatcher.createBatchIngestionDispatcher();
+      const compile = dispatcher.createDataOwnerCompileDispatcher();
+      yield* Effect.promise(() => ingest('wf-refs-stale-1', ALL_ENTRIES));
+      yield* Effect.promise(() =>
+        compile({ sessionId: 'wf-refs-stale-1', entries: ALL_ENTRIES }),
+      );
+
+      type Occurrences = {
+        occurrences: Array<{
+          uri: string;
+          identifierRange: { startLine: number };
+        }>;
+        incompleteCount: number;
+      };
+      const queryB = (readinessBudgetMs: number) =>
+        Effect.promise(
+          () =>
+            dispatcher.queryDataOwner('FindReferenceOccurrences', {
+              symbolName: 'greet',
+              symbolKind: 'method',
+              excludeUris: [],
+              readinessBudgetMs,
+            }) as Promise<Occurrences>,
+        ).pipe(
+          Effect.map((r) => ({
+            incompleteCount: r.incompleteCount,
+            lines: r.occurrences
+              .filter((o) => o.uri === CALLER_B_URI)
+              .map((o) => o.identifierRange.startLine)
+              .sort((a, b) => a - b),
+          })),
+        );
+      const bLocationLines = () =>
+        Effect.promise(() =>
+          dispatcher.dispatch('references', {
+            textDocument: { uri: UTIL_URI },
+            position: { line: 1, character: 18 },
+            context: { includeDeclaration: false },
+          }),
+        ).pipe(
+          Effect.map((r) =>
+            (
+              toLocations(r) as Array<{
+                uri?: string;
+                range?: { start: { line: number } };
+              }>
+            )
+              .filter((l) => (l.uri ?? '').includes('RefCallerB'))
+              .map((l) => l.range!.start.line)
+              .sort((a, b) => a - b),
+          ),
+        );
+
+      const baseline = yield* queryB(2000);
+      const baselineLocations = yield* bLocationLines();
+
+      // Re-ingest the changed text (new session, same client version 1) but
+      // do NOT compile it yet.
+      const changed = [
+        {
+          uri: CALLER_B_URI,
+          content: CHANGED_B_SRC,
+          languageId: 'apex',
+          version: 1,
+        },
+      ];
+      yield* Effect.promise(() => ingest('wf-refs-stale-2', changed));
+      const pending = yield* queryB(200);
+
+      yield* Effect.promise(() =>
+        compile({ sessionId: 'wf-refs-stale-2', entries: changed }),
+      );
+      const settled = yield* queryB(2000);
+      const settledLocations = yield* bLocationLines();
+      return {
+        baseline,
+        baselineLocations,
+        pending,
+        settled,
+        settledLocations,
+      };
+    }).pipe(Effect.scoped);
+
+    const result = await Effect.runPromise(program);
+    expect(result.baseline.lines).toHaveLength(2);
+    expect(result.baseline.incompleteCount).toBe(0);
+    // Stale ranges are withheld and the file is reported incomplete.
+    expect(result.pending.lines).toEqual([]);
+    expect(result.pending.incompleteCount).toBeGreaterThanOrEqual(1);
+    // After the commit only the new ranges remain (shifted down two lines).
+    expect(result.settled.incompleteCount).toBe(0);
+    expect(result.settled.lines).toEqual(
+      result.baseline.lines.map((line) => line + 2),
+    );
+    expect(result.settledLocations).toEqual(
+      result.baselineLocations.map((line) => line + 2),
+    );
+  }, 120_000);
+
+  it('classifies a clean result partial when the coordinator reports wait-timeout', async () => {
+    type SpanAttr = {
+      key: string;
+      value: { intValue?: string; stringValue?: string; boolValue?: boolean };
+    };
+    const spans: Array<{ name: string; attributes: SpanAttr[] }> = [];
+    const collector = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        for (const resource of body.resourceSpans ?? []) {
+          for (const scope of resource.scopeSpans ?? []) {
+            spans.push(...(scope.spans ?? []));
+          }
+        }
+        res.writeHead(200);
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) =>
+      collector.listen(0, '127.0.0.1', resolve),
+    );
+    const address = collector.address();
+    if (!address || typeof address === 'string')
+      throw new Error('No collector port');
+    initCoordinatorTracing(`http://127.0.0.1:${address.port}`);
+    const queryAttrs = () => {
+      const query = spans.filter(
+        (span) => span.name === 'references.workspace.query',
+      );
+      return query.map((span) =>
+        Object.fromEntries(
+          span.attributes.map(({ key, value }) => [
+            key,
+            value.intValue !== undefined
+              ? Number(value.intValue)
+              : (value.stringValue ?? value.boolValue),
+          ]),
+        ),
+      );
+    };
+    try {
+      const program = Effect.gen(function* () {
+        const topology = yield* initializeTopology({
+          poolSize: 1,
+          enableResourceLoader: true,
+          logger,
+          logLevel: LOG_LEVEL,
+          compilationPoolSize: COMPILATION_POOL_SIZE,
+          compilationConcurrency: 1,
+          workerLayerFactory,
+          spanCollectorUrl: `http://127.0.0.1:${address.port}`,
+        });
+        const dispatcher = makeWorkerDispatcher(
+          topology,
+          logger,
+          (uri) => SOURCES[uri],
+        );
+        wireProductionMediator(topology, dispatcher, logger);
+        yield* runRemoteStdlibWarmupPhase(topology, 1);
+        yield* Effect.promise(() =>
+          dispatcher.dispatch('documentOpen', {
+            document: {
+              uri: UTIL_URI,
+              languageId: 'apex',
+              version: 1,
+              getText: () => UTIL_SRC,
+            },
+            textDocument: { uri: UTIL_URI },
+            text: UTIL_SRC,
+          }),
+        );
+        const ingest = dispatcher.createBatchIngestionDispatcher();
+        const compile = dispatcher.createDataOwnerCompileDispatcher();
+        yield* Effect.promise(() => ingest('wf-refs-reasons', ALL_ENTRIES));
+        yield* Effect.promise(() =>
+          compile({ sessionId: 'wf-refs-reasons', entries: ALL_ENTRIES }),
+        );
+
+        const dispatchRefs = (workspaceIncompleteReasons?: string[]) =>
+          Effect.promise(() =>
+            dispatcher.dispatch('references', {
+              textDocument: { uri: CALLER_A_URI },
+              position: { line: 2, character: 8 },
+              context: { includeDeclaration: true },
+              ...(workspaceIncompleteReasons
+                ? { workspaceIncompleteReasons }
+                : {}),
+            }),
+          );
+        const waitForQuerySpans = (count: number) =>
+          Effect.gen(function* () {
+            const deadline = Date.now() + 10_000;
+            while (queryAttrs().length < count && Date.now() < deadline) {
+              yield* Effect.sleep('100 millis');
+            }
+          });
+
+        // A workspace the data owner fully covers reports complete...
+        const clean = yield* dispatchRefs();
+        yield* waitForQuerySpans(1);
+        // ...but the coordinator's wait-timeout alone makes it partial.
+        const flagged = yield* dispatchRefs(['wait-timeout']);
+        yield* waitForQuerySpans(2);
+        return { clean, flagged };
+      }).pipe(Effect.scoped);
+
+      const { clean, flagged } = await Effect.runPromise(program);
+      expect(toLocations(flagged)).toHaveLength(toLocations(clean).length);
+      const [cleanAttrs, flaggedAttrs] = queryAttrs();
+      expect(cleanAttrs).toMatchObject({
+        'references.outcome': 'complete',
+        'references.coordinator_incomplete_reasons': 'none',
+      });
+      expect(flaggedAttrs).toMatchObject({
+        'references.outcome': 'partial',
+        'references.coordinator_incomplete_reasons': 'wait-timeout',
+        'references.incomplete_count': 0,
+        'references.degraded_count': 0,
+      });
+    } finally {
+      await shutdownCoordinatorTracing();
+      await new Promise<void>((resolve) => collector.close(() => resolve()));
+    }
   }, 120_000);
 });

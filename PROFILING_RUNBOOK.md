@@ -128,22 +128,44 @@ cat ~/.sf/vscode-spans/*.jsonl | jq -s '[.[] | select(.attributes["data_owner.qu
 
 #### Find-All-References Latency (if triggered during load)
 
+Find-references reads occurrences from parser-built symbol tables: the cursor
+file's own full-detail table (`references.cursor.occurrences`) and, for every
+other workspace file, the data owner's stored tables
+(`references.workspace.query` on the request side, `dataOwner.references.occurrences`
+and `dataOwner.references.occurrences.retry` on the data-owner side). No source
+text is scanned and nothing is re-parsed.
+
 ```bash
-# Stage latency and aggregate scan metrics. Candidate scans are intentionally
-# aggregate-only: do not expect per-file spans or source, URI, or symbol values.
-cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.cursor.compile" or .name == "references.cursor.prerequisites" or .name == "references.discovery.roundTrip" or .name == "references.candidates.scan" or .name == "references.response.assemble" or .name == "dataOwner.references.discovery") | {name, duration_ms: (((.endTimeUnixNano | tonumber) - (.startTimeUnixNano | tonumber)) / 1000000), attributes}' | jq -s .
+# Stage latency and attributes for each find-references stage.
+cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.cursor.compile" or .name == "references.cursor.prerequisites" or .name == "references.cursor.occurrences" or .name == "references.workspace.query" or .name == "references.response.assemble") | {name, duration_ms: (((.endTimeUnixNano | tonumber) - (.startTimeUnixNano | tonumber)) / 1000000), attributes}' | jq -s .
 
-# Candidate scan pressure and reliability: compare parser time with occurrence
-# scan time, then investigate any nonzero unreliable-candidate count.
-cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.candidates.scan") | {candidates: .attributes["references.candidate_count"], unique_scans: .attributes["references.unique_scan_count"], parser_ms: .attributes["references.parser_ms"], occurrence_scan_ms: .attributes["references.occurrence_scan_ms"], unreliable_candidates: .attributes["references.candidate_failure_count"], occurrences: .attributes["references.occurrence_count"], outcome: .attributes["references.outcome"]}' | jq -s .
+# Workspace query completeness. `partial` is telemetry only (LSP has no
+# incomplete marker): it means unready files (incomplete_count), tables from a
+# parse with errors (degraded_count), a workspace load still running, a cursor
+# file that parsed with errors (cursor_degraded), or any coordinator-side reason
+# (coordinator_reasons: comma-separated not-loaded, load-in-flight, load-failed,
+# ingestion-pending, ingestion-failed, wait-timeout, wait-skipped, wait-cancelled,
+# or `none`; the same list is on the request span as
+# references.workspace_incomplete_reasons).
+# A table is scanned only when its document version equals the stored text's
+# version and no ingest or open/change compile is pending. Mismatches are
+# withheld and counted in incomplete_count; the data-owner span attribute
+# references.stale_table_count says how many of those had a table that did not
+# match the stored text.
+cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.workspace.query") | {occurrences: .attributes["references.occurrence_count"], incomplete: .attributes["references.incomplete_count"], degraded: .attributes["references.degraded_count"], cursor_degraded: .attributes["references.cursor_degraded"], coordinator_reasons: .attributes["references.coordinator_incomplete_reasons"], outcome: .attributes["references.outcome"]}' | jq -s .
 
-# Response assembly: declaration handling and deduplication are separate from
-# scan completeness. `assembled` only means Location[] construction finished.
-cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.response.assemble") | {locations: .attributes["references.location_count"], occurrences: .attributes["references.occurrence_count"], duplicates: .attributes["references.duplicate_location_count"], declaration: .attributes["references.declaration_outcome"], outcome: .attributes["references.outcome"]}' | jq -s .
+# Cursor-file scan: occurrences found in its own table and whether it parsed cleanly.
+cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "references.cursor.occurrences") | {occurrences: .attributes["references.occurrence_count"], cursor_degraded: .attributes["references.cursor_degraded"], outcome: .attributes["references.outcome"]}' | jq -s .
 
-# Data-owner discovery remains serial-fiber work; use its queue values to
-# distinguish candidate lookup contention from request-pool parse/scan cost.
-cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "dataOwner.references.discovery") | {documents: .attributes["references.document_count"], candidates: .attributes["references.candidate_count"], chars: .attributes["references.content_chars"], queue_wait_ms: .attributes["data_owner.queue_wait_ms"], queue_depth: .attributes["data_owner.queue_depth"]}' | jq -s .
+# Data-owner sweep over stored tables. The sweep is one serial-lane item, so use
+# queue_wait_ms / queue_depth to see how long edit merges waited behind it.
+cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "dataOwner.references.occurrences" or .name == "dataOwner.references.occurrences.retry") | {name, documents: .attributes["references.document_count"], scanned: .attributes["references.scanned_table_count"], pending: .attributes["references.pending_count"], degraded: .attributes["references.degraded_count"], stale: .attributes["references.stale_table_count"], scan_ms: .attributes["references.scan_ms"], queue_wait_ms: .attributes["data_owner.queue_wait_ms"], queue_depth: .attributes["data_owner.queue_depth"]}' | jq -s .
+
+# Cold-workspace trigger and wait on the coordinator request span.
+cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.attributes["references.workspace_load_trigger"] != null) | {trigger: .attributes["references.workspace_load_trigger"], wait: .attributes["references.workspace_load_wait"], duration_ms: (((.endTimeUnixNano | tonumber) - (.startTimeUnixNano | tonumber)) / 1000000)}' | jq -s .
+
+# Go-to-implementation dependent payload (data owner -> request pool).
+cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "worker.implementation.loadDependents") | {dependents: .attributes["implementation.dependent_count"], references: .attributes["implementation.dependent_reference_count"], payload_bytes: .attributes["implementation.dependent_payload_bytes"]}' | jq -s .
 ```
 
 ## Troubleshooting
