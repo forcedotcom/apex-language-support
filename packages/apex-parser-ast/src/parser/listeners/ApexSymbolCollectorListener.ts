@@ -4900,15 +4900,18 @@ export class ApexSymbolCollectorListener
    * Handles LIST/SET/MAP tokens, qualified names, and regular identifiers
    * Same logic as used in enterTypeRef() for consistent processing
    */
-  private extractTypeNameFromTypeRef(
-    typeRef: TypeRefContext,
-  ): { fullTypeName: string; baseLocation: SymbolLocation } | null {
+  private extractTypeNameFromTypeRef(typeRef: TypeRefContext): {
+    fullTypeName: string;
+    baseLocation: SymbolLocation;
+    preciseLocations?: SymbolLocation[];
+  } | null {
     const typeNames = typeRef.typeName_list();
     if (!typeNames || typeNames.length === 0) return null;
 
     // For qualified type names (e.g., System.URL), we need to combine all type names
     let fullTypeName: string;
     let baseLocation: SymbolLocation | undefined;
+    let preciseLocations: SymbolLocation[] | undefined;
 
     if (typeNames.length > 1) {
       // This is a qualified type name like System.URL
@@ -4923,6 +4926,7 @@ export class ApexSymbolCollectorListener
       });
       fullTypeName = typeNameParts.join('.');
       baseLocation = this.getLocationForReference(typeNames[0]);
+      preciseLocations = this.getPreciseLocationsForDottedType(typeNames);
     } else {
       // Single type name
       const typeName = typeNames[0];
@@ -4942,7 +4946,7 @@ export class ApexSymbolCollectorListener
 
     if (!fullTypeName || !baseLocation) return null;
 
-    return { fullTypeName, baseLocation };
+    return { fullTypeName, baseLocation, preciseLocations };
   }
 
   /**
@@ -4964,29 +4968,33 @@ export class ApexSymbolCollectorListener
           const extracted = this.extractTypeNameFromTypeRef(typeRef);
           if (!extracted) continue;
 
-          const { fullTypeName, baseLocation } = extracted;
+          const { fullTypeName, baseLocation, preciseLocations } = extracted;
           const parentContext = this.determineTypeReferenceContext(typeRef);
 
-          // Check if we already have a reference for this generic type at the same location
+          // Generic type arguments should only use GENERIC_PARAMETER_TYPE, not
+          // PARAMETER_TYPE or RETURN_TYPE. A qualified argument (`Outer.Inner`)
+          // gets one chain node per segment so each token is classifiable.
+          const genericReference =
+            SymbolReferenceFactory.createGenericParameterTypeReference(
+              fullTypeName,
+              baseLocation,
+              parentContext,
+              preciseLocations,
+            );
+
+          // Check if we already have a reference for this generic type at the
+          // same location (compare on the built reference: a chained one spans
+          // the whole qualified name, not just its first segment).
           if (
             this.hasExistingTypeReferenceAtLocation(
               fullTypeName,
-              baseLocation,
+              genericReference.location,
               parentContext,
               ReferenceContext.GENERIC_PARAMETER_TYPE,
             )
           ) {
             continue;
           }
-
-          // Create GENERIC_PARAMETER_TYPE reference for generic type arguments
-          // Generic type arguments should only use GENERIC_PARAMETER_TYPE, not PARAMETER_TYPE or RETURN_TYPE
-          const genericReference =
-            SymbolReferenceFactory.createGenericParameterTypeReference(
-              fullTypeName,
-              baseLocation,
-              parentContext,
-            );
           this.symbolTable.addTypeReference(genericReference);
         }
       }
@@ -5052,19 +5060,7 @@ export class ApexSymbolCollectorListener
       const extracted = this.extractTypeNameFromTypeRef(typeRef);
       if (!extracted) continue;
 
-      const { fullTypeName, baseLocation } = extracted;
-
-      // Check if we already have a reference for this type at the same location
-      if (
-        this.hasExistingTypeReferenceAtLocation(
-          fullTypeName,
-          baseLocation,
-          parentContext,
-          ReferenceContext.GENERIC_PARAMETER_TYPE,
-        )
-      ) {
-        continue;
-      }
+      const { fullTypeName, baseLocation, preciseLocations } = extracted;
 
       // For constructor calls, use GENERIC_PARAMETER_TYPE (not PARAMETER_TYPE)
       // These are generic type arguments, not formal method/constructor parameters
@@ -5073,7 +5069,20 @@ export class ApexSymbolCollectorListener
           fullTypeName,
           baseLocation,
           parentContext,
+          preciseLocations,
         );
+
+      // Check if we already have a reference for this type at the same location
+      if (
+        this.hasExistingTypeReferenceAtLocation(
+          fullTypeName,
+          genericRef.location,
+          parentContext,
+          ReferenceContext.GENERIC_PARAMETER_TYPE,
+        )
+      ) {
+        continue;
+      }
       this.symbolTable.addTypeReference(genericRef);
     }
   }
