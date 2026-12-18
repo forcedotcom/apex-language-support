@@ -1530,18 +1530,21 @@ describe('ApexSymbolCollectorListener with Type References', () => {
       compilerService.compile(sourceCode, 'TestClass.cls', listener);
       const references = listener.getResult().getAllReferences();
 
-      // Should have VARIABLE_USAGE references for "obj" and "field" separately
+      // `obj` is the receiver head (VARIABLE_USAGE); `field` is a MEMBER name,
+      // owned by the chain machinery — never a VARIABLE_USAGE
+      // (W-25371142: a member name emitted as a variable usage is bound to any
+      // same-named local and corrupts renameLocal).
       const objRefs = references.filter(
         (r) =>
           r.name === 'obj' && r.context === ReferenceContext.VARIABLE_USAGE,
       );
-      const fieldRefs = references.filter(
+      const fieldUsageRefs = references.filter(
         (r) =>
           r.name === 'field' && r.context === ReferenceContext.VARIABLE_USAGE,
       );
 
       expect(objRefs.length).toBeGreaterThanOrEqual(1);
-      expect(fieldRefs.length).toBeGreaterThanOrEqual(1);
+      expect(fieldUsageRefs.length).toBe(0);
 
       // Should NOT have any reference with name containing "["
       const invalidRefs = references.filter((r) => r.name.includes('['));

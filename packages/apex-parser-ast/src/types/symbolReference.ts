@@ -115,6 +115,22 @@ export type SymbolReferenceSemanticContext = {
   dml?: DmlSemanticContext;
   invocation?: InvocationSemanticContext;
   overrideCompletion?: OverrideCompletionSemanticContext;
+  /**
+   * Marks a legacy flat receiver reference stamped at the member token of an
+   * assignment LHS (`recv.field = x`) rather than on the receiver's own token.
+   * Member-ownership analysis (field rename) reads it positionally; occurrence
+   * scans for the receiver name must NOT treat it as an occurrence, because its
+   * range is not the receiver token (W-25371142).
+   */
+  coLocatedReceiver?: boolean;
+  /**
+   * Set on every node of a dotted chain that was built from a TYPE position
+   * (field/local/parameter/return type, supertype, for-each variable type).
+   * Such a node can only be a type or namespace segment — never a member or
+   * variable — so rename can treat it as certain instead of a deferred
+   * "head" (W-25371142).
+   */
+  typePosition?: boolean;
 };
 
 /** Parser-classified root shape of one positional call-site argument. */
@@ -482,6 +498,7 @@ export class SymbolReferenceFactory {
           {
             // resolvedSymbolId set during second-pass resolution
             parentContext,
+            semanticContext: { typePosition: true },
           },
         );
 
@@ -894,6 +911,7 @@ export class SymbolReferenceFactory {
           {
             // resolvedSymbolId set during second-pass resolution
             parentContext,
+            semanticContext: { typePosition: true },
           },
         );
 
@@ -1167,6 +1185,7 @@ export class SymbolReferenceFactory {
           {
             // resolvedSymbolId set during second-pass resolution
             parentContext,
+            semanticContext: { typePosition: true },
           },
         );
 

@@ -169,6 +169,7 @@ async function resolveMethodContextForCursor(
   signature: string[];
   isStatic: boolean;
   isPrivate: boolean;
+  declaringTypeIsolated: boolean;
 } | null> {
   try {
     const parserPosition = {
@@ -208,11 +209,21 @@ async function resolveMethodContextForCursor(
     const isPrivate =
       visibility === SymbolVisibility.Private ||
       visibility === SymbolVisibility.Default;
+    // Isolated: cannot be extended/implemented AND has no supertypes, so its
+    // type family is exactly itself (W-25371142).
+    const typeSym = containingType as TypeSymbol;
+    const declaringTypeIsolated =
+      containingType.kind === SymbolKind.Class &&
+      !containingType.modifiers?.isVirtual &&
+      !containingType.modifiers?.isAbstract &&
+      !typeSym.superClass &&
+      (typeSym.interfaces ?? []).length === 0;
     return {
       declaringTypeFqn,
       signature,
       isStatic: methodSym.modifiers?.isStatic === true,
       isPrivate,
+      declaringTypeIsolated,
     };
   } catch {
     return null;
@@ -384,6 +395,7 @@ export async function resolveMethodRename(
       signature,
       isStatic,
       isPrivate,
+      declaringTypeIsolated,
     } = ctx;
     // An empty signature slot means a parameter's declared type could not be read
     // (parse degradation). doesSignatureMatch would then fail to match the real
@@ -574,7 +586,12 @@ export async function resolveMethodRename(
           candidate.uri,
           methodTarget,
           declaringType,
-          { familyFqns, familyArityAmbiguous, unrelatedFqns },
+          {
+            familyFqns,
+            familyArityAmbiguous,
+            unrelatedFqns,
+            declaringTypeIsolated,
+          },
         );
         for (const occ of occurrences) {
           allOccurrences.push({ uri: occ.uri, range: occ.identifierRange });
