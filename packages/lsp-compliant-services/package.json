@@ -186,6 +186,6 @@
   },
   "devDependencies": {
     "@salesforce/esbuild-presets": "workspace:*",
-    "vitest": "5.0.1"
+    "vitest": "5.1.2"
   }
 }
