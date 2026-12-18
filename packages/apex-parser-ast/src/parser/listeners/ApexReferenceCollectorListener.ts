@@ -1216,12 +1216,14 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
 
           // Extract and create read references for array base (e.g., "arr" in "arr[i]")
           if (arrayBaseExpression) {
-            const arrayBaseIdentifiers =
-              this.extractIdentifiersFromExpression(arrayBaseExpression);
-            const arrayBaseLocation = this.getLocation(
-              arrayBaseExpression as unknown as ParserRuleContext,
+            const arrayBaseIdentifiers = extractHeadIdentifierUsages(
+              arrayBaseExpression,
+              (c) => this.getLocationForReference(c),
             );
-            for (const identifier of arrayBaseIdentifiers) {
+            for (const {
+              name: identifier,
+              location: arrayBaseLocation,
+            } of arrayBaseIdentifiers) {
               const arrayRef =
                 SymbolReferenceFactory.createVariableUsageReference(
                   identifier,
@@ -1237,12 +1239,14 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
           // ArrayExpressionContext has index as expression(1), not expressionList
           const indexExpression = (arrayExpr as any).expression?.(1);
           if (indexExpression) {
-            const indexIdentifiers =
-              this.extractIdentifiersFromExpression(indexExpression);
-            const indexLocation = this.getLocation(
-              indexExpression as unknown as ParserRuleContext,
+            const indexIdentifiers = extractHeadIdentifierUsages(
+              indexExpression,
+              (c) => this.getLocationForReference(c),
             );
-            for (const identifier of indexIdentifiers) {
+            for (const {
+              name: identifier,
+              location: indexLocation,
+            } of indexIdentifiers) {
               const indexRef =
                 SymbolReferenceFactory.createVariableUsageReference(
                   identifier,
@@ -1364,10 +1368,10 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
           : (expressions ?? null);
 
       if (arrayExpression) {
-        const identifiers =
-          this.extractIdentifiersFromExpression(arrayExpression);
-        for (const identifier of identifiers) {
-          const location = this.getLocation(ctx);
+        const identifiers = extractHeadIdentifierUsages(arrayExpression, (c) =>
+          this.getLocationForReference(c),
+        );
+        for (const { name: identifier, location } of identifiers) {
           const reference = SymbolReferenceFactory.createVariableUsageReference(
             identifier,
             location,
@@ -1383,10 +1387,10 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
           ? indexExpressions
           : [indexExpressions];
         for (const indexExpr of indexArray) {
-          const indexIdentifiers =
-            this.extractIdentifiersFromExpression(indexExpr);
-          for (const identifier of indexIdentifiers) {
-            const location = this.getLocation(ctx);
+          const indexIdentifiers = extractHeadIdentifierUsages(indexExpr, (c) =>
+            this.getLocationForReference(c),
+          );
+          for (const { name: identifier, location } of indexIdentifiers) {
             const reference =
               SymbolReferenceFactory.createVariableUsageReference(
                 identifier,
@@ -1427,9 +1431,10 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
 
       const expression = (ctx as any).expression?.();
       if (expression) {
-        const identifiers = this.extractIdentifiersFromExpression(expression);
-        for (const identifier of identifiers) {
-          const location = this.getLocation(ctx);
+        const identifiers = extractHeadIdentifierUsages(expression, (c) =>
+          this.getLocationForReference(c),
+        );
+        for (const { name: identifier, location } of identifiers) {
           const reference = SymbolReferenceFactory.createVariableUsageReference(
             identifier,
             location,

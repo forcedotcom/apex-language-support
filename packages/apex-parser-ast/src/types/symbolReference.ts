@@ -115,6 +115,14 @@ export type SymbolReferenceSemanticContext = {
   dml?: DmlSemanticContext;
   invocation?: InvocationSemanticContext;
   overrideCompletion?: OverrideCompletionSemanticContext;
+  /**
+   * Marks a legacy flat receiver reference stamped at the member token of an
+   * assignment LHS (`recv.field = x`) rather than on the receiver's own token.
+   * Member-ownership analysis (field rename) reads it positionally; occurrence
+   * scans for the receiver name must NOT treat it as an occurrence, because its
+   * range is not the receiver token (W-25371142).
+   */
+  coLocatedReceiver?: boolean;
 };
 
 /** Parser-classified root shape of one positional call-site argument. */

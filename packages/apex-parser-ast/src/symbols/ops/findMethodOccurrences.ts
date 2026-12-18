@@ -94,6 +94,15 @@ export interface FindMethodOccurrencesOptions {
    * behavior (a cross-file receiver outside the family is unprovable).
    */
   unrelatedFqns?: ReadonlySet<string>;
+  /**
+   * True when the declaring type cannot be extended or implemented (not
+   * `virtual`/`abstract`/an interface) AND declares no superclass and no
+   * interfaces. Its type family is then exactly itself: nothing can inherit,
+   * override or implement the method, so a call on a receiver of ANY other type
+   * is a proven non-occurrence. Derived by the caller from the declaring type's
+   * parser-owned modifiers (W-25371142). Absent → today's conservative behavior.
+   */
+  declaringTypeIsolated?: boolean;
 }
 
 const isVariableLike = (symbol: ApexSymbol): boolean =>
@@ -421,6 +430,7 @@ export function findMethodOccurrences(
         skipped,
         unsafe,
         unrelatedSet,
+        options?.declaringTypeIsolated === true,
       );
       continue;
     }
@@ -597,9 +607,18 @@ function classifyByType(
   skipped: MethodOccurrenceCandidateNote[],
   unsafe: MethodOccurrenceCandidateNote[],
   unrelatedSet: ReadonlySet<string>,
+  declaringTypeIsolated = false,
 ): void {
   if (familySet.has(receiverTypeFqn)) {
     occurrences.push(candidate);
+    return;
+  }
+  if (declaringTypeIsolated) {
+    skipped.push({
+      uri: fileUri,
+      identifierRange: candidate.identifierRange,
+      reason: `receiver-type-mismatch-isolated-declaring-type:${receiverTypeFqn}`,
+    });
     return;
   }
   const local = findLocalType(table, typeSymbols, receiverTypeFqn);

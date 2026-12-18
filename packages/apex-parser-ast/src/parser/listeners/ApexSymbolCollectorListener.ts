@@ -4270,7 +4270,8 @@ export class ApexSymbolCollectorListener
               this.extractIdentifiersFromExpression(objectExpr);
             const objLocation = lhsLoc;
             // Create read references for each identifier in the object expression
-            for (const objectName of objectIdentifiers) {
+            const indexedLhsReceiver = indexedAccessSemantic(objectExpr);
+            for (const [i, objectName] of objectIdentifiers.entries()) {
               const objRef =
                 SymbolReferenceFactory.createVariableUsageReference(
                   objectName,
@@ -4278,6 +4279,13 @@ export class ApexSymbolCollectorListener
                   parentContext,
                   'read',
                 );
+              objRef.semanticContext = {
+                ...objRef.semanticContext,
+                coLocatedReceiver: true,
+                ...(i === 0 && indexedLhsReceiver
+                  ? { indexedAccess: indexedLhsReceiver }
+                  : {}),
+              };
               this.symbolTable.addTypeReference(objRef);
             }
             const objectName = objectIdentifiers[0];
