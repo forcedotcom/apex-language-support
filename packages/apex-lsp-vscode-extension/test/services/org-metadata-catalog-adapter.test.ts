@@ -8,7 +8,10 @@
 
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
-import { OrgMetadataCatalog } from '@salesforce/vscode-services/v2';
+import {
+  NoTargetOrgConfiguredError,
+  OrgMetadataCatalog,
+} from '@salesforce/vscode-services/v2';
 import { OrgMetadataCatalogAdapter } from '../../src/services/org-metadata-catalog-adapter';
 
 const documentUri = (value: string) => ({ toString: () => value });
@@ -448,6 +451,45 @@ describe('OrgMetadataCatalogAdapter', () => {
       getServicesApi: () => Effect.succeed(api),
     });
 
+    await expect(
+      Effect.runPromise(
+        adapter.search({ kind: 'sobject', name: 'Property__c' }),
+      ),
+    ).resolves.toEqual({
+      kind: 'not-found',
+      artifactKind: 'sobject',
+      name: 'Property__c',
+    });
+  });
+
+  it('propagates NoTargetOrgConfiguredError from workspace resolution and keeps search not-found', async () => {
+    const api = {
+      v2: {
+        services: {
+          prebuiltServicesDependencies: Context.make(OrgMetadataCatalog, {
+            find: () =>
+              Effect.fail(
+                new NoTargetOrgConfiguredError({
+                  message: 'No target org configured',
+                }),
+              ),
+            getChildren: () => Effect.succeed([]),
+          }),
+          OrgMetadataCatalog,
+        },
+      },
+    };
+    const adapter = new OrgMetadataCatalogAdapter({
+      getServicesApi: () => Effect.succeed(api),
+    });
+
+    await expect(
+      adapter.resolveWorkspace([
+        { name: 'Property__c', identifierType: 'sobject' },
+      ]),
+    ).rejects.toEqual(
+      expect.objectContaining({ _tag: 'NoTargetOrgConfiguredError' }),
+    );
     await expect(
       Effect.runPromise(
         adapter.search({ kind: 'sobject', name: 'Property__c' }),
