@@ -123,6 +123,14 @@ export type SymbolReferenceSemanticContext = {
    * range is not the receiver token (W-25371142).
    */
   coLocatedReceiver?: boolean;
+  /**
+   * Set on every node of a dotted chain that was built from a TYPE position
+   * (field/local/parameter/return type, supertype, for-each variable type).
+   * Such a node can only be a type or namespace segment — never a member or
+   * variable — so rename can treat it as certain instead of a deferred
+   * "head" (W-25371142).
+   */
+  typePosition?: boolean;
 };
 
 /** Parser-classified root shape of one positional call-site argument. */
@@ -490,6 +498,7 @@ export class SymbolReferenceFactory {
           {
             // resolvedSymbolId set during second-pass resolution
             parentContext,
+            semanticContext: { typePosition: true },
           },
         );
 
@@ -902,6 +911,7 @@ export class SymbolReferenceFactory {
           {
             // resolvedSymbolId set during second-pass resolution
             parentContext,
+            semanticContext: { typePosition: true },
           },
         );
 
@@ -1175,6 +1185,7 @@ export class SymbolReferenceFactory {
           {
             // resolvedSymbolId set during second-pass resolution
             parentContext,
+            semanticContext: { typePosition: true },
           },
         );
 

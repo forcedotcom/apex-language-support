@@ -480,7 +480,12 @@ export function findFieldOccurrences(
         // This trades some cross-hierarchy renames (which now report "cannot
         // safely rename") for never emitting a broken partial edit.
         const receiverTypeSym = findLocalType(table, typeSymbols, receiverType);
-        if (!declaringTypeExtendable) {
+        // The proof needs a receiver that is plainly ANOTHER type. A receiver
+        // sharing the declaring type's simple name may be the same type spelled
+        // differently (namespace-qualified, nested), so it stays conservative.
+        const sameSimpleName =
+          simpleTypeName(receiverType) === simpleTypeName(declaringTypeNorm);
+        if (!declaringTypeExtendable && !sameSimpleName) {
           // The declaring type is neither virtual nor abstract (nor an
           // interface), so no type can extend it and inherit the field. A
           // receiver of any other type — declared in this file or not — cannot
@@ -575,6 +580,22 @@ export function findFieldOccurrences(
         uri: fileUri,
         identifierRange: candidate.identifierRange,
         reason: 'non-variable-receiver-unprovable',
+      });
+      continue;
+    } else if (
+      fieldAccessStartPos.has(startKey) &&
+      !chainLeafPos.has(startKey)
+    ) {
+      // Case 1d: a QUALIFIED access (a FIELD_ACCESS sits on the field token,
+      // but no member-access chain ends in it — `this.f` has one)
+      // whose receiver the parser did not expose — e.g. `coll.get(i).f`, whose
+      // chain ends at the call. It is not a bare implicit-this access, so
+      // classifying it by the enclosing type could drop or rewrite the wrong
+      // member. Its receiver type is unprovable → decline (W-25371142).
+      unsafe.push({
+        uri: fileUri,
+        identifierRange: candidate.identifierRange,
+        reason: 'qualified-receiver-unprovable',
       });
       continue;
     } else {
@@ -831,6 +852,10 @@ function receiverTypeString(
   const element = indexedAccessResultType((symbol as { type?: TypeInfo }).type);
   return element?.originalTypeString || element?.name || undefined;
 }
+
+/** Last dotted segment of a type name, lower-cased. */
+const simpleTypeName = (typeName: string): string =>
+  typeName.slice(typeName.lastIndexOf('.') + 1).toLowerCase();
 
 /** Read a variable-like symbol's declared type string (prefers FQN-ish form). */
 function typeStringOf(symbol: ApexSymbol): string | undefined {

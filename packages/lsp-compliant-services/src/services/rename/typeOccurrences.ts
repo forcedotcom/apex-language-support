@@ -391,8 +391,16 @@ export function scanTypeOccurrences(
     // Type-position contexts are unambiguous and chain heads are the type unless
     // bound otherwise; either, when qualified (`ns.Foo`, `Outer.Foo`), may name a
     // different type.
+    // A chain node built from a pure type position (`Outer.Foo fld;`, a
+    // parameter / return / cast / for-each type, `Outer.Foo.class`) can only be
+    // a type or namespace segment, never a member of `Outer` — so it is a
+    // certain type reference, not a deferred chain head (W-25371142).
+    const classOf = (e: Entry): ContextClass | undefined =>
+      e.ref.semanticContext?.typePosition
+        ? 'type'
+        : classifyContext(e.ref.context);
     const ofClass = (c: ContextClass): Entry[] =>
-      entries.filter((e) => classifyContext(e.ref.context) === c);
+      entries.filter((e) => classOf(e) === c);
     const typeEntries = ofClass('type');
     const group = typeEntries.length > 0 ? typeEntries : ofClass('head');
     if (group.length > 0) {

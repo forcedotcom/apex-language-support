@@ -751,12 +751,24 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
 
       const parentContext = this.determineTypeReferenceContext(ctx);
 
+      // Per-segment token locations for a qualified name (`Outer.Inner`), so
+      // every chain node sits on its own token instead of the head's
+      // (W-25371142 gap #5).
+      const preciseLocations =
+        typeNames.length > 1
+          ? typeNames.map((tn) => {
+              const id = tn.id();
+              return this.getLocationForReference(id ?? tn);
+            })
+          : undefined;
+
       let baseReference: SymbolReference;
       if (isMethodReturnType) {
         baseReference = SymbolReferenceFactory.createReturnTypeReference(
           fullTypeName,
           baseLocation,
           parentContext,
+          preciseLocations,
         );
       } else if (this.isClassExtendsTypeRef(ctx)) {
         // `class X extends Super` — the superclass typeRef sits directly under
@@ -768,6 +780,7 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
           fullTypeName,
           baseLocation,
           parentContext,
+          preciseLocations,
         );
       } else if (this.isSupertypeListMember(ctx)) {
         // A class `implements` list entry or an interface `extends` list entry
@@ -786,12 +799,14 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
             fullTypeName,
             baseLocation,
             parentContext,
+            preciseLocations,
           );
       } else if (isTypeDeclaration) {
         baseReference = SymbolReferenceFactory.createTypeDeclarationReference(
           fullTypeName,
           baseLocation,
           parentContext,
+          preciseLocations,
         );
 
         const parent = ctx.parentCtx;
@@ -806,6 +821,7 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
           fullTypeName,
           baseLocation,
           parentContext,
+          preciseLocations,
         );
       }
 

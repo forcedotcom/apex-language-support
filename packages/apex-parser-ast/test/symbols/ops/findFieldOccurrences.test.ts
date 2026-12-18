@@ -100,6 +100,43 @@ describe('findFieldOccurrences', () => {
     expect(occ.identifierRange.startLine).toBe(4);
   });
 
+  describe('receivers the parser does not expose (W-25371142 review)', () => {
+    const uri = 'file:///test/Rv.cls';
+    const run = (src: string, decl: string) =>
+      findFieldOccurrences(
+        parseSource(src, uri),
+        uri,
+        { name: 'f', kind: 'field' },
+        decl,
+      );
+
+    it('declines `coll.get(i).f` instead of treating it as a bare implicit-this `f`', () => {
+      const other = run(
+        'public class Other { Integer f; void m(List<Address> a) { Integer y = a.get(0).f; } }',
+        'Address',
+      );
+      expect(other.skipped).toEqual([]);
+      expect(other.occurrences).toEqual([]);
+      expect(other.unsafe).toHaveLength(1);
+
+      const inDeclaring = run(
+        'public class Address { Integer f; void m(List<Other> o) { Integer y = o.get(0).f; } }',
+        'Address',
+      );
+      expect(inDeclaring.occurrences).toEqual([]);
+      expect(inDeclaring.unsafe).toHaveLength(1);
+    });
+
+    it('finds the field in an indexed write `h.f[1] = 2`', () => {
+      const r = run(
+        'public class Holder { List<Integer> f; void m(Holder h) { h.f[1] = 2; } }',
+        'Holder',
+      );
+      expect(r.unsafe).toEqual([]);
+      expect(r.occurrences).toHaveLength(1);
+    });
+  });
+
   describe('indexed and cast receivers (W-25371142 gap #6)', () => {
     const uri = 'file:///test/Idx.cls';
     const target = { name: 'cnt', kind: 'field' };
@@ -206,6 +243,30 @@ describe('findFieldOccurrences', () => {
 
       expect(result.unsafe).toHaveLength(1);
       expect(result.unsafe[0].reason).toContain('receiver-subtype-unprovable');
+    });
+
+    it("stays conservative when the receiver shares the declaring type's simple name", () => {
+      const table = parseSource(
+        `public class GeoTest {
+    private static final String STREET = '1 Main';
+    public void t() {
+        Address address = new Address();
+        address.street = STREET;
+    }
+}`,
+        uri,
+      );
+      const result = findFieldOccurrences(
+        table,
+        uri,
+        target,
+        'ns.Address',
+        false,
+      );
+      expect(
+        result.skipped.filter((x) => x.reason.startsWith('receiver-type')),
+      ).toEqual([]);
+      expect(result.unsafe).toHaveLength(1);
     });
 
     it('defaults to the conservative (extendable) behaviour', () => {

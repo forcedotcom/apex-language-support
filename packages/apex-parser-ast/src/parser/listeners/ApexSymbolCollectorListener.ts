@@ -4448,6 +4448,47 @@ export class ApexSymbolCollectorListener
       const indexedAccess = indexedAccessSemantic(ctx);
       const identifiers = this.extractHeadIdentifierUsages(arrayExpression);
 
+      // `h.items[i]`: the indexed base is a member access. Its member is a field
+      // reference at its OWN token (a write LHS is suppressed in the chain
+      // listeners, so nothing else reports it). A single-hop head also gets the
+      // flagged flat receiver field rename reads positionally; a longer chain
+      // gets none, so field rename declines it as an unprovable receiver.
+      if (isContextType(arrayExpression, DotExpressionContext)) {
+        const member = arrayExpression.anyId?.();
+        if (member) {
+          const memberLocation = this.getLocationForReference(member);
+          const parentContext = this.getCurrentMethodName();
+          const head = identifiers[0];
+          this.symbolTable.addTypeReference(
+            SymbolReferenceFactory.createFieldAccessReference(
+              member.getText(),
+              memberLocation,
+              head?.name ?? '',
+              parentContext,
+            ),
+          );
+          if (
+            head &&
+            isContextType(
+              arrayExpression.expression(),
+              PrimaryExpressionContext,
+            )
+          ) {
+            const flat = SymbolReferenceFactory.createVariableUsageReference(
+              head.name,
+              memberLocation,
+              parentContext,
+              'read',
+            );
+            flat.semanticContext = {
+              ...flat.semanticContext,
+              coLocatedReceiver: true,
+            };
+            this.symbolTable.addTypeReference(flat);
+          }
+        }
+      }
+
       // Create individual VARIABLE_USAGE references for each identifier
       // (NOT ChainedSymbolReference - array access uses individual references)
       for (const [
@@ -4635,10 +4676,16 @@ export class ApexSymbolCollectorListener
       if (typeRef) {
         const extracted = this.extractTypeNameFromTypeRef(typeRef);
         if (extracted) {
+          const forTypeNames = typeRef.typeName_list();
           const paramRef = SymbolReferenceFactory.createParameterTypeReference(
             extracted.fullTypeName,
             extracted.baseLocation,
             this.getCurrentMethodName(),
+            // Per-segment token locations for `Outer.Inner x : ...`
+            // (W-25371142 gap #5).
+            forTypeNames.length > 1
+              ? this.getPreciseLocationsForDottedType(forTypeNames)
+              : undefined,
           );
           this.symbolTable.addTypeReference(paramRef);
         }
@@ -5114,12 +5161,20 @@ export class ApexSymbolCollectorListener
       if (!extracted) continue;
 
       const { fullTypeName, baseLocation } = extracted;
+      const typeNames = typeRef.typeName_list();
+      // Per-segment locations so `implements Outer.IInner` keeps the leaf on
+      // its own token (W-25371142 gap #5).
+      const preciseLocations =
+        typeNames.length > 1
+          ? this.getPreciseLocationsForDottedType(typeNames)
+          : undefined;
 
       const typeRefObj =
         SymbolReferenceFactory.createInterfaceImplementationReference(
           fullTypeName,
           baseLocation,
           parentContext,
+          preciseLocations,
         );
       this.symbolTable.addTypeReference(typeRefObj);
     }
@@ -5150,16 +5205,29 @@ export class ApexSymbolCollectorListener
     try {
       const tr = ctx.typeRef?.();
       if (!tr) return;
-      const typeName = createTypeInfoFromTypeRefUtil(tr).originalTypeString;
-      const location = this.getLocation(tr);
+      // The class literal names the BASE type only. Splitting the whole type
+      // string (`List<Outer.Inner>`) on '.' produced junk chain nodes
+      // (`List<Outer`, `Inner>`); type arguments are references of their own
+      // (enterTypeArguments). Qualified names (`Outer.Inner.class`) get
+      // per-segment token locations (W-25371142 gaps #4/#5).
+      const extracted = this.extractTypeNameFromTypeRef(tr);
+      if (!extracted) return;
+      const typeNames = tr.typeName_list();
       const parentContext = this.getCurrentMethodName();
 
       // Use CLASS_REFERENCE for type literals like TypeName.class
       const classRef = SymbolReferenceFactory.createClassReference(
-        typeName,
-        location,
+        extracted.fullTypeName,
+        extracted.baseLocation,
         parentContext,
+        typeNames.length > 1
+          ? this.getPreciseLocationsForDottedType(typeNames)
+          : undefined,
       );
+      // `Outer.Inner.class`: every segment is a type position.
+      for (const node of classRef.chainNodes ?? []) {
+        node.semanticContext = { ...node.semanticContext, typePosition: true };
+      }
       this.symbolTable.addTypeReference(classRef);
     } catch (e) {
       this.logger.warn(() => `Error capturing typeRefPrimary: ${e}`);

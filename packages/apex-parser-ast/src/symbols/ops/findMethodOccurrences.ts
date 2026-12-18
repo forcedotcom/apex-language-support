@@ -613,7 +613,14 @@ function classifyByType(
     occurrences.push(candidate);
     return;
   }
-  if (declaringTypeIsolated) {
+  const simple = (t: string): string =>
+    t.slice(t.lastIndexOf('.') + 1).toLowerCase();
+  // Only a receiver plainly ANOTHER type counts; one sharing the declaring
+  // type's simple name may be that type spelled differently.
+  if (
+    declaringTypeIsolated &&
+    ![...familySet].some((f) => simple(f) === simple(receiverTypeFqn))
+  ) {
     skipped.push({
       uri: fileUri,
       identifierRange: candidate.identifierRange,
