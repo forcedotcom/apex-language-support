@@ -245,7 +245,9 @@ export const PRODUCTION_WEB_CAPABILITIES: ExtendedServerCapabilities = {
   completionProvider: undefined, // Not ready for production
   referencesProvider: true, // ENABLED: References implementation
   codeActionProvider: undefined,
-  renameProvider: undefined,
+  renameProvider: {
+    prepareProvider: true,
+  }, // ENABLED: Rename Symbol (local, field, method, type)
 
   // Not supported features - not planned for implementation
   signatureHelpProvider: undefined,
@@ -350,10 +352,6 @@ export const DEVELOPMENT_CAPABILITIES: ExtendedServerCapabilities = {
   definitionProvider: true,
   implementationProvider: true,
   referencesProvider: true,
-  // W-23631080: renameLocal validation + prepareRename support. prepareProvider
-  // is now true, and the onPrepareRename handler (LCSAdapter) resolves the
-  // identifier range + placeholder for locals. Later groups (fields/methods/types)
-  // will extend both prepareRename and the rename validation.
   renameProvider: {
     prepareProvider: true,
   },

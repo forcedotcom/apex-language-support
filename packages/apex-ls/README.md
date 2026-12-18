@@ -229,7 +229,7 @@ The language server supports two operational modes (`ServerMode = 'production' |
 
 - **Production Mode**: Conservative feature set
   - Separate capability sets for web and desktop (`PRODUCTION_WEB_CAPABILITIES`, `PRODUCTION_DESKTOP_CAPABILITIES`)
-  - Features that are not production-ready (e.g. completion, diagnostics, rename) are not advertised
+  - Features that are not production-ready (e.g. completion, diagnostics) are not advertised
 
 - **Development Mode**: Full feature set for development workflows
   - Adds completion, diagnostics, rename, implementation, code actions, and custom Apex capabilities
