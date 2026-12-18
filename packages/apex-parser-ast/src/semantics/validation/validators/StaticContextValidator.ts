@@ -297,11 +297,13 @@ export const StaticContextValidator: Validator = {
         }
         return false;
       });
-      const directFieldAccesses = allReferences.filter(
-        (r) => r.context === ReferenceContext.FIELD_ACCESS,
-      );
       const { fieldAccesses: chainFieldAccesses, chainRefByFieldRef } =
         extractFieldAccessesFromChains(allReferences);
+      const directFieldAccesses = allReferences.filter(
+        (reference) =>
+          reference.context === ReferenceContext.FIELD_ACCESS &&
+          !isStandaloneFieldAccessCoveredByChain(reference, chainFieldAccesses),
+      );
       const fieldAccesses = [...directFieldAccesses, ...chainFieldAccesses];
 
       for (const ref of methodCalls) {
@@ -638,4 +640,20 @@ function extractFieldAccessesFromChains(refs: SymbolReference[]): {
     }
   }
   return { fieldAccesses, chainRefByFieldRef };
+}
+
+/** Prefer parser-owned chains over a co-located compatibility leaf reference. */
+function isStandaloneFieldAccessCoveredByChain(
+  reference: SymbolReference,
+  chainFieldAccesses: readonly SymbolReference[],
+): boolean {
+  if (isChainedSymbolReference(reference)) return false;
+  return chainFieldAccesses.some(
+    (chainField) =>
+      chainField.name.toLowerCase() === reference.name.toLowerCase() &&
+      chainField.location.identifierRange.startLine ===
+        reference.location.identifierRange.startLine &&
+      chainField.location.identifierRange.startColumn ===
+        reference.location.identifierRange.startColumn,
+  );
 }
