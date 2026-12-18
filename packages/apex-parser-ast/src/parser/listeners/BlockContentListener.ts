@@ -83,6 +83,7 @@ import {
   isDotExpressionContext,
   isContextType,
 } from '../../utils/contextTypeGuards';
+import { extractHeadIdentifierUsages } from '../utils/extractHeadIdentifierUsages';
 import { HierarchicalReferenceResolver } from '../../types/hierarchicalReference';
 import { inTypeSymbolGroup, isBlockSymbol } from '../../utils/symbolNarrowing';
 import { TypeInfo } from '../../types/typeInfo';
@@ -1089,8 +1090,25 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
     if (objectExpr) {
       const objectIdentifiers =
         this.extractIdentifiersFromExpression(objectExpr);
-      // Do not create VARIABLE_USAGE for the base - it may be a class (SomeClass.STATIC_FIELD)
-      // or variable (obj.field). Field access resolution handles both via the object name
+      // The receiver head may be a class (SomeClass.STATIC_FIELD) or a variable
+      // (obj.field), so it is not a VARIABLE_USAGE. Emit it as a qualifier
+      // reference at its OWN token — the same shape processStandaloneMethodCall
+      // uses for call qualifiers — so declaration-level (public-api) tables
+      // report the head of a field read (W-25371142).
+      if (isContextType(objectExpr, PrimaryExpressionContext)) {
+        const head = extractHeadIdentifierUsages(objectExpr, (c) =>
+          this.getLocationForReference(c),
+        )[0];
+        if (head && head.name !== 'this') {
+          this.symbolTable.addTypeReference(
+            SymbolReferenceFactory.createClassReference(
+              head.name,
+              head.location,
+              parentContext,
+            ),
+          );
+        }
+      }
 
       const objectName = objectIdentifiers[0];
       if (!objectName) return;

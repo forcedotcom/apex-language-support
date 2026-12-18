@@ -201,11 +201,20 @@ export function findFieldOccurrences(
   //     type IS the declaring type). The receiver's declared type cannot be
   //     established from a standalone parse, so we decline (W-23631084 review).
   const chainLeafPos = new Set<string>();
+  // Start positions of METHOD_CALL refs: a chain base that is a method call is
+  // a method-RESULT receiver, never a static type qualifier.
+  const methodCallStartPos = new Set<string>();
   // Assignment chains keep receivers at their own token ranges, not co-located
   // with the field. Index the structural receiver by its single-hop field leaf.
   // Include intermediate read prefixes of assignment chains only. Legacy read
   // chains can represent method/cast results as ambiguous identifiers.
   const chainReceiverByLeafPos = new Map<string, SymbolReference>();
+  // Read-form chains stamp the receiver reference at the receiver's OWN token
+  // (W-25371142), no longer co-located with the field token. Map each chain
+  // leaf to the start key of its base node so receiver / static-qualifier
+  // refs can be looked up at the real receiver position.
+  const chainBaseKeyByLeafKey = new Map<string, string>();
+  const chainNodesByBaseKey = new Map<string, string>();
   const assignmentMemberPos = new Set<string>();
   for (const ref of table.getAllReferences()) {
     const chain = ref.chainNodes;
@@ -231,6 +240,12 @@ export function findFieldOccurrences(
       ) {
         const leafKey = `${lir.startLine}:${lir.startColumn}`;
         chainLeafPos.add(leafKey);
+        const bir = chain[0]?.location?.identifierRange;
+        if (bir && !chainBaseKeyByLeafKey.has(leafKey)) {
+          const baseKeyStr = `${bir.startLine}:${bir.startColumn}`;
+          chainBaseKeyByLeafKey.set(leafKey, baseKeyStr);
+          chainNodesByBaseKey.set(baseKeyStr, chain[0].name);
+        }
         if (chain.length >= 3) multiHopChainLeafPos.add(leafKey);
         else if (
           leaf.access === 'write' ||
@@ -253,6 +268,8 @@ export function findFieldOccurrences(
       ref.name.toLowerCase() === targetLeafLower
     ) {
       fieldAccessStartPos.add(key);
+    } else if (ref.context === ReferenceContext.METHOD_CALL) {
+      methodCallStartPos.add(key);
     } else if (ref.context === ReferenceContext.CLASS_REFERENCE) {
       // A static TYPE qualifier co-located with a field access (see index (f)).
       // `this`/`super` are also emitted as CLASS_REFERENCE but at the RECEIVER
@@ -294,12 +311,30 @@ export function findFieldOccurrences(
     // same-position VARIABLE_USAGE and FIELD_ACCESS co-exist and dedup may
     // surface either as the candidate (W-23631084 re-review P1).
     const startKey = `${candidate.identifierRange.startLine}:${candidate.identifierRange.startColumn}`;
-    const receiverRefs = fieldAccessStartPos.has(startKey)
+    const baseKey = chainBaseKeyByLeafKey.get(startKey);
+    const colocatedReceiverRefs = fieldAccessStartPos.has(startKey)
       ? findColocatedReceiverRefs(
           receiverRefsByStartPos,
           candidate.identifierRange,
         )
       : [];
+    // Read-form receiver sits at its own token; fall back to it when nothing
+    // is co-located with the field token.
+    const receiverRefs =
+      colocatedReceiverRefs.length > 0 ||
+      !baseKey ||
+      baseKey === startKey ||
+      !fieldAccessStartPos.has(startKey)
+        ? colocatedReceiverRefs
+        : (receiverRefsByStartPos.get(baseKey) ?? [])
+            .filter(
+              (r) =>
+                r.name.toLowerCase() ===
+                (chainNodesByBaseKey.get(baseKey) ?? '').toLowerCase(),
+            )
+            // Several listeners stamp the SAME receiver at the same token;
+            // a single position is one receiver, not a chain.
+            .slice(0, 1);
 
     if (receiverRefs.length >= 2 || multiHopChainLeafPos.has(startKey)) {
       // Case 0: CHAINED access (`a.inner.total`). This is the target field
@@ -348,13 +383,30 @@ export function findFieldOccurrences(
       resolveStaticQualifierType(chainReceiver, table, typeSymbols) !== null
         ? chainReceiver
         : undefined;
-    const qualifierRef =
-      chainStaticQualifier ?? staticQualifierByStartPos.get(startKey);
-    const receiverRef = chainReceiver
+    let qualifierRef =
+      chainStaticQualifier ??
+      staticQualifierByStartPos.get(startKey) ??
+      (baseKey && !methodCallStartPos.has(baseKey)
+        ? staticQualifierByStartPos.get(baseKey)
+        : undefined);
+    let receiverRef = chainReceiver
       ? chainReceiverIsIdentifier && !chainStaticQualifier
         ? chainReceiver
         : null
       : (receiverRefs[0] ?? null);
+    // A qualifier that does not resolve to an in-file type (cross-file type)
+    // is classified on the receiver path (subtype-unprovable), exactly like the
+    // VARIABLE_USAGE receiver it was before the receiver moved onto its own
+    // token and was deduplicated into a single CLASS_REFERENCE.
+    if (
+      !receiverRef &&
+      qualifierRef &&
+      !chainStaticQualifier &&
+      resolveStaticQualifierType(qualifierRef, table, typeSymbols) === null
+    ) {
+      receiverRef = qualifierRef;
+      qualifierRef = undefined;
+    }
 
     if (receiverRef) {
       // Case 1: Qualified field access (`receiver.field`).

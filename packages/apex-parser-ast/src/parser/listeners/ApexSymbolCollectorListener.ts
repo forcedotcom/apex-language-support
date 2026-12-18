@@ -148,6 +148,10 @@ import {
 } from '../../semantics/modifiers/index';
 import { IdentifierValidator } from '../../semantics/validation/IdentifierValidator';
 import { doesSignatureMatch } from '../../semantics/validation/utils/methodSignatureUtils';
+import {
+  extractHeadIdentifierUsages,
+  type HeadIdentifierUsage,
+} from '../utils/extractHeadIdentifierUsages';
 import { localizeTyped } from '../../i18n/messageInstance';
 import { ErrorCodes } from '../../generated/ErrorCodes';
 import {
@@ -4418,6 +4422,13 @@ export class ApexSymbolCollectorListener
     return [];
   }
 
+  /** Head-identifier usages with own token locations (W-25371142 gap #2). */
+  private extractHeadIdentifierUsages(expr: unknown): HeadIdentifierUsage[] {
+    return extractHeadIdentifierUsages(expr, (c) =>
+      this.getLocationForReference(c),
+    );
+  }
+
   /**
    * Capture array expression references
    * This captures array access like "myArray[index]"
@@ -4427,17 +4438,19 @@ export class ApexSymbolCollectorListener
     const arrayExpression = ctx.expression(0);
     if (arrayExpression) {
       const indexedAccess = indexedAccessSemantic(ctx);
-      const identifiers =
-        this.extractIdentifiersFromExpression(arrayExpression);
+      const identifiers = this.extractHeadIdentifierUsages(arrayExpression);
 
       // Create individual VARIABLE_USAGE references for each identifier
       // (NOT ChainedSymbolReference - array access uses individual references)
-      for (const [index, identifier] of identifiers.entries()) {
+      for (const [
+        index,
+        { name: identifier, location: ownLocation },
+      ] of identifiers.entries()) {
         const receiverRange = indexedAccess?.receiverRange;
         const location =
           index === 0 && receiverRange
             ? { symbolRange: receiverRange, identifierRange: receiverRange }
-            : this.getLocation(arrayExpression);
+            : ownLocation;
         const parentContext = this.getCurrentMethodName();
 
         const reference = SymbolReferenceFactory.createVariableUsageReference(
@@ -4460,11 +4473,10 @@ export class ApexSymbolCollectorListener
     const indexExpression = ctx.expression(1);
     if (indexExpression) {
       const indexIdentifiers =
-        this.extractIdentifiersFromExpression(indexExpression);
+        this.extractHeadIdentifierUsages(indexExpression);
 
       // Create VARIABLE_USAGE references for index variables (e.g., arr[i])
-      for (const identifier of indexIdentifiers) {
-        const location = this.getLocation(indexExpression);
+      for (const { name: identifier, location } of indexIdentifiers) {
         const parentContext = this.getCurrentMethodName();
 
         const reference = SymbolReferenceFactory.createVariableUsageReference(
@@ -4505,11 +4517,10 @@ export class ApexSymbolCollectorListener
     const expression = ctx.expression();
     if (expression) {
       // Extract identifiers from the expression (handles all complexity)
-      const identifiers = this.extractIdentifiersFromExpression(expression);
+      const identifiers = this.extractHeadIdentifierUsages(expression);
 
       // Create VARIABLE_USAGE references for each identifier found
-      for (const identifier of identifiers) {
-        const location = this.getLocation(expression);
+      for (const { name: identifier, location } of identifiers) {
         const parentContext = this.getCurrentMethodName();
 
         const reference = SymbolReferenceFactory.createVariableUsageReference(
@@ -4661,9 +4672,8 @@ export class ApexSymbolCollectorListener
       if (expr) {
         // Extract identifiers to handle array expressions correctly
         // For array expressions like "arr[0]", extractIdentifiersFromExpression returns ["arr"]
-        const identifiers = this.extractIdentifiersFromExpression(expr);
-        for (const identifier of identifiers) {
-          const location = this.getLocation(expr);
+        const identifiers = this.extractHeadIdentifierUsages(expr);
+        for (const { name: identifier, location } of identifiers) {
           const parentContext = this.getCurrentMethodName();
           const usageRef = SymbolReferenceFactory.createVariableUsageReference(
             identifier,
@@ -7404,11 +7414,15 @@ export class ApexSymbolCollectorListener
         endLine: fullLocation.symbolRange.startLine,
         endColumn: fullLocation.symbolRange.startColumn + baseLength,
       },
+      // The dot-expression's identifierRange points at the MEMBER token
+      // (`name` in `other.name`); the receiver always begins at the start of
+      // the whole dot expression (symbolRange), so anchor the identifier
+      // range there, not at the member. W-25371142.
       identifierRange: {
-        startLine: fullLocation.identifierRange.startLine,
-        startColumn: fullLocation.identifierRange.startColumn,
-        endLine: fullLocation.identifierRange.startLine,
-        endColumn: fullLocation.identifierRange.startColumn + baseLength,
+        startLine: fullLocation.symbolRange.startLine,
+        startColumn: fullLocation.symbolRange.startColumn,
+        endLine: fullLocation.symbolRange.startLine,
+        endColumn: fullLocation.symbolRange.startColumn + baseLength,
       },
     };
   }

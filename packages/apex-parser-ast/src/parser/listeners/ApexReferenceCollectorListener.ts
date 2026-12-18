@@ -57,6 +57,7 @@ import {
   constructorInvocationSemantic,
   indexedAccessSemantic,
 } from '../../utils/contextTypeGuards';
+import { extractHeadIdentifierUsages } from '../utils/extractHeadIdentifierUsages';
 import { HierarchicalReferenceResolver } from '../../types/hierarchicalReference';
 
 interface ChainScope {
@@ -2659,15 +2660,16 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
             : (expressions ?? null);
 
         if (leftExpression) {
-          const qualifier = this.extractQualifierFromExpression(leftExpression);
-          if (!qualifier) return;
-          const qualifierLocation = this.getLocation(
-            leftExpression as unknown as ParserRuleContext,
-          );
+          // Receiver head only, at its own token (never the method name, never
+          // the whole-expression range). W-25371142 gap #2.
+          const head = extractHeadIdentifierUsages(leftExpression, (c) =>
+            this.getLocationForReference(c),
+          )[0];
+          if (!head) return;
 
           const varRef = SymbolReferenceFactory.createVariableUsageReference(
-            qualifier,
-            qualifierLocation,
+            head.name,
+            head.location,
             parentContext,
           );
           this.symbolTable.addTypeReference(varRef);
@@ -3145,12 +3147,14 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
   ): SymbolLocation {
     return {
       symbolRange: startLocation.symbolRange,
+      // Receiver starts at the dot expression's start, not at the member
+      // token the dot expression's identifierRange points at. W-25371142.
       identifierRange: {
-        startLine: startLocation.identifierRange.startLine,
-        startColumn: startLocation.identifierRange.startColumn,
-        endLine: startLocation.identifierRange.startLine,
+        startLine: startLocation.symbolRange.startLine,
+        startColumn: startLocation.symbolRange.startColumn,
+        endLine: startLocation.symbolRange.startLine,
         endColumn:
-          startLocation.identifierRange.startColumn + baseExpression.length,
+          startLocation.symbolRange.startColumn + baseExpression.length,
       },
     };
   }
