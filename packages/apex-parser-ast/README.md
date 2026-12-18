@@ -299,6 +299,12 @@ The package provides a comprehensive **2-tier semantic validation system** that 
 - **TIER 1 (IMMEDIATE)**: Fast validations that run on every keystroke (PublishDiagnostics). Must complete in <500ms and operate on same-file data only.
 - **TIER 2 (THOROUGH)**: Comprehensive validations that run on save or explicit request (Pull Diagnostics). Can take 2-5 seconds and may load missing artifacts for cross-file analysis.
 
+In LSP diagnostic processing, these tiers require a syntax-complete parser
+snapshot. ANTLR recovery may preserve symbols for editor features after syntax
+errors, but the language server returns parser diagnostics only and does not
+enrich, resolve across files, or run semantic validators until a later
+error-free parse.
+
 ### Architecture
 
 - **`ValidatorRegistry`**: Central registry with Effect-based execution
@@ -358,7 +364,10 @@ errors.push({
 
 ### Sequence Diagram: Document Open → 2-Tier Semantic Validation
 
-The following sequence diagram illustrates the complete flow from client opening a document through 2-tier semantic validation with queue-based processing and layered enrichment:
+The following sequence diagram illustrates the complete flow for a
+syntax-complete document from client opening through 2-tier semantic validation
+with queue-based processing and layered enrichment. Syntax-incomplete documents
+stop after returning parser diagnostics.
 
 ```mermaid
 sequenceDiagram

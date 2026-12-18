@@ -48,6 +48,9 @@ graph revision (when complete), completeness, and any known prerequisite state.
 - Parser diagnostics remain available while semantic enrichment is pending.
 - A result is marked `parser`, `partial`, `complete`, or `blocked`; incomplete
   results are never treated as complete semantic diagnostics.
+- A syntax-incomplete parse remains parser-only: its recovered symbols can
+  support editor mechanics, but diagnostics skip semantic validation,
+  enrichment, and cross-file resolution until a later error-free parse.
 - Cached semantic diagnostics are reused only when both the document version and
   semantic graph revision match the current request.
 - Every newer document version invalidates both parser and semantic diagnostics.
@@ -82,6 +85,11 @@ The document state cache (`DocumentStateCache`) holds up to 100 documents by def
 ## Request Prerequisite Orchestration
 
 The `PrerequisiteOrchestrationService` ensures all LSP requests have the required symbol enrichment level before processing.
+
+Syntax-incomplete symbol tables are an exception. ANTLR recovery can retain
+useful declarations, but cannot establish a complete semantic model, so the
+service does not promote those tables through enrichment or cross-file
+resolution.
 
 ### Detail Levels
 

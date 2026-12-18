@@ -612,6 +612,43 @@ describe('PrerequisiteOrchestrationService', () => {
     expect(secondResult).toBe(false);
   });
 
+  it('skips semantic prerequisites for a syntax-incomplete table', async () => {
+    getDocumentStateCache().set(uri, {
+      documentVersion: 1,
+      timestamp: Date.now(),
+      documentLength: 10,
+      symbolsIndexed: true,
+      symbolCollectionLevel: 'private',
+      enrichmentFailed: false,
+    });
+    const symbolManager = {
+      getDetailLevelForFile: vi.fn().mockReturnValue('private'),
+      getSymbolTableForFile: vi.fn().mockReturnValue({
+        getMetadata: vi.fn().mockReturnValue({
+          parseCompleteness: 'incomplete',
+        }),
+      }),
+      resolveCrossFileReferencesForFile: vi.fn(),
+    };
+    const layerEnrichmentService = {
+      enrichFiles: vi.fn(),
+    };
+    const service = new PrerequisiteOrchestrationService(
+      logger,
+      symbolManager as never,
+      layerEnrichmentService as never,
+    );
+
+    await expect(
+      service.runPrerequisitesForLspRequestType('diagnostics', uri),
+    ).resolves.toBe(false);
+
+    expect(layerEnrichmentService.enrichFiles).not.toHaveBeenCalled();
+    expect(
+      symbolManager.resolveCrossFileReferencesForFile,
+    ).not.toHaveBeenCalled();
+  });
+
   it('retries diagnostics at the same version after an owner write-back rejection', async () => {
     const symbolManager = {
       getDetailLevelForFile: vi.fn().mockReturnValue('private'),

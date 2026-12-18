@@ -107,6 +107,13 @@ Semantic diagnostics are returned from cache only when both the document version
 
 This preserves immediately useful parser diagnostics while preventing them from being represented as complete semantic results. It also prevents an unchanged source from reusing a result calculated from obsolete semantic state.
 
+A parser snapshot with syntax errors is explicitly syntax-incomplete. Although
+parser recovery can retain useful symbol information for editor features, pull
+diagnostics return only its parser diagnostics, record a `partial` state blocked
+on semantic prerequisites, and do not queue enrichment, cross-file resolution,
+or semantic validation. That uncertainty remains until an error-free reparse
+replaces the snapshot.
+
 ### 5. Readiness is deterministic in workers and local diagnostics await parser state by event
 
 The data owner has per-URI, per-version readiness latches. They distinguish current, stale, timeout, and no-pending-compile outcomes:
@@ -168,6 +175,8 @@ stateDiagram-v2
 - diagnostics were calculated against the relevant current semantic graph revision;
 - no known prerequisite that can affect this document remains outstanding;
 - when those conditions cannot be satisfied, the result is explicitly marked parser-only, partial, or blocked rather than represented as complete.
+- a syntax-incomplete parse is parser-only and cannot be promoted through
+  semantic enrichment or validation.
 
 This model must remain parser-owned. Source text may be transported to the parser and used for ranges, but no raw-text fallback may infer symbols, dependencies, or semantic diagnostic facts.
 

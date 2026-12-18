@@ -208,6 +208,55 @@ describe('DiagnosticProcessingService', () => {
       ]).toContain(syntaxDiagnostics[0].code);
     });
 
+    it('returns parser diagnostics without semantic validation for syntax-incomplete code', async () => {
+      const uri = 'file:///SyntaxIncomplete.cls';
+      const document = TextDocument.create(
+        uri,
+        'apex',
+        1,
+        'public class SyntaxIncomplete { public void broken( { }',
+      );
+      mockStorage.getDocument.mockResolvedValue(document);
+      const runSemanticValidators = vi.spyOn(
+        service as any,
+        'runSemanticValidators',
+      );
+
+      const diagnostics = await service.processDiagnostic(
+        { textDocument: { uri } },
+        { queuePrerequisiteEnrichment: false },
+      );
+
+      expect(diagnostics).not.toEqual([]);
+      expect(runSemanticValidators).not.toHaveBeenCalled();
+    });
+
+    it('keeps a syntax-incomplete 10k-LOC document parser-only', async () => {
+      const uri = 'file:///BrokenHugeService.cls';
+      const source = readFileSync(
+        join(
+          __dirname,
+          '../../../apex-parser-ast/test/fixtures/performance/large-files/BrokenHugeService.cls',
+        ),
+        'utf8',
+      );
+      mockStorage.getDocument.mockResolvedValue(
+        TextDocument.create(uri, 'apex', 1, source),
+      );
+      const runSemanticValidators = vi.spyOn(
+        service as any,
+        'runSemanticValidators',
+      );
+
+      const diagnostics = await service.processDiagnostic(
+        { textDocument: { uri } },
+        { queuePrerequisiteEnrichment: false },
+      );
+
+      expect(diagnostics).not.toEqual([]);
+      expect(runSemanticValidators).not.toHaveBeenCalled();
+    });
+
     it('should preserve parser-owned semantic diagnostic details', async () => {
       const source = [
         'public class InvalidListInitializer {',

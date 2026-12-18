@@ -275,6 +275,21 @@ export class PrerequisiteOrchestrationService {
     );
     const symbolTable = await this.symbolManager.getSymbolTableForFile(fileUri);
 
+    // ANTLR error recovery can retain useful public declarations, but it cannot
+    // prove that the recovered tree represents the complete source. Do not spend
+    // time promoting that partial state to full symbols or resolving it across
+    // files: consumers must retain the parser-owned uncertainty instead.
+    if (
+      typeof symbolTable?.getMetadata === 'function' &&
+      symbolTable.getMetadata().parseCompleteness === 'incomplete'
+    ) {
+      this.logger.debug(
+        () =>
+          `Skipping semantic prerequisites for syntax-incomplete file ${fileUri}`,
+      );
+      return false;
+    }
+
     // Determine what needs to be done.
     // Skip enrichment when a previous attempt failed (e.g. missing superclass); the failure flag
     // is cleared automatically when the document version changes (file is modified/reopened).
