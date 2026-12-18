@@ -360,12 +360,6 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         // Return parser diagnostics from the existing snapshot immediately.
         // Semantic diagnostics are calculated after background enrichment and
         // delivered by the subsequent workspace/diagnostic/refresh pull.
-        if (
-          options.queuePrerequisiteEnrichment !== false &&
-          this.prerequisiteOrchestrationService
-        ) {
-          this.queuePrerequisiteEnrichment(params.textDocument.uri);
-        }
         // Graph analysis remains available through dependency/dependent actions
         // and the graph surface. It is advisory rather than a source-correctness
         // problem, so pull diagnostics contain only parser and validator results.
@@ -416,6 +410,35 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         const cachedTable = await this.symbolManager.getSymbolTableForFile(
           params.textDocument.uri,
         );
+
+        // Parser recovery preserves as much symbol information as possible for
+        // editor features, but a syntax-incomplete table cannot support sound
+        // semantic validation or enrichment. Return its parser diagnostics and
+        // leave the semantic state explicitly incomplete until the document is
+        // reparsed without syntax errors.
+        if (cachedTable?.getMetadata().parseCompleteness === 'incomplete') {
+          parseCache.recordDiagnosticState(
+            document.uri,
+            {
+              sourceVersion: document.version,
+              completeness: 'partial',
+              invalidationReason: 'prerequisite-blocked',
+              outstandingPrerequisites: [
+                'symbol-enrichment',
+                'cross-file-resolution',
+              ],
+            },
+            cachedDiagnostics,
+          );
+          return cachedDiagnostics;
+        }
+
+        if (
+          options.queuePrerequisiteEnrichment !== false &&
+          this.prerequisiteOrchestrationService
+        ) {
+          this.queuePrerequisiteEnrichment(params.textDocument.uri);
+        }
 
         // Let the per-validator prerequisite system (ValidatorRegistry.checkValidatorPrerequisites)
         // decide what runs. It already gates on symbol collection, references, and cross-file resolution.
@@ -630,6 +653,13 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         },
         diagnostics,
       );
+
+      // Keep syntax diagnostics responsive, but do not turn a recovered parse
+      // into a full semantic snapshot. The symbol manager receives the parser's
+      // syntax-error signal and stamps this table as incomplete.
+      if (hasSyntaxErrors) {
+        return diagnostics;
+      }
 
       // Preserve immediate parser diagnostics. Full semantic diagnostics are
       // produced after the background prerequisite triggers a refresh pull.
