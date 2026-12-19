@@ -1037,6 +1037,6 @@
     "process": "^0.11.10",
     "stream-browserify": "^3.0.0",
     "util": "^0.12.5",
-    "vitest": "5.0.1"
+    "vitest": "5.1.2"
   }
 }
