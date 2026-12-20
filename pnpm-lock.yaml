@@ -349,8 +349,8 @@ importers:
   packages/apex-ls:
     dependencies:
       '@effect/platform-browser':
-        specifier: ^4.2.0
-        version: 4.2.0(effect@4.2.0)
+        specifier: ^4.2.1
+        version: 4.2.1(effect@4.2.0)
       '@effect/platform-node':
         specifier: ^4.2.1
         version: 4.2.1(effect@4.2.0)(redis@6.4.0(@opentelemetry/api@1.10.0))
@@ -1012,10 +1012,10 @@ packages:
       '@opentelemetry/sdk-trace':
         optional: true
 
-  '@effect/platform-browser@4.2.0':
-    resolution: {integrity: sha512-9rU28t5eEv7tJR+NMIZc6NlrCTtflaKtK2Jnfffkz7LU10Z0ZSI204q3O4R8lyLjRl3OmIyz7g+xXSoM1TcglQ==}
+  '@effect/platform-browser@4.2.1':
+    resolution: {integrity: sha512-fb/98o5bprBBYPA1QmsQs8Ce4r/A0Atlz7p7Z2LqtJ8ZRqAMicGQWzgXOuV6y8Rt9hP8pE1NNanHbYhzBNRRbw==}
     peerDependencies:
-      effect: ^4.2.0
+      effect: ^4.2.1
 
   '@effect/platform-node-shared@4.2.1':
     resolution: {integrity: sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ==}
@@ -6976,7 +6976,7 @@ snapshots:
       '@opentelemetry/sdk-metrics': 3.1.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-trace': 3.1.2(@opentelemetry/api@1.10.0)
 
-  '@effect/platform-browser@4.2.0(effect@4.2.0)':
+  '@effect/platform-browser@4.2.1(effect@4.2.0)':
     dependencies:
       effect: 4.2.0
 
