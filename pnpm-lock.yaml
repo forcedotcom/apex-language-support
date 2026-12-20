@@ -489,8 +489,8 @@ importers:
   packages/apex-lsp-shared:
     dependencies:
       '@effect/opentelemetry':
-        specifier: ^4.2.0
-        version: 4.2.0(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.0)
+        specifier: ^4.2.1
+        version: 4.2.1(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.0)
       '@opentelemetry/api':
         specifier: ^1.10.0
         version: 1.10.0
@@ -582,8 +582,8 @@ importers:
         version: 1.5.0
     devDependencies:
       '@effect/opentelemetry':
-        specifier: ^4.2.0
-        version: 4.2.0(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.0)
+        specifier: ^4.2.1
+        version: 4.2.1(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.0)
       '@esbuild-plugins/node-globals-polyfill':
         specifier: ^0.2.3
         version: 0.2.3(esbuild@0.28.2)
@@ -989,8 +989,8 @@ packages:
       '@opentelemetry/sdk-trace-web':
         optional: true
 
-  '@effect/opentelemetry@4.2.0':
-    resolution: {integrity: sha512-Yz3lUZntQCUDjXbbZpR4T//2YsvAuViZ/w6JMZcnXcrfkroFzTOTUZ4EcPUFbmygv1yLmkSc87LdqGZRezP4WA==}
+  '@effect/opentelemetry@4.2.1':
+    resolution: {integrity: sha512-BGFDMK3qyHrmnWhxMsE/+96ugBVYXHTUCITF5EE2FZgSb6lHMoDN2PNTGJ5EJ6xdVVIi4dIYlxhgeAEZ5RbXdA==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
       '@opentelemetry/api': '>=1.10.0 <2.0.0'
@@ -999,7 +999,7 @@ packages:
       '@opentelemetry/sdk-metrics': '>=3.0.0 <4.0.0'
       '@opentelemetry/sdk-trace': '>=3.0.0 <4.0.0'
       '@opentelemetry/semantic-conventions': '>=1.33.0 <2.0.0'
-      effect: ^4.2.0
+      effect: ^4.2.1
     peerDependenciesMeta:
       '@opentelemetry/api':
         optional: true
@@ -6965,7 +6965,7 @@ snapshots:
       '@opentelemetry/resources': 2.12.0(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-trace-base': 2.12.0(@opentelemetry/api@1.10.0)
 
-  '@effect/opentelemetry@4.2.0(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.0)':
+  '@effect/opentelemetry@4.2.1(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.0)':
     dependencies:
       '@opentelemetry/semantic-conventions': 1.43.0
       effect: 4.2.0
