@@ -47,13 +47,17 @@ describe('Large clean-file reference resolution benchmarks', () => {
   it(
     'benchmarks HugeService same-file reference resolution',
     async ({ bench }) => {
-      await bench('HugeService same-file resolution', {}, () => {
-        const table = collectReferences();
-        new ApexReferenceResolver().resolveSameFileReferences(
-          table,
-          fixtureUrl.toString(),
-        );
-      }).run(benchmarkOptions);
+      await bench(
+        'HugeService same-file compilation and resolution',
+        {},
+        () => {
+          const table = collectReferences();
+          new ApexReferenceResolver().resolveSameFileReferences(
+            table,
+            fixtureUrl.toString(),
+          );
+        },
+      ).run(benchmarkOptions);
     },
     benchmarkOptions.time + benchmarkOptions.warmupTime + 60_000,
   );

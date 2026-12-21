@@ -76,6 +76,77 @@ describe('FullSymbolCollectorListener - Assignment Reference Capture', () => {
     });
   });
 
+  describe('same-file reference resolution', () => {
+    it('does not bind a chain head to a differently cased field', () => {
+      const listener = new ApexSymbolCollectorListener(undefined, 'full');
+      compilerService.compile(
+        [
+          'public class Outer {',
+          '  Integer helper;',
+          '  class Helper { static void run() {} }',
+          '  void execute() { Helper.run(); }',
+          '}',
+        ].join('\n'),
+        'Outer.cls',
+        listener,
+        { collectReferences: true, resolveReferences: false },
+      );
+      const table = listener.getResult();
+      new ApexReferenceResolver().resolveSameFileReferences(table);
+
+      const helperClass = table
+        .getAllSymbols()
+        .find((symbol) => symbol.name === 'Helper' && symbol.kind === 'class');
+      const chainHead = table
+        .getAllReferences()
+        .flatMap((reference) =>
+          isChainedSymbolReference(reference)
+            ? (reference.chainNodes ?? [])
+            : [],
+        )
+        .find(
+          (reference) =>
+            reference.name === 'Helper' &&
+            reference.location.identifierRange.startLine === 4,
+        );
+
+      expect(chainHead?.resolvedSymbolId).toBe(helperClass?.id);
+    });
+
+    it('resolves a method on a qualified same-file variable type', () => {
+      const listener = new ApexSymbolCollectorListener(undefined, 'full');
+      compilerService.compile(
+        [
+          'public class Outer {',
+          '  class Inner { void go() {} }',
+          '  void execute() {',
+          '    Outer.Inner value = new Outer.Inner();',
+          '    value.go();',
+          '  }',
+          '}',
+        ].join('\n'),
+        'Outer.cls',
+        listener,
+        { collectReferences: true, resolveReferences: false },
+      );
+      const table = listener.getResult();
+      new ApexReferenceResolver().resolveSameFileReferences(table);
+
+      const goMethod = table
+        .getAllSymbols()
+        .find((symbol) => symbol.name === 'go' && symbol.kind === 'method');
+      const chainedCall = table
+        .getAllReferences()
+        .find(
+          (reference) =>
+            isChainedSymbolReference(reference) &&
+            reference.name === 'value.go',
+        );
+
+      expect(chainedCall?.resolvedSymbolId).toBe(goMethod?.id);
+    });
+  });
+
   describe('compound assignments', () => {
     it('should capture LHS as readwrite and RHS as read for "a += b"', () => {
       const sourceCode = `

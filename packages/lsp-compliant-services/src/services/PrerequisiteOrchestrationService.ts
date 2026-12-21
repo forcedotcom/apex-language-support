@@ -274,14 +274,19 @@ export class PrerequisiteOrchestrationService {
       cachedSymbolCollectionLevel,
     );
     const symbolTable = await this.symbolManager.getSymbolTableForFile(fileUri);
+    const symbolTableMetadata = symbolTable?.getMetadata();
 
-    // ANTLR error recovery can retain useful public declarations, but it cannot
-    // prove that the recovered tree represents the complete source. Do not spend
-    // time promoting that partial state to full symbols or resolving it across
-    // files: consumers must retain the parser-owned uncertainty instead.
+    const cachedDocumentVersion =
+      getDocumentStateCache().getCurrentState(fileUri)?.documentVersion;
+
+    // Diagnostics must not promote a recovered parser snapshot to semantic
+    // validation. Other editor features can still enrich its useful declarations.
+    // A table from an older document version cannot describe the current parser
+    // snapshot, so it must not block the current version's prerequisites.
     if (
-      typeof symbolTable?.getMetadata === 'function' &&
-      symbolTable.getMetadata().parseCompleteness === 'incomplete'
+      requestType === 'diagnostics' &&
+      symbolTableMetadata?.documentVersion === cachedDocumentVersion &&
+      symbolTableMetadata?.parseCompleteness === 'incomplete'
     ) {
       this.logger.debug(
         () =>

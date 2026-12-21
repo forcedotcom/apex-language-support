@@ -28,6 +28,7 @@ import { isStandardLibraryTypeInfo } from '../../types/typeInfo';
 interface SameFileSymbolIndex {
   readonly symbolsById: Map<string, ApexSymbol>;
   readonly symbolsByName: Map<string, ApexSymbol[]>;
+  readonly symbolsByExactName: Map<string, ApexSymbol[]>;
   readonly symbolsByParentId: Map<string | null, ApexSymbol[]>;
   readonly symbolsByDeclarationLine: Map<number, ApexSymbol[]>;
   readonly scopesByLine: Map<number, ScopeSymbol[]>;
@@ -236,7 +237,7 @@ export class ApexReferenceResolver {
 
     // Check if this name resolves to a class in the current symbol table
     const classCandidates = (
-      index.symbolsByName.get(symbolNameKey(ref.name)) ?? []
+      index.symbolsByExactName.get(ref.name) ?? []
     ).filter(
       (symbol) =>
         symbol.kind === SymbolKind.Class ||
@@ -363,7 +364,7 @@ export class ApexReferenceResolver {
 
       case ReferenceContext.TRIGGER_TARGET_SOBJECT:
         return (
-          (index.symbolsByName.get(symbolNameKey(ref.name)) ?? []).find(
+          (index.symbolsByExactName.get(ref.name) ?? []).find(
             (symbol) => symbol.kind === SymbolKind.SObject,
           ) ?? null
         );
@@ -463,9 +464,7 @@ export class ApexReferenceResolver {
       }
     }
 
-    const allMethods = (
-      index.symbolsByName.get(symbolNameKey(ref.name)) ?? []
-    ).filter(
+    const allMethods = (index.symbolsByExactName.get(ref.name) ?? []).filter(
       (s) => s.kind === SymbolKind.Method || s.kind === SymbolKind.Constructor,
     );
     return allMethods.length > 0 ? allMethods[0] : null;
@@ -512,9 +511,7 @@ export class ApexReferenceResolver {
     ref: SymbolReference,
     index: SameFileSymbolIndex,
   ): ApexSymbol | null {
-    const classSymbol = (
-      index.symbolsByName.get(symbolNameKey(ref.name)) ?? []
-    ).find(
+    const classSymbol = (index.symbolsByExactName.get(ref.name) ?? []).find(
       (s) =>
         s.kind === SymbolKind.Class ||
         s.kind === SymbolKind.Interface ||
@@ -540,7 +537,7 @@ export class ApexReferenceResolver {
     index: SameFileSymbolIndex,
   ): ApexSymbol | null {
     return (
-      (index.symbolsByName.get(symbolNameKey(ref.name)) ?? []).find(
+      (index.symbolsByExactName.get(ref.name) ?? []).find(
         (s) =>
           s.kind === SymbolKind.Class ||
           s.kind === SymbolKind.Interface ||
@@ -614,12 +611,7 @@ export class ApexReferenceResolver {
 
       let firstNodeSymbol = requiresType
         ? null
-        : this.resolveVariableUsage(
-            firstNode,
-            nodeContainingScope,
-            nodeScopeHierarchy,
-            index,
-          );
+        : this.lookup(firstNode.name, nodeContainingScope, index);
       if (
         firstNodeSymbol &&
         (firstNodeSymbol.kind === SymbolKind.Variable ||
@@ -638,12 +630,11 @@ export class ApexReferenceResolver {
         if (
           variableType &&
           lastNode.context === ReferenceContext.METHOD_CALL &&
-          !variableType.namespace &&
           !isStandardLibraryTypeInfo(variableType)
         ) {
           const typeName = variableType.name;
           const typeSymbol = (
-            index.symbolsByName.get(symbolNameKey(typeName)) ?? []
+            index.symbolsByExactName.get(typeName) ?? []
           ).find(
             (s) =>
               s.kind === SymbolKind.Class || s.kind === SymbolKind.Interface,
@@ -771,10 +762,9 @@ export class ApexReferenceResolver {
           ? nodeScopeHierarchy[nodeScopeHierarchy.length - 1]
           : null;
 
-      const variableSymbol = this.resolveVariableUsage(
-        ref.chainNodes[0],
+      const variableSymbol = this.lookup(
+        ref.chainNodes[0].name,
         nodeContainingScope,
-        nodeScopeHierarchy,
         index,
       );
       if (
@@ -856,6 +846,7 @@ export class ApexReferenceResolver {
   ): SameFileSymbolIndex {
     const symbolsById = new Map<string, ApexSymbol>();
     const symbolsByName = new Map<string, ApexSymbol[]>();
+    const symbolsByExactName = new Map<string, ApexSymbol[]>();
     const symbolsByParentId = new Map<string | null, ApexSymbol[]>();
     const symbolsByDeclarationLine = new Map<number, ApexSymbol[]>();
     const scopesByLine = new Map<number, ScopeSymbol[]>();
@@ -877,6 +868,7 @@ export class ApexReferenceResolver {
     for (const symbol of symbolTable.getAllSymbols()) {
       symbolsById.set(symbol.id, symbol);
       addToIndex(symbolsByName, symbolNameKey(symbol.name), symbol);
+      addToIndex(symbolsByExactName, symbol.name, symbol);
       addToIndex(symbolsByParentId, symbol.parentId ?? null, symbol);
       addToIndex(
         symbolsByDeclarationLine,
@@ -903,6 +895,7 @@ export class ApexReferenceResolver {
     return {
       symbolsById,
       symbolsByName,
+      symbolsByExactName,
       symbolsByParentId,
       symbolsByDeclarationLine,
       scopesByLine,
@@ -914,44 +907,59 @@ export class ApexReferenceResolver {
     position: { line: number; character: number },
     index: SameFileSymbolIndex,
   ): ScopeSymbol[] {
-    const containingScopes = (index.scopesByLine.get(position.line) ?? [])
-      .filter((scope) => {
-        const range = scope.location.symbolRange;
-        const afterStart =
-          position.line > range.startLine ||
-          (position.line === range.startLine &&
-            position.character >= range.startColumn);
-        const beforeEnd =
-          position.line < range.endLine ||
-          (position.line === range.endLine &&
-            position.character <= range.endColumn);
-        return afterStart && beforeEnd;
-      })
-      .sort((a, b) => {
-        const aRange = a.location.symbolRange;
-        const bRange = b.location.symbolRange;
-        return (
-          aRange.startLine - bRange.startLine ||
-          aRange.startColumn - bRange.startColumn ||
-          bRange.endLine - aRange.endLine ||
-          bRange.endColumn - aRange.endColumn
-        );
-      });
+    const containingScopes = (
+      index.scopesByLine.get(position.line) ?? []
+    ).filter((scope) => {
+      const range = scope.location.symbolRange;
+      const afterStart =
+        position.line > range.startLine ||
+        (position.line === range.startLine &&
+          position.character >= range.startColumn);
+      const beforeEnd =
+        position.line < range.endLine ||
+        (position.line === range.endLine &&
+          position.character <= range.endColumn);
+      return afterStart && beforeEnd;
+    });
+    const containingBlock = containingScopes.reduce<ScopeSymbol | undefined>(
+      (smallest, current) => {
+        if (!smallest) return current;
+        const smallestRange = smallest.location.symbolRange;
+        const currentRange = current.location.symbolRange;
+        const smallestSize =
+          (smallestRange.endLine - smallestRange.startLine) * 1000 +
+          (smallestRange.endColumn - smallestRange.startColumn);
+        const currentSize =
+          (currentRange.endLine - currentRange.startLine) * 1000 +
+          (currentRange.endColumn - currentRange.startColumn);
+        return currentSize < smallestSize ? current : smallest;
+      },
+      undefined,
+    );
 
-    return containingScopes;
+    const hierarchy: ScopeSymbol[] = [];
+    let current: ApexSymbol | undefined = containingBlock;
+    while (current) {
+      if (isBlockSymbol(current)) {
+        hierarchy.unshift(current);
+      }
+      current = current.parentId
+        ? index.symbolsById.get(current.parentId)
+        : undefined;
+    }
+    return hierarchy;
   }
 
-  /** Equivalent to SymbolTable.lookup, backed by the per-pass indexes. */
+  /** SymbolTable.lookup semantics, backed by per-pass indexes. */
   private lookup(
     name: string,
     startingScope: ScopeSymbol | null,
     index: SameFileSymbolIndex,
   ): ApexSymbol | null {
-    const nameKey = symbolNameKey(name);
     let scope = startingScope;
     while (scope) {
       const match = (index.symbolsByParentId.get(scope.id) ?? []).find(
-        (symbol) => symbolNameKey(symbol.name) === nameKey,
+        (symbol) => symbol.name === name,
       );
       if (match) {
         return match;
@@ -962,7 +970,7 @@ export class ApexReferenceResolver {
       scope = parent && isBlockSymbol(parent) ? parent : null;
     }
     const root = (index.symbolsByParentId.get(null) ?? []).find(
-      (symbol) => symbolNameKey(symbol.name) === nameKey,
+      (symbol) => symbol.name === name,
     );
     if (root) {
       return root;
@@ -974,7 +982,7 @@ export class ApexReferenceResolver {
       ).filter((symbol): symbol is ScopeSymbol => isBlockSymbol(symbol));
       for (const child of children) {
         const childMatch = (index.symbolsByParentId.get(child.id) ?? []).find(
-          (symbol) => symbolNameKey(symbol.name) === nameKey,
+          (symbol) => symbol.name === name,
         );
         if (childMatch) {
           return childMatch;

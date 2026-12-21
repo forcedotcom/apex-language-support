@@ -257,6 +257,48 @@ describe('DiagnosticProcessingService', () => {
       expect(runSemanticValidators).not.toHaveBeenCalled();
     });
 
+    it('does not let a stale incomplete table block clean cached diagnostics', async () => {
+      const uri = 'file:///StaleIncomplete.cls';
+      const document = TextDocument.create(
+        uri,
+        'apex',
+        2,
+        'public class StaleIncomplete {}',
+      );
+      mockStorage.getDocument.mockResolvedValue(document);
+      getDocumentStateCache().merge(uri, {
+        diagnostics: [],
+        documentVersion: document.version,
+        documentLength: document.getText().length,
+      });
+      const staleTable = new SymbolTable();
+      staleTable.setMetadata({
+        documentVersion: 1,
+        parseCompleteness: 'incomplete',
+      });
+      const staleSymbolManager = {
+        getSymbolTableForFile: vi.fn().mockResolvedValue(staleTable),
+        getSymbolTableRevision: vi.fn().mockReturnValue(1),
+        getDetailLevelForFile: vi.fn().mockResolvedValue('full'),
+      };
+      const staleService = new DiagnosticProcessingService(
+        logger,
+        staleSymbolManager as never,
+      );
+      const runSemanticValidators = vi
+        .spyOn(staleService as any, 'runSemanticValidators')
+        .mockResolvedValue([]);
+
+      await expect(
+        staleService.processDiagnostic(
+          { textDocument: { uri } },
+          { queuePrerequisiteEnrichment: false, waitForDocumentCache: false },
+        ),
+      ).resolves.toEqual([]);
+
+      expect(runSemanticValidators).toHaveBeenCalledTimes(2);
+    });
+
     it('should preserve parser-owned semantic diagnostic details', async () => {
       const source = [
         'public class InvalidListInitializer {',

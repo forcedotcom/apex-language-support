@@ -411,12 +411,18 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
           params.textDocument.uri,
         );
 
+        const cachedTableMatchesDocument =
+          cachedTable?.getMetadata().documentVersion === document.version;
+
         // Parser recovery preserves as much symbol information as possible for
-        // editor features, but a syntax-incomplete table cannot support sound
-        // semantic validation or enrichment. Return its parser diagnostics and
-        // leave the semantic state explicitly incomplete until the document is
-        // reparsed without syntax errors.
-        if (cachedTable?.getMetadata().parseCompleteness === 'incomplete') {
+        // editor features, but diagnostics cannot validate a recovered parser
+        // snapshot. A table from an older version is not evidence about this
+        // document version, so allow it to be replaced by normal enrichment.
+        if (
+          hasCachedSyntaxErrors ||
+          (cachedTableMatchesDocument &&
+            cachedTable?.getMetadata().parseCompleteness === 'incomplete')
+        ) {
           parseCache.recordDiagnosticState(
             document.uri,
             {
@@ -643,6 +649,27 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         documentLength: document.getText().length,
         parseTree: result.parseTree,
       });
+      // Keep syntax diagnostics responsive, but do not turn a recovered parse
+      // into a full semantic snapshot. Syntax errors block semantic
+      // prerequisites for this diagnostic version; a clean replacement can
+      // resume them on its next pull.
+      if (hasSyntaxErrors) {
+        parseCache.recordDiagnosticState(
+          document.uri,
+          {
+            sourceVersion: document.version,
+            completeness: 'partial',
+            invalidationReason: 'prerequisite-blocked',
+            outstandingPrerequisites: [
+              'symbol-enrichment',
+              'cross-file-resolution',
+            ],
+          },
+          diagnostics,
+        );
+        return diagnostics;
+      }
+
       parseCache.recordDiagnosticState(
         document.uri,
         {
@@ -653,13 +680,6 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         },
         diagnostics,
       );
-
-      // Keep syntax diagnostics responsive, but do not turn a recovered parse
-      // into a full semantic snapshot. The symbol manager receives the parser's
-      // syntax-error signal and stamps this table as incomplete.
-      if (hasSyntaxErrors) {
-        return diagnostics;
-      }
 
       // Preserve immediate parser diagnostics. Full semantic diagnostics are
       // produced after the background prerequisite triggers a refresh pull.
