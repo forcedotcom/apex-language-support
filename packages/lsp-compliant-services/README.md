@@ -39,6 +39,15 @@ A unified cache stores parse results keyed by document URI and version:
 - **LRU eviction**: Least recently used entries are evicted when the cache is full.
 - **Type-safe retrieval**: Specialized getter methods for symbol tables and folding ranges.
 
+### Document Symbols
+
+Document-symbol requests compile a request-local declaration outline rather than
+reusing an arbitrary cached symbol table. The outline retains declarations,
+visibility, hierarchy, and source ranges (including private members), while
+skipping method-body locals, nested body scopes, expression references, and
+same-file reference correction. This keeps the outline complete without paying
+for semantic data that an LSP document-symbol response does not consume.
+
 ### Diagnostic Freshness
 
 The cache keeps parser diagnostics separate from thorough semantic diagnostics.

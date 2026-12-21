@@ -18,6 +18,21 @@ The package is built around a few core concepts that work together to turn raw s
   - Layered listeners (`VisibilitySymbolListener`, parameterized by `'public-api'`, `'protected'`, or `'private'`; plus `StructureListener`, `BlockContentListener`, and `FullSymbolCollectorListener`): Specialized listeners for progressive symbol collection based on visibility levels.
 - **`ResourceLoader`**: A singleton service that manages the Standard Apex Library using an in-memory file system (memfs). It provides access to compiled symbol tables and source code for standard Apex classes like `System`, `Database`, `Schema`, etc.
 
+### Full Collector Options
+
+`FullSymbolCollectorListener` collects declarations, lexical block structure, body
+locals, and expression references by default. Consumers that need only a
+declaration hierarchy and source ranges can pass
+`{ collectBlockContent: false }`. This skips the `BlockContentListener` pass,
+so the resulting table omits method-local symbols, nested body scopes, and
+body expression references; declaration and range collection remains intact.
+
+```typescript
+const listener = new FullSymbolCollectorListener(undefined, {
+  collectBlockContent: false,
+});
+```
+
 ## Architecture and Workflow
 
 The package uses a classic compiler front-end architecture based on the ANTLR parser-generator tool.

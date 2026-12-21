@@ -8,6 +8,15 @@ This directory contains native [Vitest benchmarks](https://vitest.dev/guide/benc
 - `symbolRefManager-prepopulation.perf.ts` - Symbol graph startup costs for namespace pre-population
 - `globalTypeRegistry.perf.ts` - O(1) type lookup performance
 - `multiFile-penalty.perf.ts` - Per-file vs one-time first-open penalty analysis
+- `documentSymbolCollection.perf.ts` - Compares full collection, collection without same-file reference correction, and the declaration-only document-symbol profile (without block-content collection or reference correction)
+
+## Supporting Validation
+
+- `documentDemandTrace.test.ts` - Regular Vitest test that records the
+  compilation products requested during an initial document request wave and
+  verifies that semantic tokens and document symbols do not perform same-file
+  reference resolution. It is not run by `test:perf`; run it with the package's
+  normal Vitest test command when investigating request demand.
 
 ## Running Benchmarks
 

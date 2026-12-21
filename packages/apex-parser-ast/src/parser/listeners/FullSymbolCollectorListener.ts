@@ -32,6 +32,15 @@ interface SemanticError {
   fileUri: string;
 }
 
+export interface FullSymbolCollectorListenerOptions {
+  /**
+   * Collect local variables, nested method scopes, and body expression
+   * references. Declaration-only consumers can disable this while retaining
+   * the full collector's declaration and range behavior.
+   */
+  readonly collectBlockContent?: boolean;
+}
+
 /**
  * Full symbol collector listener that uses ApexSymbolCollectorListener with 'full' detail level
  * + reference collector + resolver to achieve feature parity with the original ApexSymbolCollectorListener.
@@ -49,6 +58,7 @@ export class FullSymbolCollectorListener extends BaseApexParserListener<SymbolTa
   private currentFilePath: string = '';
   protected projectNamespace: string | undefined = undefined;
   private enableReferenceCorrection: boolean = true;
+  private readonly collectBlockContent: boolean;
   protected errorListener: ApexErrorListener | null = null;
 
   // Internal listeners
@@ -66,10 +76,15 @@ export class FullSymbolCollectorListener extends BaseApexParserListener<SymbolTa
   /**
    * Creates a new instance of the FullSymbolCollectorListener.
    * @param symbolTable Optional existing symbol table to use. If not provided, a new one will be created.
+   * @param options Collection options for consumers with narrower needs.
    */
-  constructor(symbolTable?: SymbolTable) {
+  constructor(
+    symbolTable?: SymbolTable,
+    options: FullSymbolCollectorListenerOptions = {},
+  ) {
     super();
     this.symbolTable = symbolTable || new SymbolTable();
+    this.collectBlockContent = options.collectBlockContent !== false;
 
     this.structureListener = new StructureListener(this.symbolTable);
     this.symbolCollector = new ApexSymbolCollectorListener(
@@ -171,7 +186,9 @@ export class FullSymbolCollectorListener extends BaseApexParserListener<SymbolTa
    */
   createNewInstance(): BaseApexParserListener<SymbolTable> {
     const newTable = new SymbolTable();
-    return new FullSymbolCollectorListener(newTable);
+    return new FullSymbolCollectorListener(newTable, {
+      collectBlockContent: this.collectBlockContent,
+    });
   }
 
   /**
@@ -194,8 +211,13 @@ export class FullSymbolCollectorListener extends BaseApexParserListener<SymbolTa
       this.symbolCollector.exitAnonymousUnit();
     }
 
-    // Block-level content (local variables, block scopes, expression references)
-    ApexParseTreeWalker.DEFAULT.walk(this.blockContentListener, this.parseTree);
+    if (this.collectBlockContent) {
+      // Block-level content (local variables, block scopes, expression references)
+      ApexParseTreeWalker.DEFAULT.walk(
+        this.blockContentListener,
+        this.parseTree,
+      );
+    }
 
     // Apply reference resolver if enabled
     if (this.enableReferenceCorrection) {

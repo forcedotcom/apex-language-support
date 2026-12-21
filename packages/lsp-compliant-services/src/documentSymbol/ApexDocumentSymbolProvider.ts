@@ -135,8 +135,12 @@ export class DefaultApexDocumentSymbolProvider implements ApexDocumentSymbolProv
         // This ensures consistency and avoids issues with cached symbol tables created
         // with different listeners
         let symbolTable: SymbolTable;
-        // Create a full symbol collector listener to parse the document
-        const listener = new FullSymbolCollectorListener();
+        // Preserve full declaration/range behavior while omitting body-local
+        // symbols, method scopes, and expression references from this
+        // request-specific outline table.
+        const listener = new FullSymbolCollectorListener(undefined, {
+          collectBlockContent: false,
+        });
 
         const settingsManager = ApexSettingsManager.getInstance();
         const options = settingsManager.getCompilationOptions(
@@ -152,12 +156,13 @@ export class DefaultApexDocumentSymbolProvider implements ApexDocumentSymbolProv
 
         // Parse the document using the compiler service
         const result = yield* Effect.sync(() =>
-          self.compilerService.compile(
-            documentText,
-            documentUri,
-            listener,
-            options,
-          ),
+          self.compilerService.compile(documentText, documentUri, listener, {
+            ...options,
+            // Outline generation reads declaration hierarchy and ranges, not
+            // resolved references. This request has an ephemeral table, so
+            // skip both full collector same-file resolution passes.
+            enableReferenceCorrection: false,
+          }),
         );
 
         logger.debug(
