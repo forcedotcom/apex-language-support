@@ -171,6 +171,13 @@ The encoder accepts single-line, already-classified spans and discards invalid o
 overlapping spans. For identical ranges, declaration spans take precedence;
 compatible modifiers are merged.
 
+Semantic-token requests compile the current document with the full collector's
+`'references-only'` body mode. This retains parser-owned body references needed
+for token classification while avoiding construction of method-local symbols and
+nested body scopes that the token response does not consume. The performance
+suite compares this profile with full body collection, and its attribution test
+verifies semantic-token parity.
+
 ```typescript
 import {
   encodeSemanticTokenSpans,

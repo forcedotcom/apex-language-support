@@ -21,15 +21,26 @@ The package is built around a few core concepts that work together to turn raw s
 ### Full Collector Options
 
 `FullSymbolCollectorListener` collects declarations, lexical block structure, body
-locals, and expression references by default. Consumers that need only a
-declaration hierarchy and source ranges can pass
-`{ collectBlockContent: false }`. This skips the `BlockContentListener` pass,
-so the resulting table omits method-local symbols, nested body scopes, and
-body expression references; declaration and range collection remains intact.
+locals, and expression references by default. Its `blockContentMode` option
+controls the independent method-body pass:
+
+- `'full'` (default) collects local symbols, nested body scopes, and expression
+  references.
+- `'references-only'` collects parser-owned body references without adding local
+  symbols or nested body scopes. Use this profile when a consumer needs body
+  identifier classification but not a local symbol table, such as semantic
+  tokens.
+- `'none'` skips the body pass. The resulting table retains declarations and
+  source ranges but omits method-local symbols, nested body scopes, and body
+  expression references.
+
+The legacy `{ collectBlockContent: false }` option remains supported and is
+equivalent to `{ blockContentMode: 'none' }`. When both options are supplied,
+`blockContentMode` takes precedence.
 
 ```typescript
 const listener = new FullSymbolCollectorListener(undefined, {
-  collectBlockContent: false,
+  blockContentMode: 'references-only',
 });
 ```
 
