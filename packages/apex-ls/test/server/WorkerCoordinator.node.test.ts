@@ -380,7 +380,7 @@ describe('WorkerCoordinator', () => {
         dispatcher = makeWorkerDispatcher({} as WorkerTopology, logger);
       });
 
-      it.each(['foldingRange', 'workspaceSymbol'] as const)(
+      it.each(['workspaceSymbol'] as const)(
         'blocks coordinator-only type: %s',
         (type) => {
           expect(dispatcher.canDispatch(type)).toBe(false);
@@ -402,6 +402,7 @@ describe('WorkerCoordinator', () => {
         'references',
         'rename',
         'documentSymbol',
+        'foldingRange',
         'codeLens',
       ] as const)('allows worker-dispatchable type: %s', (type) => {
         expect(dispatcher.canDispatch(type)).toBe(true);

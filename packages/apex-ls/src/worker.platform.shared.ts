@@ -63,6 +63,7 @@ import {
   DispatchImplementation,
   DispatchDocumentSymbol,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchCodeLens,
   DispatchDiagnostic,
   DispatchCrossFileEnrichment,
@@ -272,6 +273,7 @@ export const AllWorkerRequests = Schema.Union([
   DispatchImplementation,
   DispatchDocumentSymbol,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchCodeLens,
   DispatchDiagnostic,
   DispatchCrossFileEnrichment,
@@ -815,6 +817,12 @@ export type SemanticTokensReq = {
   };
 };
 
+export type FoldingRangeReq = {
+  textDocument: { uri: string };
+  content: string;
+  documentVersion: number;
+};
+
 export function processSemanticTokensRequest(
   svc: Pick<RequestServices, 'storageManager' | 'semanticTokensService'>,
   req: SemanticTokensReq,
@@ -831,6 +839,31 @@ export function processSemanticTokensRequest(
         req.textDocument.uri,
         req.semanticTokenLegend,
       ),
+    );
+  });
+}
+
+export function processFoldingRangeRequest(
+  svc: Pick<RequestServices, 'storageManager' | 'factory'>,
+  req: FoldingRangeReq,
+): Effect.Effect<unknown, never, never> {
+  return Effect.gen(function* () {
+    // Folding is parser-only output for the live editor buffer. Keep it in the
+    // request pool: it must not contend with data-owner graph mutations.
+    const document = makeWorkerDocument(
+      req.textDocument.uri,
+      req.content,
+      req.documentVersion,
+    );
+    const storage = svc.storageManager.getStorage();
+    yield* Effect.promise(() =>
+      storage.setDocument(req.textDocument.uri, document as never),
+    );
+    const foldingRangeService = svc.factory.createFoldingRangeService();
+    return yield* Effect.promise(() =>
+      foldingRangeService.processFoldingRange({
+        textDocument: { uri: req.textDocument.uri },
+      }),
     );
   });
 }
@@ -3421,6 +3454,10 @@ const requestHandlers = {
     'DispatchSemanticTokens',
     processSemanticTokensRequest,
   ),
+  DispatchFoldingRange: effectRequestHandler<FoldingRangeReq>(
+    'DispatchFoldingRange',
+    processFoldingRangeRequest,
+  ),
   DispatchCodeLens: effectRequestHandler<DocOnlyReq>(
     'DispatchCodeLens',
     (svc, req) =>
@@ -5827,6 +5864,7 @@ export const requestPoolWorkerHandlers = {
   DispatchImplementation: workerHandlers.DispatchImplementation,
   DispatchDocumentSymbol: workerHandlers.DispatchDocumentSymbol,
   DispatchSemanticTokens: workerHandlers.DispatchSemanticTokens,
+  DispatchFoldingRange: workerHandlers.DispatchFoldingRange,
   DispatchCodeLens: workerHandlers.DispatchCodeLens,
   DispatchDiagnostic: workerHandlers.DispatchDiagnostic,
   DispatchCrossFileEnrichment: workerHandlers.DispatchCrossFileEnrichment,

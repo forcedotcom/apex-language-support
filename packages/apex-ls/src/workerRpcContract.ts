@@ -61,6 +61,7 @@ import {
   DispatchImplementation,
   DispatchDocumentSymbol,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchCodeLens,
   DispatchDiagnostic,
   DispatchCrossFileEnrichment,
@@ -390,6 +391,12 @@ export const DispatchSemanticTokensRpc = Rpc.make('DispatchSemanticTokens', {
   error: DispatchSemanticTokens.failure,
 });
 
+export const DispatchFoldingRangeRpc = Rpc.make('DispatchFoldingRange', {
+  payload: DispatchFoldingRange,
+  success: DispatchFoldingRange.success,
+  error: DispatchFoldingRange.failure,
+});
+
 export const DispatchCodeLensRpc = Rpc.make('DispatchCodeLens', {
   payload: DispatchCodeLens,
   success: DispatchCodeLens.success,
@@ -492,6 +499,7 @@ export const RequestPoolWorkerRpcGroup = RpcGroup.make(
   DispatchImplementationRpc,
   DispatchDocumentSymbolRpc,
   DispatchSemanticTokensRpc,
+  DispatchFoldingRangeRpc,
   DispatchCodeLensRpc,
   DispatchDiagnosticRpc,
   DispatchCrossFileEnrichmentRpc,
@@ -546,6 +554,7 @@ export const WorkerRpcGroup = RpcGroup.make(
   DispatchImplementationRpc,
   DispatchDocumentSymbolRpc,
   DispatchSemanticTokensRpc,
+  DispatchFoldingRangeRpc,
   DispatchCodeLensRpc,
   DispatchDiagnosticRpc,
   DispatchCrossFileEnrichmentRpc,

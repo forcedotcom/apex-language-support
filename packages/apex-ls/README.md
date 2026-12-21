@@ -31,9 +31,11 @@ receive the operations their role owns:
   graph. It processes document lifecycle events, workspace ingestion, symbol
   queries, and symbol write-backs.
 - **Request pool (one or more workers):** parallel, request-scoped LSP work
-  such as hover, completion, definition, diagnostics, references, and rename.
-  These workers fetch workspace symbols from the data owner rather than owning
-  a complete graph. An unchanged local cursor table may be reused only when it
+  such as hover, completion, definition, diagnostics, folding ranges,
+  references, and rename. Parser-only live-buffer requests, including folding
+  ranges, carry the current document content and version to the worker. These
+  workers fetch workspace symbols from the data owner rather than owning a
+  complete graph. An unchanged local cursor table may be reused only when it
   has no unresolved cross-file references; otherwise the worker refreshes from
   the authoritative data-owner graph.
 - **Resource loader (one worker, when configured):** read-only standard Apex

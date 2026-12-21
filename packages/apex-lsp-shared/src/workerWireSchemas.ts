@@ -932,6 +932,21 @@ export class DispatchSemanticTokens extends Schema.TaggedClass<DispatchSemanticT
   static readonly failure = DispatchError;
 }
 
+/** Parser-only folding ranges for the current, possibly unsaved document buffer. */
+export class DispatchFoldingRange extends Schema.TaggedClass<DispatchFoldingRange>()(
+  'DispatchFoldingRange',
+  {
+    textDocument: WireTextDocumentId,
+    content: Schema.String,
+    documentVersion: Schema.Number,
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
+  },
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
+
 export class DispatchCodeLens extends Schema.TaggedClass<DispatchCodeLens>()(
   'DispatchCodeLens',
   {
@@ -1516,6 +1531,7 @@ export const LspRequestTags = [
   'DispatchImplementation',
   'DispatchDocumentSymbol',
   'DispatchSemanticTokens',
+  'DispatchFoldingRange',
   'DispatchCodeLens',
   'DispatchDiagnostic',
   'DispatchCrossFileEnrichment',
@@ -1604,6 +1620,7 @@ export type LspRequestMessage =
   | DispatchImplementation
   | DispatchDocumentSymbol
   | DispatchSemanticTokens
+  | DispatchFoldingRange
   | DispatchCodeLens
   | DispatchDiagnostic
   | DispatchCrossFileEnrichment

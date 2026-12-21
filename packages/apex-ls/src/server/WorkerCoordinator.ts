@@ -55,6 +55,7 @@ import {
   DispatchImplementation,
   DispatchDocumentSymbol,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchCodeLens,
   DispatchDiagnostic,
   DispatchCrossFileEnrichment,
@@ -958,9 +959,9 @@ const DISPATCH_ROUTING: Record<LSPRequestType, DispatchTarget> = {
   diagnostics: 'requestPool',
   documentSymbol: 'requestPool',
   semanticTokens: 'requestPool',
+  foldingRange: 'requestPool',
   executeCommand: 'coordinatorOnly',
   findMissingArtifact: 'coordinatorOnly',
-  foldingRange: 'coordinatorOnly',
   hover: 'requestPool',
   // Implementation search must read the workspace-wide symbol graph (the
   // dataOwner's authoritative store), so it runs in the enrichment pool like
@@ -1680,6 +1681,7 @@ function executeRequestPoolRpc(
     DispatchImplementation: client.DispatchImplementation,
     DispatchDocumentSymbol: client.DispatchDocumentSymbol,
     DispatchSemanticTokens: client.DispatchSemanticTokens,
+    DispatchFoldingRange: client.DispatchFoldingRange,
     DispatchCodeLens: client.DispatchCodeLens,
     DispatchDiagnostic: client.DispatchDiagnostic,
     DispatchCrossFileEnrichment: client.DispatchCrossFileEnrichment,
@@ -1979,6 +1981,12 @@ function buildLspRequestMessage(
         textDocument: { uri: semanticTokens.textDocument.uri },
         content: getDocumentContent?.(semanticTokens.textDocument.uri) ?? '',
         semanticTokenLegend: semanticTokens.semanticTokenLegend,
+      });
+    case 'foldingRange':
+      return new DispatchFoldingRange({
+        textDocument: { uri: p.textDocument.uri },
+        content: getDocumentContent?.(p.textDocument.uri) ?? '',
+        documentVersion: documentVersion ?? 0,
       });
     case 'codeLens':
       return new DispatchCodeLens({

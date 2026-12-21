@@ -17,6 +17,7 @@ import {
   DispatchDefinition,
   DispatchDiagnostic,
   DispatchDocumentSymbol,
+  DispatchFoldingRange,
   EvictFiles,
   DispatchGenericLspRequest,
   DispatchHover,
@@ -209,6 +210,20 @@ export const RequestPoolWorkerRpcHandlers = RequestPoolWorkerRpcGroup.toLayer({
       ),
       Effect.catch((error) =>
         Schema.decodeUnknownEffect(DispatchSemanticTokens.failure)(error).pipe(
+          Effect.orDie,
+          Effect.flatMap(Effect.fail),
+        ),
+      ),
+    ),
+  DispatchFoldingRange: (request) =>
+    requestPoolWorkerHandlers.DispatchFoldingRange(request).pipe(
+      Effect.flatMap((result) =>
+        Schema.decodeUnknownEffect(DispatchFoldingRange.success)(result).pipe(
+          Effect.orDie,
+        ),
+      ),
+      Effect.catch((error) =>
+        Schema.decodeUnknownEffect(DispatchFoldingRange.failure)(error).pipe(
           Effect.orDie,
           Effect.flatMap(Effect.fail),
         ),

@@ -35,6 +35,7 @@ import {
   DispatchRename,
   DispatchDocumentSymbol,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchCodeLens,
   DispatchGenericLspRequest,
   DispatchCrossFileEnrichment,
@@ -459,6 +460,21 @@ describe('workerWireSchemas', () => {
     });
   });
 
+  describe('DispatchFoldingRange', () => {
+    it('should round-trip the current document buffer', () => {
+      const req = new DispatchFoldingRange({
+        textDocument: { uri: 'file:///MyClass.cls' },
+        content: 'public class MyClass {}',
+        documentVersion: 7,
+      });
+      const encoded = Schema.encodeSync(DispatchFoldingRange)(req);
+      const decoded = Schema.decodeSync(DispatchFoldingRange)(encoded);
+      expect(decoded.textDocument.uri).toBe('file:///MyClass.cls');
+      expect(decoded.content).toBe('public class MyClass {}');
+      expect(decoded.documentVersion).toBe(7);
+    });
+  });
+
   describe('DispatchCodeLens', () => {
     it('should encode and decode round-trip', () => {
       const req = new DispatchCodeLens({
@@ -680,6 +696,7 @@ describe('workerWireSchemas', () => {
         'DispatchRename',
         'DispatchDocumentSymbol',
         'DispatchSemanticTokens',
+        'DispatchFoldingRange',
         'DispatchCodeLens',
         'DispatchDiagnostic',
         'DispatchCrossFileEnrichment',

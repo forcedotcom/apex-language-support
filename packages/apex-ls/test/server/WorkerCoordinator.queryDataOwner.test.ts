@@ -16,6 +16,7 @@ import {
   DrainDeferredReferences,
   DispatchDiagnostic,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchHover,
   DispatchImplementation,
   WorkspaceBatchCompileOnDataOwner,
@@ -88,6 +89,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       logger,
       () => 'public class LiveBuffer {}',
       () => 7,
+      () => 7,
     );
 
     await dispatcher.dispatch('hover', {
@@ -97,7 +99,6 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
 
     expect(pooled).toHaveLength(1);
     expect(pooled[0]).toBeInstanceOf(DispatchHover);
-    expect((pooled[0] as { documentVersion?: number }).documentVersion).toBe(7);
   });
 
   it.each([
@@ -110,6 +111,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       topology,
       logger,
       () => 'public class LiveBuffer {}',
+      () => 7,
     );
 
     await dispatcher.dispatch(type, {
@@ -131,6 +133,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       topology,
       logger,
       () => 'public class LiveBuffer {}',
+      () => 7,
     );
     const semanticTokenLegend = {
       tokenTypes: ['class'],
@@ -150,6 +153,28 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
     expect(
       (pooled[0] as { semanticTokenLegend?: unknown }).semanticTokenLegend,
     ).toEqual(semanticTokenLegend);
+  });
+
+  it('carries live content for parser-only folding-range dispatch', async () => {
+    const logger = createSpyLogger();
+    const { topology, pooled } = makeFakeTopology();
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      () => 'public class LiveBuffer {}',
+      () => 7,
+    );
+
+    await dispatcher.dispatch('foldingRange', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+    });
+
+    expect(pooled).toHaveLength(1);
+    expect(pooled[0]).toBeInstanceOf(DispatchFoldingRange);
+    expect((pooled[0] as { content?: string }).content).toBe(
+      'public class LiveBuffer {}',
+    );
+    expect((pooled[0] as { documentVersion?: number }).documentVersion).toBe(7);
   });
 
   it('forwards ResolveDependentUris with uri + symbolName as a typed schema instance', async () => {

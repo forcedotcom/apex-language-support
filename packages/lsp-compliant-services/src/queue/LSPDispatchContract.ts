@@ -111,7 +111,6 @@ type CoordinatorOnlyRequestType =
   | 'documentLoad'
   | 'executeCommand'
   | 'findMissingArtifact'
-  | 'foldingRange'
   | 'prerequisiteEnrichment'
   | 'resolve'
   | 'workspaceSymbol';
