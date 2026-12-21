@@ -383,7 +383,14 @@ export class CompilerService {
 
       let comments: ApexComment[] = [];
       if (commentCollector) {
-        ApexParseTreeWalker.DEFAULT.walk(commentCollector, parseTree);
+        // Anonymous Apex is wrapped in a synthetic block. Preserve the legacy
+        // parser-walk order (including the synthetic trailing brace's token
+        // behavior) for this public compilation result.
+        if (parseTree instanceof BlockContext) {
+          ApexParseTreeWalker.DEFAULT.walk(commentCollector, parseTree);
+        } else {
+          commentCollector.collectFromTokenStream(tokenStream);
+        }
         comments = commentCollector.getResult();
       }
 

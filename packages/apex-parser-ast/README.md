@@ -534,6 +534,12 @@ sequenceDiagram
 
 Comments are collected by default for language server functionality like hover documentation, code completion, and symbol information.
 
+For regular Apex compilation units, `CompilerService` collects comments directly
+from the lexer's hidden-channel token stream after parsing, avoiding an
+additional parse-tree traversal. Anonymous Apex (`.apex`) retains the
+parse-tree collection path because its synthetic wrapper must preserve the
+legacy public comment ordering and token behavior.
+
 The `CompilerService.compile()` method accepts comment-related options:
 
 - **`includeComments`** (default: `true`): Collects block comments. Set to `false` for performance-critical scenarios.
