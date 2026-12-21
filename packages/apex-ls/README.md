@@ -37,7 +37,11 @@ receive the operations their role owns:
   workers fetch workspace symbols from the data owner rather than owning a
   complete graph. An unchanged local cursor table may be reused only when it
   has no unresolved cross-file references; otherwise the worker refreshes from
-  the authoritative data-owner graph.
+  the authoritative data-owner graph. The coordinator coalesces concurrent
+  parser-only document-symbol, semantic-token, and folding-range requests for
+  the same document version. It retains up to 64 completed results, clears
+  them for document lifecycle and file mutations, and keys semantic-token
+  results by the negotiated token legend as well as the document version.
 - **Resource loader (one worker, when configured):** read-only standard Apex
   library access. Other workers reach it through coordinator-mediated RPC.
 - **Compilation pool (owned by the data owner):** compiler-only workers used

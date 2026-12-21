@@ -1041,6 +1041,55 @@ const FILE_OPERATION_TYPES: ReadonlySet<LSPRequestType> = new Set([
   'uriSchemeEvicted',
 ]);
 
+const PARSER_ONLY_CACHE_INVALIDATION_TYPES: ReadonlySet<LSPRequestType> =
+  new Set([
+    'documentOpen',
+    'documentChange',
+    'documentSave',
+    'documentClose',
+    'filesDeleted',
+    'filesRenamed',
+    'filesCreated',
+    'uriSchemeEvicted',
+  ]);
+
+const MAX_PARSER_ONLY_RESULT_CACHE_ENTRIES = 64;
+
+/** Builds an in-flight key for parser-only requests whose output is buffer-bound. */
+function getParserOnlyRequestKey(
+  type: LSPRequestType,
+  params: WorkerDispatchArgs[1],
+  getDocumentVersion?: (uri: string) => number | undefined,
+): string | undefined {
+  if (
+    type !== 'documentSymbol' &&
+    type !== 'semanticTokens' &&
+    type !== 'foldingRange'
+  ) {
+    return undefined;
+  }
+  if (!('textDocument' in params)) {
+    return undefined;
+  }
+  const textDocument = params.textDocument;
+  if (!textDocument) {
+    return undefined;
+  }
+  const uri = textDocument.uri;
+  const version = getDocumentVersion?.(uri);
+  if (version === undefined) {
+    return undefined;
+  }
+  if (type === 'semanticTokens') {
+    if (!('semanticTokenLegend' in params)) {
+      return undefined;
+    }
+    const legend = params.semanticTokenLegend;
+    return JSON.stringify({ type, uri, version, legend });
+  }
+  return JSON.stringify({ type, uri, version });
+}
+
 /**
  * Core factory — creates a WorkerDispatchStrategy from transport callbacks.
  * Both direct-Worker and transport-isolated dispatchers use this.
@@ -1092,6 +1141,18 @@ function createDispatcher(
 } {
   let available = true;
   let dispatchedCount = 0;
+  const parserOnlyInFlight = new Map<string, Promise<unknown>>();
+  const parserOnlyResults = new Map<string, unknown>();
+  const cacheParserOnlyResult = (key: string, response: unknown): void => {
+    parserOnlyResults.delete(key);
+    parserOnlyResults.set(key, response);
+    if (parserOnlyResults.size > MAX_PARSER_ONLY_RESULT_CACHE_ENTRIES) {
+      const oldestKey = parserOnlyResults.keys().next().value;
+      if (oldestKey !== undefined) {
+        parserOnlyResults.delete(oldestKey);
+      }
+    }
+  };
   const sendTracedToDataOwner = (message: DataOwnerRequest) => {
     injectTraceContextIntoMessage(
       message as unknown as Record<string, unknown>,
@@ -1204,6 +1265,9 @@ function createDispatcher(
     ): Promise<WorkerDispatchResult<T>> {
       const [type, params] = args as WorkerDispatchArgs;
       dispatchedCount++;
+      if (PARSER_ONLY_CACHE_INVALIDATION_TYPES.has(type)) {
+        parserOnlyResults.clear();
+      }
 
       if (
         type === 'documentOpen' ||
@@ -1307,7 +1371,36 @@ function createDispatcher(
       );
       injectTraceContextIntoMessage(msg as unknown as Record<string, unknown>);
       logger.debug(() => `[WorkerDispatch] → requestPool: ${type}`);
-      const response = await callbacks.dispatchToPool(msg);
+      const parserOnlyKey = getParserOnlyRequestKey(
+        type,
+        params,
+        callbacks.getDocumentVersion,
+      );
+      const cached = parserOnlyKey
+        ? parserOnlyResults.get(parserOnlyKey)
+        : undefined;
+      if (
+        cached !== undefined ||
+        (parserOnlyKey && parserOnlyResults.has(parserOnlyKey))
+      ) {
+        return (cached as { result: WorkerDispatchResult<T> }).result;
+      }
+      const response = await (parserOnlyKey
+        ? (parserOnlyInFlight.get(parserOnlyKey) ??
+          (() => {
+            const request = callbacks
+              .dispatchToPool(msg)
+              .then((result) => {
+                cacheParserOnlyResult(parserOnlyKey, result);
+                return result;
+              })
+              .finally(() => {
+                parserOnlyInFlight.delete(parserOnlyKey);
+              });
+            parserOnlyInFlight.set(parserOnlyKey, request);
+            return request;
+          })())
+        : callbacks.dispatchToPool(msg));
       return (response as { result: WorkerDispatchResult<T> }).result;
     },
 
@@ -1974,12 +2067,14 @@ function buildLspRequestMessage(
         // worker with no document to compile and returned an empty outline on
         // cold open.
         content: getDocumentContent?.(p.textDocument.uri),
+        documentVersion: documentVersion ?? 0,
       });
     case 'semanticTokens':
       const semanticTokens = p as SemanticTokensParams;
       return new DispatchSemanticTokens({
         textDocument: { uri: semanticTokens.textDocument.uri },
         content: getDocumentContent?.(semanticTokens.textDocument.uri) ?? '',
+        documentVersion: documentVersion ?? 0,
         semanticTokenLegend: semanticTokens.semanticTokenLegend,
       });
     case 'foldingRange':

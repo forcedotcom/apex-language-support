@@ -15,6 +15,7 @@ import {
   DataOwnerQuerySymbolByName,
   DrainDeferredReferences,
   DispatchDiagnostic,
+  DispatchDocumentSymbol,
   DispatchSemanticTokens,
   DispatchFoldingRange,
   DispatchHover,
@@ -153,6 +154,29 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
     expect(
       (pooled[0] as { semanticTokenLegend?: unknown }).semanticTokenLegend,
     ).toEqual(semanticTokenLegend);
+    expect((pooled[0] as { documentVersion?: number }).documentVersion).toBe(7);
+  });
+
+  it('carries live content and version for document-symbol dispatch', async () => {
+    const logger = createSpyLogger();
+    const { topology, pooled } = makeFakeTopology();
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      () => 'public class LiveBuffer {}',
+      () => 7,
+    );
+
+    await dispatcher.dispatch('documentSymbol', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+    });
+
+    expect(pooled).toHaveLength(1);
+    expect(pooled[0]).toBeInstanceOf(DispatchDocumentSymbol);
+    expect((pooled[0] as { content?: string }).content).toBe(
+      'public class LiveBuffer {}',
+    );
+    expect((pooled[0] as { documentVersion?: number }).documentVersion).toBe(7);
   });
 
   it('carries live content for parser-only folding-range dispatch', async () => {
@@ -175,6 +199,123 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       'public class LiveBuffer {}',
     );
     expect((pooled[0] as { documentVersion?: number }).documentVersion).toBe(7);
+  });
+
+  it('coalesces parser-only requests for the same live document version', async () => {
+    const logger = createSpyLogger();
+    const { topology, pooled } = makeFakeTopology();
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      () => 'public class LiveBuffer {}',
+      () => 7,
+    );
+    const legend = {
+      tokenTypes: ['class'],
+      tokenModifiers: ['declaration'],
+    };
+
+    await Promise.all([
+      dispatcher.dispatch('documentSymbol', {
+        textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      }),
+      dispatcher.dispatch('documentSymbol', {
+        textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      }),
+      dispatcher.dispatch('semanticTokens', {
+        textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+        semanticTokenLegend: legend,
+      }),
+      dispatcher.dispatch('semanticTokens', {
+        textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+        semanticTokenLegend: legend,
+      }),
+      dispatcher.dispatch('foldingRange', {
+        textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      }),
+      dispatcher.dispatch('foldingRange', {
+        textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      }),
+    ]);
+
+    expect(
+      pooled.filter((message) => message instanceof DispatchDocumentSymbol),
+    ).toHaveLength(1);
+    expect(
+      pooled.filter((message) => message instanceof DispatchSemanticTokens),
+    ).toHaveLength(1);
+    expect(
+      pooled.filter((message) => message instanceof DispatchFoldingRange),
+    ).toHaveLength(1);
+
+    await dispatcher.dispatch('documentSymbol', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+    });
+    expect(
+      pooled.filter((message) => message instanceof DispatchDocumentSymbol),
+    ).toHaveLength(1);
+  });
+
+  it('does not share semantic-token results across legends or document versions', async () => {
+    const logger = createSpyLogger();
+    const { topology, pooled } = makeFakeTopology();
+    let version = 7;
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      () => 'public class LiveBuffer {}',
+      () => version,
+    );
+
+    await dispatcher.dispatch('semanticTokens', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      semanticTokenLegend: { tokenTypes: ['class'], tokenModifiers: [] },
+    });
+    await dispatcher.dispatch('semanticTokens', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      semanticTokenLegend: { tokenTypes: ['method'], tokenModifiers: [] },
+    });
+    version = 8;
+    await dispatcher.dispatch('semanticTokens', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      semanticTokenLegend: { tokenTypes: ['class'], tokenModifiers: [] },
+    });
+
+    expect(
+      pooled.filter((message) => message instanceof DispatchSemanticTokens),
+    ).toHaveLength(3);
+  });
+
+  it('invalidates parser-only result cache on a document change', async () => {
+    const logger = createSpyLogger();
+    const { topology, pooled } = makeFakeTopology(() => ({ accepted: true }));
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      () => 'public class LiveBuffer {}',
+      () => 7,
+    );
+
+    await dispatcher.dispatch('foldingRange', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+    });
+    await dispatcher.dispatch('documentChange', {
+      document: {
+        uri: 'file:///workspace/LiveBuffer.cls',
+        languageId: 'apex',
+        version: 8,
+        getText: () => 'public class LiveBuffer { void changed() {} }',
+      },
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls', version: 8 },
+      text: 'public class LiveBuffer { void changed() {} }',
+    });
+    await dispatcher.dispatch('foldingRange', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+    });
+
+    expect(
+      pooled.filter((message) => message instanceof DispatchFoldingRange),
+    ).toHaveLength(2);
   });
 
   it('forwards ResolveDependentUris with uri + symbolName as a typed schema instance', async () => {

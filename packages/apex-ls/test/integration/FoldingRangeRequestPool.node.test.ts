@@ -95,12 +95,16 @@ describe('folding range on a request-pool worker', () => {
       );
 
       return yield* Effect.promise(() =>
-        dispatcher.dispatch('foldingRange', { textDocument: { uri: URI } }),
+        Promise.all([
+          dispatcher.dispatch('foldingRange', { textDocument: { uri: URI } }),
+          dispatcher.dispatch('foldingRange', { textDocument: { uri: URI } }),
+        ]),
       );
     }).pipe(Effect.scoped);
 
-    const result = await Effect.runPromise(program);
-    expect(result).toEqual(
+    const [first, second] = await Effect.runPromise(program);
+    expect(first).toEqual(second);
+    expect(first).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ startLine: 0, endLine: 6 }),
         expect.objectContaining({ startLine: 1, endLine: 5 }),

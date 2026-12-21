@@ -432,6 +432,7 @@ describe('workerWireSchemas', () => {
     it('should encode and decode round-trip', () => {
       const req = new DispatchDocumentSymbol({
         textDocument: { uri: 'file:///MyClass.cls' },
+        documentVersion: 7,
       });
       const encoded = Schema.encodeSync(DispatchDocumentSymbol)(req);
       const decoded = Schema.decodeSync(DispatchDocumentSymbol)(encoded);
@@ -444,6 +445,7 @@ describe('workerWireSchemas', () => {
       const req = new DispatchSemanticTokens({
         textDocument: { uri: 'file:///MyClass.cls' },
         content: 'public class MyClass {}',
+        documentVersion: 7,
         semanticTokenLegend: {
           tokenTypes: ['class'],
           tokenModifiers: ['declaration'],

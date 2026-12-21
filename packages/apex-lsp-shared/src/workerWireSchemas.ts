@@ -906,6 +906,8 @@ export class DispatchDocumentSymbol extends Schema.TaggedClass<DispatchDocumentS
     // the text. Without it the pool worker's storage has no document and the
     // provider returns an empty outline (the cold-open regression).
     content: Schema.optional(Schema.String),
+    /** Exact editor-buffer version for version-bound request-pool caching. */
+    documentVersion: Schema.Number,
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),
   },
@@ -920,6 +922,8 @@ export class DispatchSemanticTokens extends Schema.TaggedClass<DispatchSemanticT
   {
     textDocument: WireTextDocumentId,
     content: Schema.String,
+    /** Exact editor-buffer version for version-bound request-pool caching. */
+    documentVersion: Schema.Number,
     semanticTokenLegend: Schema.Struct({
       tokenTypes: Schema.Array(Schema.String),
       tokenModifiers: Schema.Array(Schema.String),

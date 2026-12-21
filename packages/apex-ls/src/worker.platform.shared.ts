@@ -811,6 +811,7 @@ export const effectRequestHandler =
 export type SemanticTokensReq = {
   textDocument: { uri: string };
   content: string;
+  documentVersion: number;
   semanticTokenLegend: {
     tokenTypes: readonly string[];
     tokenModifiers: readonly string[];
@@ -830,7 +831,11 @@ export function processSemanticTokensRequest(
   return Effect.gen(function* () {
     // Semantic tokens are Tier 1 parser output for the live editor buffer.
     // Do not load the data-owner graph or run enrichment for this request.
-    const document = makeWorkerDocument(req.textDocument.uri, req.content);
+    const document = makeWorkerDocument(
+      req.textDocument.uri,
+      req.content,
+      req.documentVersion,
+    );
     svc.storageManager
       .getStorage()
       .setDocument(req.textDocument.uri, document as never);
@@ -3426,29 +3431,30 @@ const requestHandlers = {
         return result;
       }),
   ),
-  DispatchDocumentSymbol: effectRequestHandler<DocWithContentReq>(
-    'DispatchDocumentSymbol',
-    (svc, req) =>
-      Effect.gen(function* () {
-        // documentSymbol re-compiles the file from its TEXT
-        // (DefaultApexDocumentSymbolProvider parses with
-        // FullSymbolCollectorListener for a complete hierarchy) rather than
-        // reading the dataOwner symbol graph. So the pool worker must have the
-        // document text in local storage: thread req.content into
-        // loadSymbolDataForEnrichment, which stores it before the provider runs.
-        // Without it the provider's storage.getDocument() returns null and the
-        // outline is empty (the cold-open regression).
-        yield* loadSymbolDataForEnrichment(
-          svc,
-          req.textDocument.uri,
-          req.content,
-        );
-        return yield* Effect.promise(() =>
-          svc.documentSymbolService.processDocumentSymbol({
-            textDocument: { uri: req.textDocument.uri },
-          }),
-        );
-      }),
+  DispatchDocumentSymbol: effectRequestHandler<
+    DocWithContentReq & { documentVersion: number }
+  >('DispatchDocumentSymbol', (svc, req) =>
+    Effect.gen(function* () {
+      // documentSymbol re-compiles the file from its TEXT
+      // (DefaultApexDocumentSymbolProvider parses with
+      // FullSymbolCollectorListener for a complete hierarchy) rather than
+      // reading the dataOwner symbol graph. So the pool worker must have the
+      // document text in local storage: thread req.content into
+      // loadSymbolDataForEnrichment, which stores it before the provider runs.
+      // Without it the provider's storage.getDocument() returns null and the
+      // outline is empty (the cold-open regression).
+      yield* loadSymbolDataForEnrichment(
+        svc,
+        req.textDocument.uri,
+        req.content,
+        { sourceVersion: req.documentVersion },
+      );
+      return yield* Effect.promise(() =>
+        svc.documentSymbolService.processDocumentSymbol({
+          textDocument: { uri: req.textDocument.uri },
+        }),
+      );
+    }),
   ),
   DispatchSemanticTokens: effectRequestHandler<SemanticTokensReq>(
     'DispatchSemanticTokens',
