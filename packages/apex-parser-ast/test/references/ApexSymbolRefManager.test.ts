@@ -941,6 +941,52 @@ describe('ApexSymbolRefManager', () => {
       expect(references).toHaveLength(1); // Should only have one reference
     });
 
+    it('allows an outgoing edge to be recreated after its file reference state is cleared', async () => {
+      const sourceUri = 'file:///test/EdgeSource.cls';
+      const targetUri = 'file:///test/EdgeTarget.cls';
+      await compileAndAddToManager(
+        'public class EdgeSource { public void call() {} }',
+        sourceUri,
+      );
+      await compileAndAddToManager('public class EdgeTarget {}', targetUri);
+
+      const source = graph.lookupSymbolByName('call')[0];
+      const target = graph.lookupSymbolByName('EdgeTarget')[0];
+      const location = {
+        symbolRange: {
+          startLine: 0,
+          startColumn: 0,
+          endLine: 0,
+          endColumn: 10,
+        },
+        identifierRange: {
+          startLine: 0,
+          startColumn: 0,
+          endLine: 0,
+          endColumn: 10,
+        },
+      };
+
+      graph.addReference(
+        source,
+        target,
+        ReferenceType.TYPE_REFERENCE,
+        location,
+      );
+      expect(graph.findReferencesTo(target)).toHaveLength(1);
+
+      graph.clearReferenceStateForFile(sourceUri);
+      expect(graph.findReferencesTo(target)).toHaveLength(0);
+
+      graph.addReference(
+        source,
+        target,
+        ReferenceType.TYPE_REFERENCE,
+        location,
+      );
+      expect(graph.findReferencesTo(target)).toHaveLength(1);
+    });
+
     it('should use internal separator for generated ref keys', async () => {
       const sourceCode = `
         public class SourceClass {

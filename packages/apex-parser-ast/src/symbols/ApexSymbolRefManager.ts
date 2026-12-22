@@ -297,6 +297,13 @@ export class ApexSymbolRefManager {
   private refStore: CaseInsensitiveHashMap<RefStoreEntry> =
     new CaseInsensitiveHashMap();
 
+  /**
+   * Exact identity for each stored edge, used to prevent duplicate graph entries
+   * without scanning every reference to the same target. The identity mirrors
+   * the existing source/target/type/identifier-start duplicate definition.
+   */
+  private referenceIdentityIndex: HashMap<string, string> = new HashMap();
+
   // OPTIMIZED: Indexes for fast lookups (delegate to SymbolTable for actual data)
   // These maps provide O(1) lookup performance for common symbol operations
 
@@ -727,26 +734,14 @@ export class ApexSymbolRefManager {
       targetSymbolId,
     );
 
-    // Check if reference already exists (prevent duplicates)
-    // A duplicate is defined as same source, target, type, and location
-    const existingRefKeys = this.reverseIndex.get(targetIndexKey);
-    if (existingRefKeys) {
-      for (const existingRefKey of existingRefKeys) {
-        const existingEntry = this.refStore.get(existingRefKey);
-        if (
-          existingEntry &&
-          existingEntry.sourceSymbolId === sourceSymbolId &&
-          existingEntry.targetSymbolId === targetSymbolId &&
-          existingEntry.referenceType === entry.referenceType &&
-          existingEntry.location.identifierRange.startLine ===
-            entry.location.identifierRange.startLine &&
-          existingEntry.location.identifierRange.startColumn ===
-            entry.location.identifierRange.startColumn
-        ) {
-          // Duplicate found, skip adding
-          return false;
-        }
-      }
+    const identity = this.referenceIdentity(
+      targetIndexKey,
+      sourceSymbolId,
+      targetSymbolId,
+      entry,
+    );
+    if (this.referenceIdentityIndex.has(identity)) {
+      return false;
     }
 
     const refKey = this.generateRefKey(sourceFileUri, sourceSymbolId);
@@ -765,7 +760,25 @@ export class ApexSymbolRefManager {
 
     // Store full reference details
     this.refStore.set(refKey, entry);
+    this.referenceIdentityIndex.set(identity, refKey);
     return true;
+  }
+
+  private referenceIdentity(
+    targetIndexKey: string,
+    sourceSymbolId: string,
+    targetSymbolId: string,
+    entry: RefStoreEntry,
+  ): string {
+    const range = entry.location.identifierRange;
+    return [
+      targetIndexKey,
+      sourceSymbolId,
+      targetSymbolId,
+      entry.referenceType,
+      range.startLine,
+      range.startColumn,
+    ].join(ApexSymbolRefManager.INTERNAL_KEY_SEP);
   }
 
   /**
@@ -825,6 +838,14 @@ export class ApexSymbolRefManager {
     const targetIndexKey = this.makeQualifiedSymbolKey(
       entry.targetFileUri,
       entry.targetSymbolId,
+    );
+    this.referenceIdentityIndex.delete(
+      this.referenceIdentity(
+        targetIndexKey,
+        entry.sourceSymbolId,
+        entry.targetSymbolId,
+        entry,
+      ),
     );
     const reverseSet = this.reverseIndex.get(targetIndexKey);
     if (reverseSet) {
@@ -2967,6 +2988,7 @@ export class ApexSymbolRefManager {
     this.reverseIndex.clear();
     this.forwardIndex.clear();
     this.refStore.clear();
+    this.referenceIdentityIndex.clear();
     this.refIndexCounters.clear();
     this.symbolFileMap.clear();
     this.nameIndex.clear();
