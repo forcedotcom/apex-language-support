@@ -14,12 +14,14 @@
 import { getLogger } from '@salesforce/apex-lsp-shared';
 import {
   CompilerService,
+  ErrorType,
   FullSymbolCollectorListener,
   SymbolTable,
   findLocalOccurrences,
   validateRenameName,
 } from '@salesforce/apex-lsp-parser-ast';
 import type { PositionReq, RenameReq } from '../cursor/requestTypes';
+import { offTokenRanges } from './renameTokenOracle';
 import {
   canBeRenamed,
   type WorkspaceEditResult,
@@ -66,6 +68,7 @@ export async function resolveLocalRename(
     const compiled = new CompilerService().compile(req.content, uri, listener, {
       collectReferences: true,
       resolveReferences: true,
+      collectTokens: true,
     });
     const table: InstanceType<typeof SymbolTable> =
       compiled?.result instanceof SymbolTable ? compiled.result : t;
@@ -106,6 +109,52 @@ export async function resolveLocalRename(
         error: {
           code: -32602, // InvalidParams
           message: validation.message,
+        },
+      };
+    }
+
+    // W-25371142: a recovered parse can drop usages, producing a partial edit.
+    // Only syntax errors count: a standalone parse routinely carries benign
+    // semantic (unresolved cross-file reference) entries.
+    const syntaxErrors = (compiled?.errors ?? []).filter(
+      (e) => e.type === ErrorType.Syntax,
+    ).length;
+    if (syntaxErrors > 0) {
+      return {
+        error: {
+          code: -32600,
+          message:
+            `Cannot safely rename '${local.declaration.name}': the file has ` +
+            `${syntaxErrors} syntax error(s), so a usage could be missed ` +
+            'and the edit would be partial. Fix the syntax errors and retry.',
+        },
+      };
+    }
+
+    // W-25371142: every edit must land exactly on an identifier token spelling
+    // the name. A reference range that does not (a mis-ranged parser reference)
+    // would overwrite unrelated text, so decline instead.
+    const offToken = offTokenRanges(
+      local.identifierRanges,
+      compiled?.tokens,
+      local.declaration.name,
+    );
+    if (offToken.length > 0) {
+      const at = offToken[0];
+      getLogger().warn(
+        () =>
+          `[RENAME] local '${local.declaration.name}': ${offToken.length} ` +
+          'reference range(s) are not on the identifier token (first at ' +
+          `${at.startLine}:${at.startColumn}); declining`,
+      );
+      return {
+        error: {
+          code: -32600,
+          message:
+            `Cannot safely rename '${local.declaration.name}': a reference at ` +
+            `line ${at.startLine}, column ${at.startColumn + 1} could not be ` +
+            'matched to its identifier token, so renaming could corrupt the ' +
+            'source.',
         },
       };
     }

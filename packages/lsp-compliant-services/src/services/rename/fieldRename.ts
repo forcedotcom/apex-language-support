@@ -43,6 +43,7 @@ import {
   loadReferencedTypesForFile,
 } from '../cursor/crossFileResolution';
 import type { PositionReq, RenameReq } from '../cursor/requestTypes';
+import { offTokenRanges } from './renameTokenOracle';
 import {
   isUserOwnedApexUri,
   type WorkspaceEditResult,
@@ -177,7 +178,11 @@ async function resolveFieldContextForCursor(
   svc: SymbolManagerHost,
   uri: string,
   position: { line: number; character: number },
-): Promise<{ declaringTypeFqn: string; isPrivate: boolean } | null> {
+): Promise<{
+  declaringTypeFqn: string;
+  isPrivate: boolean;
+  declaringTypeExtendable: boolean;
+} | null> {
   try {
     const parserPosition = {
       line: position.line + 1,
@@ -204,7 +209,13 @@ async function resolveFieldContextForCursor(
     const isPrivate =
       visibility === SymbolVisibility.Private ||
       visibility === SymbolVisibility.Default;
-    return { declaringTypeFqn, isPrivate };
+    // Only `virtual`/`abstract` classes (and interfaces) can be extended or
+    // implemented, so only they can have inheritors (W-25371142).
+    const declaringTypeExtendable =
+      !!containingType.modifiers?.isVirtual ||
+      !!containingType.modifiers?.isAbstract ||
+      containingType.kind === SymbolKind.Interface;
+    return { declaringTypeFqn, isPrivate, declaringTypeExtendable };
   } catch {
     return null;
   }
@@ -429,7 +440,11 @@ export async function resolveFieldRename(
       );
       return null;
     }
-    const { declaringTypeFqn: declaringType, isPrivate } = fieldContext;
+    const {
+      declaringTypeFqn: declaringType,
+      isPrivate,
+      declaringTypeExtendable,
+    } = fieldContext;
 
     // Stage 4: validate the newName (same rules as renameLocal). An invalid
     // name is a RenameErrorResult (→ LSP ResponseError), not null. target.kind
@@ -627,7 +642,11 @@ export async function resolveFieldRename(
           candidate.content,
           candidate.uri,
           listener,
-          { collectReferences: true, resolveReferences: true },
+          {
+            collectReferences: true,
+            resolveReferences: true,
+            collectTokens: true,
+          },
         );
 
         // Finding #2 (W-23631086 re-review): CompilerService.compile RECOVERS
@@ -691,8 +710,26 @@ export async function resolveFieldRename(
           candidate.uri,
           target,
           declaringType,
+          declaringTypeExtendable,
+        );
+        // W-25371142 defence in depth: an edit range that is not exactly a
+        // lexer token spelling the field would overwrite unrelated text (a
+        // mis-ranged parser reference). Decline rather than emit it.
+        const offToken = new Set(
+          offTokenRanges(
+            occurrences.map((o) => o.identifierRange),
+            compiled.tokens,
+            target.name,
+          ),
         );
         for (const occ of occurrences) {
+          if (offToken.has(occ.identifierRange)) {
+            unsafeOccurrences.push({
+              uri: candidate.uri,
+              reason: `edit-range-off-token:${occ.identifierRange.startLine}:${occ.identifierRange.startColumn}`,
+            });
+            continue;
+          }
           allOccurrences.push({ uri: occ.uri, range: occ.identifierRange });
         }
         totalSkipped += skipped.length;

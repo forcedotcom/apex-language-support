@@ -57,6 +57,7 @@ import {
   constructorInvocationSemantic,
   indexedAccessSemantic,
 } from '../../utils/contextTypeGuards';
+import { extractHeadIdentifierUsages } from '../utils/extractHeadIdentifierUsages';
 import { HierarchicalReferenceResolver } from '../../types/hierarchicalReference';
 
 interface ChainScope {
@@ -750,12 +751,24 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
 
       const parentContext = this.determineTypeReferenceContext(ctx);
 
+      // Per-segment token locations for a qualified name (`Outer.Inner`), so
+      // every chain node sits on its own token instead of the head's
+      // (W-25371142 gap #5).
+      const preciseLocations =
+        typeNames.length > 1
+          ? typeNames.map((tn) => {
+              const id = tn.id();
+              return this.getLocationForReference(id ?? tn);
+            })
+          : undefined;
+
       let baseReference: SymbolReference;
       if (isMethodReturnType) {
         baseReference = SymbolReferenceFactory.createReturnTypeReference(
           fullTypeName,
           baseLocation,
           parentContext,
+          preciseLocations,
         );
       } else if (this.isClassExtendsTypeRef(ctx)) {
         // `class X extends Super` — the superclass typeRef sits directly under
@@ -767,6 +780,7 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
           fullTypeName,
           baseLocation,
           parentContext,
+          preciseLocations,
         );
       } else if (this.isSupertypeListMember(ctx)) {
         // A class `implements` list entry or an interface `extends` list entry
@@ -785,12 +799,14 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
             fullTypeName,
             baseLocation,
             parentContext,
+            preciseLocations,
           );
       } else if (isTypeDeclaration) {
         baseReference = SymbolReferenceFactory.createTypeDeclarationReference(
           fullTypeName,
           baseLocation,
           parentContext,
+          preciseLocations,
         );
 
         const parent = ctx.parentCtx;
@@ -805,6 +821,7 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
           fullTypeName,
           baseLocation,
           parentContext,
+          preciseLocations,
         );
       }
 
@@ -1215,12 +1232,14 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
 
           // Extract and create read references for array base (e.g., "arr" in "arr[i]")
           if (arrayBaseExpression) {
-            const arrayBaseIdentifiers =
-              this.extractIdentifiersFromExpression(arrayBaseExpression);
-            const arrayBaseLocation = this.getLocation(
-              arrayBaseExpression as unknown as ParserRuleContext,
+            const arrayBaseIdentifiers = extractHeadIdentifierUsages(
+              arrayBaseExpression,
+              (c) => this.getLocationForReference(c),
             );
-            for (const identifier of arrayBaseIdentifiers) {
+            for (const {
+              name: identifier,
+              location: arrayBaseLocation,
+            } of arrayBaseIdentifiers) {
               const arrayRef =
                 SymbolReferenceFactory.createVariableUsageReference(
                   identifier,
@@ -1236,12 +1255,14 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
           // ArrayExpressionContext has index as expression(1), not expressionList
           const indexExpression = (arrayExpr as any).expression?.(1);
           if (indexExpression) {
-            const indexIdentifiers =
-              this.extractIdentifiersFromExpression(indexExpression);
-            const indexLocation = this.getLocation(
-              indexExpression as unknown as ParserRuleContext,
+            const indexIdentifiers = extractHeadIdentifierUsages(
+              indexExpression,
+              (c) => this.getLocationForReference(c),
             );
-            for (const identifier of indexIdentifiers) {
+            for (const {
+              name: identifier,
+              location: indexLocation,
+            } of indexIdentifiers) {
               const indexRef =
                 SymbolReferenceFactory.createVariableUsageReference(
                   identifier,
@@ -1363,10 +1384,10 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
           : (expressions ?? null);
 
       if (arrayExpression) {
-        const identifiers =
-          this.extractIdentifiersFromExpression(arrayExpression);
-        for (const identifier of identifiers) {
-          const location = this.getLocation(ctx);
+        const identifiers = extractHeadIdentifierUsages(arrayExpression, (c) =>
+          this.getLocationForReference(c),
+        );
+        for (const { name: identifier, location } of identifiers) {
           const reference = SymbolReferenceFactory.createVariableUsageReference(
             identifier,
             location,
@@ -1382,10 +1403,10 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
           ? indexExpressions
           : [indexExpressions];
         for (const indexExpr of indexArray) {
-          const indexIdentifiers =
-            this.extractIdentifiersFromExpression(indexExpr);
-          for (const identifier of indexIdentifiers) {
-            const location = this.getLocation(ctx);
+          const indexIdentifiers = extractHeadIdentifierUsages(indexExpr, (c) =>
+            this.getLocationForReference(c),
+          );
+          for (const { name: identifier, location } of indexIdentifiers) {
             const reference =
               SymbolReferenceFactory.createVariableUsageReference(
                 identifier,
@@ -1426,9 +1447,10 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
 
       const expression = (ctx as any).expression?.();
       if (expression) {
-        const identifiers = this.extractIdentifiersFromExpression(expression);
-        for (const identifier of identifiers) {
-          const location = this.getLocation(ctx);
+        const identifiers = extractHeadIdentifierUsages(expression, (c) =>
+          this.getLocationForReference(c),
+        );
+        for (const { name: identifier, location } of identifiers) {
           const reference = SymbolReferenceFactory.createVariableUsageReference(
             identifier,
             location,
@@ -2659,15 +2681,16 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
             : (expressions ?? null);
 
         if (leftExpression) {
-          const qualifier = this.extractQualifierFromExpression(leftExpression);
-          if (!qualifier) return;
-          const qualifierLocation = this.getLocation(
-            leftExpression as unknown as ParserRuleContext,
-          );
+          // Receiver head only, at its own token (never the method name, never
+          // the whole-expression range). W-25371142 gap #2.
+          const head = extractHeadIdentifierUsages(leftExpression, (c) =>
+            this.getLocationForReference(c),
+          )[0];
+          if (!head) return;
 
           const varRef = SymbolReferenceFactory.createVariableUsageReference(
-            qualifier,
-            qualifierLocation,
+            head.name,
+            head.location,
             parentContext,
           );
           this.symbolTable.addTypeReference(varRef);
@@ -3145,12 +3168,14 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
   ): SymbolLocation {
     return {
       symbolRange: startLocation.symbolRange,
+      // Receiver starts at the dot expression's start, not at the member
+      // token the dot expression's identifierRange points at. W-25371142.
       identifierRange: {
-        startLine: startLocation.identifierRange.startLine,
-        startColumn: startLocation.identifierRange.startColumn,
-        endLine: startLocation.identifierRange.startLine,
+        startLine: startLocation.symbolRange.startLine,
+        startColumn: startLocation.symbolRange.startColumn,
+        endLine: startLocation.symbolRange.startLine,
         endColumn:
-          startLocation.identifierRange.startColumn + baseExpression.length,
+          startLocation.symbolRange.startColumn + baseExpression.length,
       },
     };
   }

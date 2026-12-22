@@ -100,6 +100,184 @@ describe('findFieldOccurrences', () => {
     expect(occ.identifierRange.startLine).toBe(4);
   });
 
+  describe('receivers the parser does not expose (W-25371142 review)', () => {
+    const uri = 'file:///test/Rv.cls';
+    const run = (src: string, decl: string) =>
+      findFieldOccurrences(
+        parseSource(src, uri),
+        uri,
+        { name: 'f', kind: 'field' },
+        decl,
+      );
+
+    it('declines `coll.get(i).f` instead of treating it as a bare implicit-this `f`', () => {
+      const other = run(
+        'public class Other { Integer f; void m(List<Address> a) { Integer y = a.get(0).f; } }',
+        'Address',
+      );
+      expect(other.skipped).toEqual([]);
+      expect(other.occurrences).toEqual([]);
+      expect(other.unsafe).toHaveLength(1);
+
+      const inDeclaring = run(
+        'public class Address { Integer f; void m(List<Other> o) { Integer y = o.get(0).f; } }',
+        'Address',
+      );
+      expect(inDeclaring.occurrences).toEqual([]);
+      expect(inDeclaring.unsafe).toHaveLength(1);
+    });
+
+    it('finds the field in an indexed write `h.f[1] = 2`', () => {
+      const r = run(
+        'public class Holder { List<Integer> f; void m(Holder h) { h.f[1] = 2; } }',
+        'Holder',
+      );
+      expect(r.unsafe).toEqual([]);
+      expect(r.occurrences).toHaveLength(1);
+    });
+  });
+
+  describe('indexed and cast receivers (W-25371142 gap #6)', () => {
+    const uri = 'file:///test/Idx.cls';
+    const target = { name: 'cnt', kind: 'field' };
+    const run = (src: string) =>
+      findFieldOccurrences(parseSource(src, uri), uri, target, 'T');
+
+    it('attributes `ts[0].cnt = 5` to the ELEMENT type of the indexed list', () => {
+      const result = run(
+        `public class Idx {
+    public class T { public Integer cnt; }
+    public void go(List<T> ts) {
+        ts[0].cnt = 5;
+    }
+}`.replace('class Idx', 'class Idx'),
+      );
+      expect(result.unsafe).toEqual([]);
+      expect(result.occurrences).toHaveLength(1);
+    });
+
+    it('attributes a read `ts[0].cnt` to the element type', () => {
+      const result = run(`public class T {
+    public Integer cnt;
+    public void go(List<T> ts) {
+        Integer x = ts[0].cnt;
+    }
+}`);
+      expect(result.unsafe).toEqual([]);
+      expect(result.occurrences).toHaveLength(1);
+    });
+
+    it('attributes a read through an array type `T[]` to the element type', () => {
+      const result = run(`public class T {
+    public Integer cnt;
+    public void go(T[] ts) {
+        Integer x = ts[1].cnt;
+    }
+}`);
+      expect(result.unsafe).toEqual([]);
+      expect(result.occurrences).toHaveLength(1);
+    });
+
+    it('does not mis-attribute an indexed receiver of ANOTHER element type', () => {
+      const result = findFieldOccurrences(
+        parseSource(
+          `public class Idx {
+    public class Other { public Integer cnt; }
+    public void go(List<Other> os) {
+        Integer x = os[0].cnt;
+    }
+}`,
+          uri,
+        ),
+        uri,
+        target,
+        'Idx.T',
+      );
+      expect(result.occurrences).toEqual([]);
+      expect(result.unsafe).toEqual([]);
+    });
+
+    it('a cast of a field read `(Integer) t.cnt` is a plain receiver, not a chain', () => {
+      const result = run(`public class T {
+    public Integer cnt;
+    public void go(T t) {
+        Integer x = (Integer) t.cnt;
+    }
+}`);
+      expect(result.unsafe).toEqual([]);
+      expect(result.occurrences).toHaveLength(1);
+    });
+  });
+
+  describe('non-extendable declaring type (W-25371142 gap #10)', () => {
+    // dreamhouse-lwc: `private static final String STREET` in a non-virtual
+    // test class vs `address.street = STREET;` where `address` is a type from
+    // another file. Apex names are case-insensitive, so `street` matches the
+    // target by name; the receiver type is declared elsewhere.
+    const src = `public class GeoTest {
+    private static final String STREET = '1 Main';
+    public void t() {
+        GeoService.GeoAddress address = new GeoService.GeoAddress();
+        address.street = STREET;
+    }
+}`;
+    const uri = 'file:///test/GeoTest.cls';
+    const target = { name: 'STREET', kind: 'field' };
+
+    it('skips a cross-file receiver when the declaring type cannot be extended', () => {
+      const table = parseSource(src, uri);
+      const result = findFieldOccurrences(table, uri, target, 'GeoTest', false);
+
+      expect(result.unsafe).toEqual([]);
+      expect(result.skipped.map((s) => s.reason)).toEqual([
+        expect.stringContaining('receiver-type-mismatch-non-extendable'),
+      ]);
+      // The real bare `STREET` usage (RHS) is still an occurrence.
+      expect(result.occurrences).toHaveLength(1);
+      expect(result.occurrences[0].identifierRange.startColumn).toBe(25);
+    });
+
+    it('still declines when the declaring type is extendable (virtual/abstract/interface)', () => {
+      const table = parseSource(src, uri);
+      const result = findFieldOccurrences(table, uri, target, 'GeoTest', true);
+
+      expect(result.unsafe).toHaveLength(1);
+      expect(result.unsafe[0].reason).toContain('receiver-subtype-unprovable');
+    });
+
+    it("stays conservative when the receiver shares the declaring type's simple name", () => {
+      const table = parseSource(
+        `public class GeoTest {
+    private static final String STREET = '1 Main';
+    public void t() {
+        Address address = new Address();
+        address.street = STREET;
+    }
+}`,
+        uri,
+      );
+      const result = findFieldOccurrences(
+        table,
+        uri,
+        target,
+        'ns.Address',
+        false,
+      );
+      expect(
+        result.skipped.filter((x) => x.reason.startsWith('receiver-type')),
+      ).toEqual([]);
+      expect(result.unsafe).toHaveLength(1);
+    });
+
+    it('defaults to the conservative (extendable) behaviour', () => {
+      const table = parseSource(src, uri);
+      const result = findFieldOccurrences(table, uri, target, 'GeoTest');
+
+      expect(result.unsafe).toHaveLength(1);
+      expect(result.skipped).toEqual([]);
+    });
+  });
+
   it('flags a non-local mismatched receiver as unsafe (cannot prove unrelated cross-file)', () => {
     // `Other` is NOT declared in this candidate file, so its supertype chain is
     // unknown here — it COULD be `Other extends Account` in Other.cls, making

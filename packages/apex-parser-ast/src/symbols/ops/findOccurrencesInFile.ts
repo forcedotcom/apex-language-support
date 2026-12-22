@@ -65,12 +65,21 @@ const CONTEXTS_FOR_KIND: Record<string, ReferenceContext[]> = {
     ReferenceContext.RETURN_TYPE,
     ReferenceContext.INTERFACE_IMPLEMENTATION,
     ReferenceContext.GENERIC_PARAMETER_TYPE,
+    // `(IFoo) o`, `x instanceof IFoo`, and `interface A extends IFoo` are
+    // type positions for an interface just as for a class (W-25371142).
+    ReferenceContext.CAST_TYPE_REFERENCE,
+    ReferenceContext.INSTANCEOF_TYPE_REFERENCE,
+    ReferenceContext.INHERITANCE,
   ],
   enum: [
     ReferenceContext.CLASS_REFERENCE,
     ReferenceContext.TYPE_DECLARATION,
     ReferenceContext.PARAMETER_TYPE,
     ReferenceContext.RETURN_TYPE,
+    // `List<Color>`, `(Color) o`, `x instanceof Color` (W-25371142).
+    ReferenceContext.GENERIC_PARAMETER_TYPE,
+    ReferenceContext.CAST_TYPE_REFERENCE,
+    ReferenceContext.INSTANCEOF_TYPE_REFERENCE,
   ],
   field: [ReferenceContext.FIELD_ACCESS, ReferenceContext.VARIABLE_USAGE],
   property: [ReferenceContext.FIELD_ACCESS, ReferenceContext.VARIABLE_USAGE],
@@ -178,6 +187,9 @@ export function findOccurrencesInFile(
     ...table.getOccurrenceReferences(),
   ])) {
     if (!allowedContexts.has(ref.context)) continue;
+    // A legacy flat receiver stamped at the member token is not on the
+    // receiver's own token; the real receiver reference is reported instead.
+    if (ref.semanticContext?.coLocatedReceiver) continue;
     // Match the reference's OWN name against the target leaf, not its leaf-of.
     // A qualified call `Svc.DoThing()` produces both a top-level reference named
     // `Svc.DoThing` spanning the whole expression (identifierRange 35–46) AND a
