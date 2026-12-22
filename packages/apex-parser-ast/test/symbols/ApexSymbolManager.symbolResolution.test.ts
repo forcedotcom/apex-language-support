@@ -11,6 +11,7 @@ import { ApexSymbolManager } from '../../src/symbols/ApexSymbolManager';
 import { CompilerService } from '../../src/parser/compilerService';
 import { ApexSymbolCollectorListener } from '../../src/parser/listeners/ApexSymbolCollectorListener';
 import { FullSymbolCollectorListener } from '../../src/parser/listeners/FullSymbolCollectorListener';
+import { ReferenceContext } from '../../src/types/symbolReference';
 import {
   initialize as schedulerInitialize,
   shutdown as schedulerShutdown,
@@ -588,6 +589,120 @@ describe('ApexSymbolManager - Symbol Resolution Fixes (Parser/AST)', () => {
       expect(symbol).toBeDefined();
       expect(symbol?.name).toBe('DualListboxValueVModel');
       expect(symbol?.kind).toBe('class');
+    });
+  });
+
+  describe('cross-file ambiguity classification', () => {
+    it('does not resolve an ambiguous class reference when the parser records a colocated value call', async () => {
+      const targetUri = 'file:///test/AmbiguousReceiverTarget.cls';
+      const consumerUri = 'file:///test/AmbiguousReceiverConsumer.cls';
+      const targetResult = compilerService.compile(
+        'public class AmbiguousReceiverTarget { public void next() {} }',
+        targetUri,
+        new FullSymbolCollectorListener(),
+        { collectReferences: true, resolveReferences: true },
+      );
+      const consumerResult = compilerService.compile(
+        [
+          'public class AmbiguousReceiverConsumer {',
+          '  public AmbiguousReceiverTarget receiver() { return null; }',
+          '  public void run() { receiver().next(); }',
+          '}',
+        ].join('\n'),
+        consumerUri,
+        new FullSymbolCollectorListener(),
+        { collectReferences: true, resolveReferences: true },
+      );
+      await Effect.runPromise(
+        symbolManager.addSymbolTable(targetResult.result!, targetUri),
+      );
+      await Effect.runPromise(
+        symbolManager.addSymbolTable(consumerResult.result!, consumerUri),
+      );
+
+      const table = await symbolManager.getSymbolTableForFile(consumerUri);
+      const receiverValueReference = table
+        ?.getAllReferences()
+        .find(
+          (reference) =>
+            reference.name === 'receiver' &&
+            reference.context === ReferenceContext.METHOD_CALL,
+        );
+      expect(receiverValueReference).toBeDefined();
+      const colocatedValueReference = {
+        ...receiverValueReference!,
+        name: 'AmbiguousReceiverTarget',
+        resolvedSymbolId: undefined,
+      };
+      const ambiguousClassReference = {
+        ...colocatedValueReference,
+        context: ReferenceContext.CLASS_REFERENCE,
+      };
+      table!.addTypeReference(colocatedValueReference);
+      table!.addTypeReference(ambiguousClassReference);
+
+      await Effect.runPromise(
+        symbolManager.resolveCrossFileReferencesForFile(consumerUri),
+      );
+
+      expect(ambiguousClassReference.resolvedSymbolId).toBeUndefined();
+    });
+
+    it('resolves cross-file generic parameter and declaration types', async () => {
+      const targetUri = 'file:///test/GenericTarget.cls';
+      const consumerUri = 'file:///test/GenericConsumer.cls';
+      const targetResult = compilerService.compile(
+        'public class GenericTarget {}',
+        targetUri,
+        new FullSymbolCollectorListener(),
+        { collectReferences: true, resolveReferences: true },
+      );
+      const consumerResult = compilerService.compile(
+        [
+          'public class GenericConsumer {',
+          '  List<GenericTarget> targets;',
+          '  public GenericTarget build(GenericTarget input) {',
+          '    GenericTarget local = input;',
+          '    return input;',
+          '  }',
+          '}',
+        ].join('\n'),
+        consumerUri,
+        new FullSymbolCollectorListener(),
+        { collectReferences: true, resolveReferences: true },
+      );
+      await Effect.runPromise(
+        symbolManager.addSymbolTable(targetResult.result!, targetUri),
+      );
+      await Effect.runPromise(
+        symbolManager.addSymbolTable(consumerResult.result!, consumerUri),
+      );
+
+      await Effect.runPromise(
+        symbolManager.resolveCrossFileReferencesForFile(consumerUri),
+      );
+
+      const references = (await symbolManager.getSymbolTableForFile(
+        consumerUri,
+      ))!.getAllReferences();
+      const genericParameter = references.find(
+        (reference) =>
+          reference.name === 'GenericTarget' &&
+          reference.context === ReferenceContext.GENERIC_PARAMETER_TYPE,
+      );
+      const declarationReferences = references.filter(
+        (reference) =>
+          reference.name === 'GenericTarget' &&
+          reference.context === ReferenceContext.TYPE_DECLARATION,
+      );
+
+      expect(genericParameter?.resolvedSymbolId).toBeDefined();
+      expect(declarationReferences.length).toBeGreaterThan(0);
+      expect(
+        declarationReferences.every(
+          (reference) => reference.resolvedSymbolId !== undefined,
+        ),
+      ).toBe(true);
     });
   });
 

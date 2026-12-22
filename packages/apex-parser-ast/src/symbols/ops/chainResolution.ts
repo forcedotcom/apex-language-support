@@ -92,6 +92,7 @@ export async function resolveAuthoritativeDeclarationType(
   self: Pick<SymbolManagerOps, 'getSymbol'>,
   reference: SymbolReference,
   table?: SymbolTable,
+  indexedDeclarations?: readonly VariableSymbol[],
 ): Promise<ApexSymbol | null> {
   if (
     reference.context !== ReferenceContext.TYPE_DECLARATION ||
@@ -110,12 +111,15 @@ export async function resolveAuthoritativeDeclarationType(
   const referenceId =
     `${table.getFileUri()}:${range.startLine}:${range.startColumn}:` +
     `${reference.name}:${ReferenceContext[reference.context]}`;
-  const declarations = table
-    .getAllSymbols()
-    .filter(
-      (symbol) =>
-        isVariableSymbol(symbol) && symbol.type.typeReferenceId === referenceId,
-    );
+  const declarations =
+    indexedDeclarations ??
+    table
+      .getAllSymbols()
+      .filter(
+        (symbol) =>
+          isVariableSymbol(symbol) &&
+          symbol.type.typeReferenceId === referenceId,
+      );
   return declarations.length > 0 &&
     declarations.every(
       (symbol) =>

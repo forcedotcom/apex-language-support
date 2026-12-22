@@ -60,6 +60,7 @@ describe('workerWireSchemas', () => {
       expect(decoded._tag).toBe('WorkerInit');
       expect(decoded.role).toBe('dataOwner');
       expect(decoded.protocolVersion).toBe(WIRE_PROTOCOL_VERSION);
+      expect(decoded.symbolStateRecorderDetail).toBeUndefined();
     });
 
     it('should encode and decode optional serverMode', () => {
@@ -67,10 +68,12 @@ describe('workerWireSchemas', () => {
         role: 'lspRequest',
         protocolVersion: WIRE_PROTOCOL_VERSION,
         serverMode: 'development',
+        symbolStateRecorderDetail: 'summary',
       });
       const encoded = Schema.encodeSync(WorkerInit)(init);
       const decoded = Schema.decodeSync(WorkerInit)(encoded);
       expect(decoded.serverMode).toBe('development');
+      expect(decoded.symbolStateRecorderDetail).toBe('summary');
     });
 
     it('should reject invalid role', () => {

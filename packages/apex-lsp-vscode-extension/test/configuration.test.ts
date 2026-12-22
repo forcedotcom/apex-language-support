@@ -165,6 +165,7 @@ describe('Configuration Module', () => {
           environment: {
             runtimePlatform: 'desktop',
             serverMode: 'production',
+            symbolStateRecorderDetail: 'off',
             profilingMode: 'none',
             profilingType: 'cpu',
             commentCollectionLogLevel: 'info',

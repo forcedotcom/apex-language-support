@@ -379,6 +379,18 @@ export class ApexSymbolRefManager {
     }>
   > = new CaseInsensitiveHashMap();
 
+  /**
+   * Parser-derived deferred-entry identities for each live bucket array.
+   *
+   * Deferred processors replace buckets when they drain/filter them. A WeakMap
+   * follows that array lifetime automatically, preventing a separate queue
+   * index from becoming stale while making enqueue deduplication O(1).
+   */
+  private readonly deferredReferenceIdentitiesByBucket = new WeakMap<
+    Array<DeferredReference>,
+    Set<string>
+  >();
+
   // Pending deferred references that failed resolution (source symbol not found)
   // These are retried when new symbols are added, keyed by source symbol name (case-insensitive for Apex)
   private pendingDeferredReferences: CaseInsensitiveHashMap<
@@ -3284,15 +3296,22 @@ export class ApexSymbolRefManager {
       );
       return;
     }
-    const existing = this.deferredReferences.get(targetSymbolName) || [];
-    existing.push({
+    const entry = {
       sourceSymbol,
       sourceReference,
       referenceType,
       location,
       targetFileUri,
       context,
-    });
+    };
+    const existing = this.deferredReferences.get(targetSymbolName) || [];
+    const entryIdentity = this.deferredReferenceIdentity(entry);
+    const identities = this.deferredReferenceIdentitiesForBucket(existing);
+    if (identities.has(entryIdentity)) {
+      return;
+    }
+    existing.push(entry);
+    identities.add(entryIdentity);
     this.deferredReferences.set(targetSymbolName, existing);
 
     // Sync to Ref
@@ -3310,6 +3329,71 @@ export class ApexSymbolRefManager {
         `refType=${String(referenceType)}` +
         (context?.methodName ? `, method=${context.methodName}` : ''),
     );
+  }
+
+  private deferredReferenceIdentitiesForBucket(
+    bucket: Array<DeferredReference>,
+  ): Set<string> {
+    let identities = this.deferredReferenceIdentitiesByBucket.get(bucket);
+    if (!identities) {
+      identities = new Set(
+        bucket.map((entry) => this.deferredReferenceIdentity(entry)),
+      );
+      this.deferredReferenceIdentitiesByBucket.set(bucket, identities);
+    }
+    return identities;
+  }
+
+  /**
+   * Identity for a deferred edge attempt.
+   *
+   * A deferred entry represents one parser-derived reference occurrence from a
+   * source declaration to an unavailable target. Resolver passes can revisit
+   * the same table before that target arrives; retaining duplicate attempts
+   * would create duplicate queue work without adding information. Keep every
+   * discriminator used to form the eventual edge, including source-reference
+   * identity where it is available.
+   */
+  private deferredReferenceIdentity(entry: {
+    sourceSymbol: ApexSymbol;
+    sourceReference?: SymbolReference;
+    referenceType: EnumValue<typeof ReferenceType>;
+    location: SymbolLocation;
+    targetFileUri?: string;
+    context?: {
+      methodName?: string;
+      parameterIndex?: number;
+      isStatic?: boolean;
+      namespace?: string;
+      argumentCount?: number;
+      argumentTypes?: string[];
+    };
+  }): string {
+    const sourceFileUri = entry.sourceSymbol.fileUri
+      ? extractFilePathFromUri(entry.sourceSymbol.fileUri)
+      : '';
+    const range = entry.location.identifierRange;
+    const sourceReferenceIdentity = entry.sourceReference
+      ? referenceKey(entry.sourceReference)
+      : '';
+
+    return JSON.stringify({
+      sourceFileUri,
+      sourceSymbolId: entry.sourceSymbol.id,
+      sourceSymbolName: entry.sourceSymbol.name,
+      sourceReferenceIdentity,
+      targetFileUri: entry.targetFileUri
+        ? extractFilePathFromUri(entry.targetFileUri)
+        : '',
+      referenceType: entry.referenceType,
+      location: [
+        range.startLine,
+        range.startColumn,
+        range.endLine,
+        range.endColumn,
+      ],
+      context: entry.context,
+    });
   }
 
   /**

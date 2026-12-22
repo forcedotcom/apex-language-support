@@ -201,6 +201,21 @@ const createEnhancedInitializationOptions = async (
   serverMode: ServerMode,
 ): Promise<ApexLanguageServerSettings> => {
   const settings = getWorkspaceSettings();
+  const recorderDetailSetting = vscode.workspace
+    .getConfiguration('apex')
+    .inspect<'off' | 'summary' | 'full'>(
+      'environment.symbolStateRecorderDetail',
+    );
+  const explicitlyConfiguredRecorderDetail =
+    recorderDetailSetting?.workspaceFolderLanguageValue ??
+    recorderDetailSetting?.workspaceLanguageValue ??
+    recorderDetailSetting?.globalLanguageValue ??
+    recorderDetailSetting?.workspaceFolderValue ??
+    recorderDetailSetting?.workspaceValue ??
+    recorderDetailSetting?.globalValue;
+  const symbolStateRecorderDetail =
+    explicitlyConfiguredRecorderDetail ??
+    (serverMode === 'development' ? 'summary' : 'off');
   return {
     apex: {
       ...settings.apex,
@@ -220,6 +235,7 @@ const createEnhancedInitializationOptions = async (
               ).toString()
             : undefined,
         spanCollectorUrl: getSpanCollectorUrl(),
+        symbolStateRecorderDetail,
       },
       resources: {
         ...settings.apex.resources,

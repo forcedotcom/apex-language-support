@@ -486,6 +486,8 @@ export interface TopologyConfig {
   readonly logLevel?: string;
   /** Mirrors LSP `apex.environment.serverMode` for worker-side capabilities (e.g. dev hover metrics). */
   readonly serverMode?: 'production' | 'development';
+  /** Semantic-state diagnostic capture detail for all worker roles. */
+  readonly symbolStateRecorderDetail?: 'off' | 'summary' | 'full';
   /** Span collector URL for worker tracing (desktop only, if provided by extension). */
   readonly spanCollectorUrl?: string;
   /** Per-role worker layer factory. When provided, each worker spawn uses a role-specific layer
@@ -508,6 +510,7 @@ const makeInitMessage = (
   role: WorkerRole,
   logLevel?: string,
   serverMode: 'production' | 'development' = 'production',
+  symbolStateRecorderDetail: 'off' | 'summary' | 'full' = 'off',
   spanCollectorUrl?: string,
 ) =>
   new WorkerInit({
@@ -515,6 +518,7 @@ const makeInitMessage = (
     protocolVersion: WIRE_PROTOCOL_VERSION,
     logLevel,
     serverMode,
+    symbolStateRecorderDetail,
     spanCollectorUrl,
   });
 
@@ -614,7 +618,8 @@ export function initializeTopology(
   Worker.WorkerPlatform | Worker.Spawner | Scope.Scope
 > {
   return Effect.gen(function* () {
-    const { logger, logLevel, spanCollectorUrl } = config;
+    const { logger, logLevel, spanCollectorUrl, symbolStateRecorderDetail } =
+      config;
     const serverMode = config.serverMode ?? 'production';
     const poolSize = clampPoolSize(config.poolSize);
 
@@ -664,6 +669,7 @@ export function initializeTopology(
                         'resourceLoader',
                         logLevel,
                         serverMode,
+                        symbolStateRecorderDetail,
                         spanCollectorUrl,
                       ),
                     ),
@@ -691,6 +697,7 @@ export function initializeTopology(
                     'dataOwner',
                     logLevel,
                     serverMode,
+                    symbolStateRecorderDetail,
                     spanCollectorUrl,
                   ),
                 ),
@@ -714,6 +721,7 @@ export function initializeTopology(
                     'lspRequest',
                     logLevel,
                     serverMode,
+                    symbolStateRecorderDetail,
                     spanCollectorUrl,
                   ),
                 ),
@@ -1143,6 +1151,12 @@ function createDispatcher(
   let dispatchedCount = 0;
   const parserOnlyInFlight = new Map<string, Promise<unknown>>();
   const parserOnlyResults = new Map<string, unknown>();
+  // A full-text didChange can legitimately follow didOpen with the same live
+  // document version. Lifecycle storage must accept both notifications, but
+  // compiling the same version twice needlessly repeats parser collection and
+  // data-owner graph resolution. The LSP document version identifies the live
+  // snapshot; source contents are transport data, not scheduling identity.
+  const lifecycleCompilesInFlight = new Map<string, Promise<void>>();
   const cacheParserOnlyResult = (key: string, response: unknown): void => {
     parserOnlyResults.delete(key);
     parserOnlyResults.set(key, response);
@@ -1302,29 +1316,60 @@ function createDispatcher(
           );
           return stored as WorkerDispatchResult<T>;
         }
-        const compileResult = (await callbacks.sendToDataOwner(compileMsg)) as
-          | {
-              compiledCount?: number;
-            }
-          | undefined;
         const documentUri =
           (params as DocumentEventParams).document?.uri ??
           (params as DocumentEventParams).textDocument?.uri ??
           '';
-        if (
-          (compileResult?.compiledCount ?? 0) > 0 &&
-          documentUri.startsWith(`${APEX_ORG_ARTIFACT_SCHEME}:`)
-        ) {
-          callbacks.invalidateSemanticDiagnostics?.({
-            // An installed org artifact is shared semantic graph state. Its
-            // consumers may be different observed documents, so it needs the
-            // same workspace-wide invalidation as SObject installation.
-            uri: 'apex://workspace-semantic-graph',
-            documentVersion: -1,
-            reason: 'artifact-installation',
-          });
+        // A lifecycle notification's contract is durable storage of its exact
+        // live buffer/version. Compiling that buffer, committing it to the
+        // owner graph, and resolving its cross-file references can take much
+        // longer for a large file. Do that existing version-bound work after
+        // acknowledging storage so didOpen/didChange/didSave never hold the
+        // lifecycle queue hostage. CompileDocument preserves its current
+        // version checks and resolves the readiness latch when it commits.
+        const compileKey = lifecycleCompileKey(compileMsg);
+        const existingCompile = lifecycleCompilesInFlight.get(compileKey);
+        if (existingCompile) {
+          logger.debug(
+            () =>
+              `[WorkerDispatch] joining identical in-flight ${type} compile for ${documentUri} ` +
+              `(v${compileMsg.version})`,
+          );
+        } else {
+          let compile: Promise<void>;
+          compile = callbacks
+            .sendToDataOwner(compileMsg)
+            .then((result) => {
+              const compileResult = result as
+                { compiledCount?: number } | undefined;
+              if (
+                (compileResult?.compiledCount ?? 0) > 0 &&
+                documentUri.startsWith(`${APEX_ORG_ARTIFACT_SCHEME}:`)
+              ) {
+                callbacks.invalidateSemanticDiagnostics?.({
+                  // An installed org artifact is shared semantic graph state. Its
+                  // consumers may be different observed documents, so it needs the
+                  // same workspace-wide invalidation as SObject installation.
+                  uri: 'apex://workspace-semantic-graph',
+                  documentVersion: -1,
+                  reason: 'artifact-installation',
+                });
+              }
+            })
+            .catch((error) => {
+              logger.warn(
+                () =>
+                  `[WorkerDispatch] background ${type} compile failed: ${String(error)}`,
+              );
+            })
+            .finally(() => {
+              if (lifecycleCompilesInFlight.get(compileKey) === compile) {
+                lifecycleCompilesInFlight.delete(compileKey);
+              }
+            });
+          lifecycleCompilesInFlight.set(compileKey, compile);
         }
-        return compileResult as WorkerDispatchResult<T>;
+        return stored as WorkerDispatchResult<T>;
       }
 
       if (FILE_OPERATION_TYPES.has(type)) {
@@ -1943,6 +1988,16 @@ function buildCompileMessage(
   const languageId = p.document?.languageId ?? 'apex';
   const priority = type === 'documentOpen' ? 'high' : 'high';
   return new CompileDocument({ uri, content, languageId, version, priority });
+}
+
+/**
+ * Short-lived identity for a deferred lifecycle compilation.
+ *
+ * LSP document version identifies the live source snapshot. Source contents are
+ * document transport data only and must not affect scheduling identity.
+ */
+function lifecycleCompileKey(request: CompileDocument): string {
+  return JSON.stringify([request.uri, request.version]);
 }
 
 function buildLspRequestMessage(

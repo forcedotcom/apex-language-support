@@ -1852,6 +1852,102 @@ describe('ApexSymbolRefManager', () => {
       const stats = graph.getStats();
       expect(stats.deferredReferences).toBe(1);
     });
+
+    it('deduplicates an equivalent deferred reference before queueing', async () => {
+      const sourceCode = `
+        public class SourceClass {
+          public void sourceMethod() {}
+        }
+      `;
+      await compileAndAddToManager(sourceCode, 'file:///test/SourceClass.cls');
+
+      const sourceSymbol = graph.lookupSymbolByName('sourceMethod')[0];
+      const targetSymbol = createTestSymbol(
+        'UnavailableTarget',
+        SymbolKind.Class,
+        'file:///test/UnavailableTarget.cls',
+        'file:///test/UnavailableTarget.cls#UnavailableTarget$class',
+      );
+      const location = {
+        symbolRange: {
+          startLine: 3,
+          startColumn: 10,
+          endLine: 3,
+          endColumn: 27,
+        },
+        identifierRange: {
+          startLine: 3,
+          startColumn: 10,
+          endLine: 3,
+          endColumn: 27,
+        },
+      };
+
+      graph.addReference(
+        sourceSymbol,
+        targetSymbol,
+        ReferenceType.METHOD_CALL,
+        location,
+        { argumentCount: 1, argumentTypes: ['String'] },
+      );
+      graph.addReference(
+        sourceSymbol,
+        targetSymbol,
+        ReferenceType.METHOD_CALL,
+        location,
+        { argumentCount: 1, argumentTypes: ['String'] },
+      );
+
+      expect(graph.getDeferredReferences('UnavailableTarget')).toHaveLength(1);
+    });
+
+    it('keeps deferred references distinct when call-site semantics differ', async () => {
+      const sourceCode = `
+        public class SourceClass {
+          public void sourceMethod() {}
+        }
+      `;
+      await compileAndAddToManager(sourceCode, 'file:///test/SourceClass.cls');
+
+      const sourceSymbol = graph.lookupSymbolByName('sourceMethod')[0];
+      const targetSymbol = createTestSymbol(
+        'UnavailableTarget',
+        SymbolKind.Class,
+        'file:///test/UnavailableTarget.cls',
+        'file:///test/UnavailableTarget.cls#UnavailableTarget$class',
+      );
+      const location = {
+        symbolRange: {
+          startLine: 3,
+          startColumn: 10,
+          endLine: 3,
+          endColumn: 27,
+        },
+        identifierRange: {
+          startLine: 3,
+          startColumn: 10,
+          endLine: 3,
+          endColumn: 27,
+        },
+      };
+
+      graph.addReference(
+        sourceSymbol,
+        targetSymbol,
+        ReferenceType.METHOD_CALL,
+        location,
+        { argumentCount: 1, argumentTypes: ['String'] },
+      );
+      graph.addReference(
+        sourceSymbol,
+        targetSymbol,
+        ReferenceType.METHOD_CALL,
+        location,
+        { argumentCount: 1, argumentTypes: ['Integer'] },
+      );
+
+      expect(graph.getDeferredReferences('UnavailableTarget')).toHaveLength(2);
+    });
   });
 
   describe('Edge Cases', () => {

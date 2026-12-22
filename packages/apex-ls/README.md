@@ -29,7 +29,13 @@ receive the operations their role owns:
 
 - **Data owner (one worker):** authoritative workspace and faux-SObject symbol
   graph. It processes document lifecycle events, workspace ingestion, symbol
-  queries, and symbol write-backs.
+  queries, and symbol write-backs. Lifecycle dispatch first stores the exact
+  live buffer and version, then acknowledges the notification. The
+  version-bound compilation and graph commit continue asynchronously; requests
+  that require current semantic data wait for that commit through coordinator
+  readiness rather than blocking the lifecycle queue. Identical in-flight
+  lifecycle document versions share that compilation while each notification is
+  still stored.
 - **Request pool (one or more workers):** parallel, request-scoped LSP work
   such as hover, completion, definition, diagnostics, folding ranges,
   references, and rename. Parser-only live-buffer requests, including folding
@@ -48,6 +54,12 @@ receive the operations their role owns:
   for bounded parallel compilation. Their RPC contract accepts initialization
   and compilation operations only.
 
+Code Lens is a low-priority editor decoration. It reads the currently committed
+local symbol subset and does not trigger a separate full-detail compilation for
+an open or changed buffer. Consequently, a cold or newly changed large file can
+briefly have no lenses until its normal asynchronous compilation commits and the
+editor requests lenses again.
+
 The coordinator must not transform symbol data: mutations and reconciliation
 remain with the data owner, request-result processing remains in the request
 pool, and standard-library data remains with the resource loader.
@@ -60,6 +72,18 @@ coordinator and Node workers export completed spans to `POST /v1/traces`.
 The extension replays those spans through its configured Salesforce SDK sinks.
 Spans are not transported over LSP; selected LSP request payloads carry only
 W3C trace context for parentage. Browser workers do not use the collector.
+Compilation workers emit nested `compiler.compile` and
+`compiler.serializeSymbols` spans. The lifecycle owner records their aggregate
+compilation and serialization durations on `interactive.compile.commit`.
+
+`apex.environment.symbolStateRecorderDetail` controls semantic-state diagnostic
+capture: `off` disables it, `summary` records cheap transition facts, and
+`full` additionally captures whole-table forensic state. Production defaults to
+`off`; development defaults to `summary` unless explicitly configured.
+Use `full` only for a short, targeted capture because it retains whole-table
+state. The configured detail is propagated to all Node worker roles, including
+the compilation pool. A running worker topology receives this value during
+initialization, so restart the language server after changing it.
 
 ### Request Processing Architecture
 

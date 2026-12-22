@@ -393,19 +393,26 @@ export {
   setWarmRemoteStdlibNamespaceCache,
 };
 
+type SymbolStateRecorderDetail = 'off' | 'summary' | 'full';
+
+function symbolStateRecorderDetail(): SymbolStateRecorderDetail {
+  return ((globalThis as Record<string, unknown>)
+    .__apexWorkerInitSymbolStateRecorderDetail ??
+    'off') as SymbolStateRecorderDetail;
+}
+
 function symbolStateTracingEnabled(): boolean {
-  return (
-    (globalThis as Record<string, unknown>).__apexWorkerInitServerMode ===
-    'development'
-  );
+  return symbolStateRecorderDetail() !== 'off';
 }
 
 type SymbolStateTableSnapshot = {
   readonly detailLevel: string | null;
   readonly tableVersion?: number;
   readonly parseCompleteness: string;
-  readonly symbols: readonly unknown[];
-  readonly references: readonly SymbolStateReference[];
+  readonly symbolCount: number;
+  readonly referenceCount: number;
+  readonly symbols?: readonly unknown[];
+  readonly references?: readonly SymbolStateReference[];
   readonly cursorReferences: readonly SymbolStateReference[];
   readonly cursorSymbols: readonly SymbolStateSymbol[];
   readonly cursorPosition?: {
@@ -454,6 +461,10 @@ async function captureSymbolStateTable(
   svc: RequestServices | DataOwnerServices,
   uri: string,
   position?: { line: number; character: number },
+  detail: Exclude<
+    SymbolStateRecorderDetail,
+    'off'
+  > = symbolStateRecorderDetail() as Exclude<SymbolStateRecorderDetail, 'off'>,
 ): Promise<SymbolStateTableSnapshot> {
   const table = await svc.symbolManager.getSymbolTableForFile(uri);
   if (!table) {
@@ -461,8 +472,9 @@ async function captureSymbolStateTable(
       detailLevel: null,
       tableVersion: undefined,
       parseCompleteness: 'unknown',
-      symbols: [],
-      references: [],
+      symbolCount: 0,
+      referenceCount: 0,
+      ...(detail === 'full' ? { symbols: [], references: [] } : {}),
       cursorReferences: [],
       cursorSymbols: [],
       cursorPosition: position
@@ -471,8 +483,7 @@ async function captureSymbolStateTable(
     };
   }
   const tableSymbols = table.getAllSymbols();
-  const symbols = tableSymbols.map(compactSymbolForState);
-  const references = table.getAllReferences().map(compactReferenceForState);
+  const tableReferences = table.getAllReferences();
   const parserPosition = position
     ? { line: position.line + 1, character: position.character }
     : undefined;
@@ -501,8 +512,14 @@ async function captureSymbolStateTable(
     detailLevel: table.getDetailLevel(),
     tableVersion: metadata.documentVersion,
     parseCompleteness: metadata.parseCompleteness,
-    symbols,
-    references,
+    symbolCount: tableSymbols.length,
+    referenceCount: tableReferences.length,
+    ...(detail === 'full'
+      ? {
+          symbols: tableSymbols.map(compactSymbolForState),
+          references: tableReferences.map(compactReferenceForState),
+        }
+      : {}),
     cursorReferences,
     cursorSymbols,
     cursorPosition: parserPosition,
@@ -510,9 +527,12 @@ async function captureSymbolStateTable(
 }
 
 function symbolStateAttributes(
-  input: Parameters<typeof recordSymbolStateEvent>[0],
+  input: (
+    detail: Exclude<SymbolStateRecorderDetail, 'off'>,
+  ) => Parameters<typeof recordSymbolStateEvent>[0],
 ): SymbolStateSpanAttributes {
-  return symbolStateTracingEnabled() ? recordSymbolStateEvent(input) : {};
+  const detail = symbolStateRecorderDetail();
+  return detail === 'off' ? {} : recordSymbolStateEvent(input(detail));
 }
 
 export interface StandardNamespacePreloadResult {
@@ -2615,7 +2635,16 @@ export function prepareLspRequestCursor(
 
     const stateSnapshot = symbolStateTracingEnabled()
       ? yield* Effect.tryPromise({
-          try: () => captureSymbolStateTable(svc, uri, position),
+          try: () =>
+            captureSymbolStateTable(
+              svc,
+              uri,
+              position,
+              symbolStateRecorderDetail() as Exclude<
+                SymbolStateRecorderDetail,
+                'off'
+              >,
+            ),
           catch: (cause) => String(cause),
         }).pipe(
           Effect.tapError((error) =>
@@ -2627,7 +2656,7 @@ export function prepareLspRequestCursor(
         )
       : undefined;
     const stateAnomaly =
-      ready && content !== undefined && stateSnapshot?.symbols.length === 0
+      ready && content !== undefined && stateSnapshot?.symbolCount === 0
         ? 'prepared-request-has-no-cursor-symbol-table'
         : undefined;
 
@@ -2651,7 +2680,7 @@ export function prepareLspRequestCursor(
         cursorTargetTelemetry.ingestedCount,
       'request.ready': ready,
       'request.write_back_required': writeBackRequired,
-      ...symbolStateAttributes({
+      ...symbolStateAttributes((detail) => ({
         phase: `request.prepare.${requestType}`,
         uri,
         workerId,
@@ -2663,8 +2692,15 @@ export function prepareLspRequestCursor(
         content,
         detailLevel:
           stateSnapshot?.detailLevel ?? achievedSymbolCollectionLevel,
-        symbols: stateSnapshot?.symbols,
-        references: stateSnapshot?.references,
+        ...(detail === 'full'
+          ? {
+              symbols: stateSnapshot?.symbols,
+              references: stateSnapshot?.references,
+            }
+          : {
+              symbolCount: stateSnapshot?.symbolCount,
+              referenceCount: stateSnapshot?.referenceCount,
+            }),
         cursorReferences: stateSnapshot?.cursorReferences,
         cursorSymbols: stateSnapshot?.cursorSymbols,
         cursorPosition: stateSnapshot?.cursorPosition,
@@ -2676,7 +2712,7 @@ export function prepareLspRequestCursor(
           'symbol_state.cursor_cache_hit': cacheHit,
           'symbol_state.local_table_changed': localTableChanged,
         },
-      }),
+      })),
     });
 
     return {
@@ -3099,7 +3135,7 @@ async function captureResolutionStateAttributes(
         : result == null
           ? 0
           : 1;
-  return symbolStateAttributes({
+  return symbolStateAttributes((detail) => ({
     phase: `request.resolve.${requestType}`,
     uri,
     workerId,
@@ -3110,8 +3146,12 @@ async function captureResolutionStateAttributes(
     parseCompleteness: snapshot.parseCompleteness,
     content: req.content,
     detailLevel: snapshot.detailLevel,
-    symbols: snapshot.symbols,
-    references: snapshot.references,
+    ...(detail === 'full'
+      ? { symbols: snapshot.symbols, references: snapshot.references }
+      : {
+          symbolCount: snapshot.symbolCount,
+          referenceCount: snapshot.referenceCount,
+        }),
     cursorReferences: snapshot.cursorReferences,
     cursorSymbols: snapshot.cursorSymbols,
     cursorPosition: snapshot.cursorPosition,
@@ -3127,7 +3167,7 @@ async function captureResolutionStateAttributes(
       'symbol_state.result_count': itemCount,
       ...selectedReferenceAttributes,
     },
-  });
+  }));
 }
 
 function safelyCaptureResolutionStateAttributes(
@@ -3468,19 +3508,12 @@ const requestHandlers = {
     'DispatchCodeLens',
     (svc, req) =>
       Effect.gen(function* () {
-        // The owner-side documentOpen compile is asynchronous and can time out.
-        // Compile the live buffer locally so CodeLens descriptors remain available
-        // rather than returning an empty response while that write is pending.
-        if (req.content !== undefined) {
-          yield* Effect.promise(() =>
-            recompileCursorFileAtFullDetail(
-              svc,
-              req.textDocument.uri,
-              req.content,
-              { resolveCrossFileReferences: false },
-            ),
-          );
-        }
+        // The data owner compiles each open/change/save buffer asynchronously.
+        // Code Lens is low-priority initial-editor decoration, so it must not
+        // start another full-detail compilation while that version is pending.
+        // Loading the currently committed local subset lets an existing table
+        // produce lenses; a cold large file returns no temporary lenses until
+        // the normal editor refresh asks again after semantic state advances.
         yield* loadCodeLensSymbolData(svc, req.textDocument.uri, req.content);
         return yield* Effect.promise(() =>
           svc.codeLensService.processCodeLens({
@@ -3731,6 +3764,10 @@ export const initializeResourceLoaderWorker = (
   ApexCapabilitiesManager.getInstance().setMode(
     request.serverMode ?? 'production',
   );
+  (
+    globalThis as Record<string, unknown>
+  ).__apexWorkerInitSymbolStateRecorderDetail =
+    request.symbolStateRecorderDetail ?? 'off';
 
   return Effect.gen(function* () {
     if (request.spanCollectorUrl) {
@@ -3903,6 +3940,10 @@ export const workerHandlers = {
     ApexCapabilitiesManager.getInstance().setMode(resolvedServerMode);
     (globalThis as Record<string, unknown>).__apexWorkerInitServerMode =
       resolvedServerMode;
+    (
+      globalThis as Record<string, unknown>
+    ).__apexWorkerInitSymbolStateRecorderDetail =
+      req.symbolStateRecorderDetail ?? 'off';
 
     return Effect.gen(function* () {
       if (req.spanCollectorUrl) {
@@ -4207,14 +4248,14 @@ export const workerHandlers = {
                 'rejected-document-missing',
               );
               yield* Effect.annotateCurrentSpan(
-                symbolStateAttributes({
+                symbolStateAttributes(() => ({
                   phase: 'enrichment.write_back.reject',
                   uri: req.uri,
                   workerId,
                   workerRole: assignedRole ?? 'unassigned',
                   documentVersion: req.documentVersion,
                   outcome: 'rejected-document-missing',
-                }),
+                })),
               );
               yield* Effect.logDebug(
                 `[DATA-OWNER] Write-back rejected: document not found for ${req.uri}`,
@@ -4235,7 +4276,7 @@ export const workerHandlers = {
               yield* Effect.annotateCurrentSpan({
                 'data_owner.outcome': 'rejected-version-mismatch',
                 'document.current_version': currentDoc.version,
-                ...symbolStateAttributes({
+                ...symbolStateAttributes(() => ({
                   phase: 'enrichment.write_back.reject',
                   uri: req.uri,
                   workerId,
@@ -4244,7 +4285,7 @@ export const workerHandlers = {
                   ownerVersion: currentDoc.version,
                   content: currentDoc.getText(),
                   outcome: 'rejected-version-mismatch',
-                }),
+                })),
               });
               yield* Effect.logDebug(
                 '[DATA-OWNER] Write-back rejected: version mismatch ' +
@@ -4294,7 +4335,7 @@ export const workerHandlers = {
                 'data_owner.outcome': 'rejected-detail-level',
                 'document.cached_version': cachedVersion,
                 'symbol.current_detail_level': rawLevel ?? 'none',
-                ...symbolStateAttributes({
+                ...symbolStateAttributes(() => ({
                   phase: 'enrichment.write_back.skip',
                   uri: req.uri,
                   workerId,
@@ -4304,7 +4345,7 @@ export const workerHandlers = {
                   content: currentDoc.getText(),
                   detailLevel: rawLevel,
                   outcome: 'already-current-or-richer',
-                }),
+                })),
               });
               yield* Effect.logDebug(
                 `[DATA-OWNER] Write-back skipped: already have ${rawLevel ?? 'none'} ` +
@@ -4383,7 +4424,7 @@ export const workerHandlers = {
               'data_owner.outcome': 'accepted',
               'symbol.count': mergedCount,
               'reference.count': referenceCount,
-              ...symbolStateAttributes({
+              ...symbolStateAttributes((detail) => ({
                 phase: 'enrichment.write_back.accept',
                 uri: req.uri,
                 workerId,
@@ -4394,12 +4435,21 @@ export const workerHandlers = {
                 parseCompleteness: enrichedSt.getMetadata().parseCompleteness,
                 content: currentDoc.getText(),
                 detailLevel: enrichedSt.getDetailLevel(),
-                symbols: enrichedSt.getAllSymbols().map(compactSymbolForState),
-                references: enrichedSt
-                  .getAllReferences()
-                  .map(compactReferenceForState),
+                ...(detail === 'full'
+                  ? {
+                      symbols: enrichedSt
+                        .getAllSymbols()
+                        .map(compactSymbolForState),
+                      references: enrichedSt
+                        .getAllReferences()
+                        .map(compactReferenceForState),
+                    }
+                  : {
+                      symbolCount: mergedCount,
+                      referenceCount,
+                    }),
                 outcome: 'accepted',
-              }),
+              })),
             });
 
             // Symbols for this version are now in the graph — release any
@@ -5326,7 +5376,7 @@ export const workerHandlers = {
         // awaits it.
         armReadiness(req.uri, req.version);
         yield* Effect.annotateCurrentSpan(
-          symbolStateAttributes({
+          symbolStateAttributes(() => ({
             phase: 'document.open.store',
             uri: req.uri,
             workerId,
@@ -5335,7 +5385,7 @@ export const workerHandlers = {
             ownerVersion: req.version,
             content: req.content,
             outcome: 'stored-and-armed',
-          }),
+          })),
         );
         return { accepted: true };
       }),
@@ -5369,7 +5419,7 @@ export const workerHandlers = {
         // for the old version stops waiting and re-evaluates.
         armReadiness(req.uri, req.version);
         yield* Effect.annotateCurrentSpan(
-          symbolStateAttributes({
+          symbolStateAttributes(() => ({
             phase: 'document.change.store',
             uri: req.uri,
             workerId,
@@ -5378,7 +5428,7 @@ export const workerHandlers = {
             ownerVersion: req.version,
             content: req.content,
             outcome: 'stored-and-armed',
-          }),
+          })),
         );
         return { accepted: true };
       }),
@@ -5539,7 +5589,7 @@ export const workerHandlers = {
                     ? 'rejected-document-missing'
                     : 'rejected-version-mismatch',
                   'document.current_version': currentDocument?.version ?? -1,
-                  ...symbolStateAttributes({
+                  ...symbolStateAttributes(() => ({
                     phase: 'interactive.compile.reject',
                     uri: req.uri,
                     workerId,
@@ -5550,7 +5600,7 @@ export const workerHandlers = {
                     outcome: !currentDocument
                       ? 'rejected-document-missing'
                       : 'rejected-version-mismatch',
-                  }),
+                  })),
                 });
                 return 0;
               }
@@ -5612,22 +5662,26 @@ export const workerHandlers = {
                   resolveReadiness(req.uri, req.version);
                 }),
               );
-              yield* Effect.tryPromise({
-                try: () =>
-                  requestCoordinatorAssistancePromiseShared(
-                    'coordinator:PublishDocumentSemanticState',
-                    {
-                      uri: req.uri,
-                      documentVersion: req.version,
-                      lifecycleStage: 'parser-current',
-                      detailLevel: 'private',
-                      currentness: 'current',
-                      unresolvedPrerequisites: ['symbol-enrichment'],
-                    },
-                    false,
-                  ),
-                catch: () => undefined,
-              }).pipe(Effect.ignore);
+              yield* Effect.withSpan(
+                'interactive.compile.publishSemanticState',
+              )(
+                Effect.tryPromise({
+                  try: () =>
+                    requestCoordinatorAssistancePromiseShared(
+                      'coordinator:PublishDocumentSemanticState',
+                      {
+                        uri: req.uri,
+                        documentVersion: req.version,
+                        lifecycleStage: 'parser-current',
+                        detailLevel: 'private',
+                        currentness: 'current',
+                        unresolvedPrerequisites: ['symbol-enrichment'],
+                      },
+                      false,
+                    ),
+                  catch: () => undefined,
+                }).pipe(Effect.ignore),
+              );
               yield* Effect.annotateCurrentSpan({
                 'interactive.compile_outcome': 'compiled',
                 'interactive.cross_file_resolution_skipped':
@@ -5638,7 +5692,7 @@ export const workerHandlers = {
                   compiled.metrics.payloadSizeBytes,
                 'symbol.count': compiled.metrics.symbolCount,
                 'reference.count': compiled.metrics.referenceCount,
-                ...symbolStateAttributes({
+                ...symbolStateAttributes((detail) => ({
                   phase: 'interactive.compile.commit',
                   uri: req.uri,
                   workerId,
@@ -5650,14 +5704,21 @@ export const workerHandlers = {
                     symbolTable.getMetadata().parseCompleteness,
                   content: req.content,
                   detailLevel: symbolTable.getDetailLevel(),
-                  symbols: symbolTable
-                    .getAllSymbols()
-                    .map(compactSymbolForState),
-                  references: symbolTable
-                    .getAllReferences()
-                    .map(compactReferenceForState),
+                  ...(detail === 'full'
+                    ? {
+                        symbols: symbolTable
+                          .getAllSymbols()
+                          .map(compactSymbolForState),
+                        references: symbolTable
+                          .getAllReferences()
+                          .map(compactReferenceForState),
+                      }
+                    : {
+                        symbolCount: compiled.metrics.symbolCount,
+                        referenceCount: compiled.metrics.referenceCount,
+                      }),
                   outcome: 'accepted',
-                }),
+                })),
               });
               return 1;
             }),

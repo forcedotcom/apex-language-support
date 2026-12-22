@@ -206,6 +206,39 @@ describe('SymbolStateFlightRecorder', () => {
     );
   });
 
+  it('uses the supplied summary fingerprint without traversing table state', () => {
+    const input = {
+      phase: 'compile.commit',
+      uri: 'file:///Summary.cls',
+      workerId: 'data-owner',
+      workerRole: 'dataOwner',
+      detailLevel: 'private',
+      symbolCount: 4_042,
+      referenceCount: 17_626,
+      tableVersion: 1,
+      parseCompleteness: 'complete',
+    } as const;
+
+    const first = recordSymbolStateEvent(input);
+    const same = recordSymbolStateEvent({
+      ...input,
+      phase: 'request.prepare.hover',
+    });
+    const changed = recordSymbolStateEvent({
+      ...input,
+      referenceCount: 17_627,
+    });
+
+    expect(same['symbol_state.table_generation']).toBe(
+      first['symbol_state.table_generation'],
+    );
+    expect(changed['symbol_state.table_generation']).toBe(
+      Number(first['symbol_state.table_generation']) + 1,
+    );
+    expect(first['symbol_state.symbol_count']).toBe(4_042);
+    expect(first['symbol_state.reference_count']).toBe(17_626);
+  });
+
   it('bounds frozen anomaly snapshots and evicts the oldest entry', () => {
     const snapshotIds: string[] = [];
     for (let index = 0; index < 65; index++) {

@@ -18,6 +18,8 @@ describe('compilationWorkerWireSchemas', () => {
     const request = new InitializeCompilationWorker({
       logLevel: 'error',
       projectNamespace: 'example',
+      spanCollectorUrl: 'http://127.0.0.1:4318',
+      symbolStateRecorderDetail: 'summary',
     });
 
     const encoded = Schema.encodeSync(InitializeCompilationWorker)(request);
@@ -25,6 +27,8 @@ describe('compilationWorkerWireSchemas', () => {
 
     expect(decoded._tag).toBe('InitializeCompilationWorker');
     expect(decoded.projectNamespace).toBe('example');
+    expect(decoded.spanCollectorUrl).toBe('http://127.0.0.1:4318');
+    expect(decoded.symbolStateRecorderDetail).toBe('summary');
   });
 
   it('round-trips a portable single-file compile request', () => {

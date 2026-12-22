@@ -27,6 +27,22 @@ _Avoid_: graph owner, symbol store
 The data-owner's single processing loop that handles queued read/write items one
 at a time. Any operation blocking it stalls every other data-owner request.
 
+**Lifecycle storage acknowledgment**:
+For `didOpen`, `didChange`, and `didSave`, the coordinator first dispatches the
+live buffer and version to the data owner and returns after that storage is
+accepted. It starts the existing version-bound `CompileDocument` work in the
+background, so large-file compilation and cross-file resolution do not hold the
+lifecycle queue hostage. The readiness latch resolves only when that compile
+commits; semantic requests that need the current version wait on it. Identical
+in-flight URI/version pairs share one compile after each notification is stored.
+
+**Code Lens pending state**:
+Code Lens loads the currently committed local symbol subset and never starts a
+fallback full-detail compile for the request's live buffer. It can therefore
+return no temporary lenses for a cold or newly changed large file while the
+normal lifecycle compile is pending. A later editor refresh obtains lenses once
+the semantic state has committed.
+
 **Coordinator**:
 The language server's main thread (`LCSAdapter`, `LSPQueueManager`, the
 worker dispatcher, `CoordinatorAssistanceMediator`, `ResourceLoaderProxy`). It

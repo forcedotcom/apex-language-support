@@ -74,7 +74,9 @@ describe('worker.platform.shared', () => {
     it('stores the live buffer before parser-only token processing', async () => {
       const uri = 'file:///Tokens.cls';
       const content = 'public class Tokens {}';
-      const setDocument = vi.fn(async () => undefined);
+      const setDocument = vi.fn(
+        async (_uri: string, _document: unknown) => undefined,
+      );
       const processSemanticTokens = vi.fn(async (requestedUri: string) => {
         expect(requestedUri).toBe(uri);
         expect(setDocument).toHaveBeenCalledOnce();
@@ -113,7 +115,9 @@ describe('worker.platform.shared', () => {
     it('stores the live buffer and does not access symbol data', async () => {
       const uri = 'file:///Folding.cls';
       const content = 'public class Folding {}';
-      const setDocument = vi.fn(async () => undefined);
+      const setDocument = vi.fn(
+        async (_uri: string, _document: unknown) => undefined,
+      );
       const processFoldingRange = vi.fn(
         async (params: { textDocument: { uri: string } }) => {
           expect(params).toEqual({ textDocument: { uri } });

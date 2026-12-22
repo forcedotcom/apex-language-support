@@ -61,6 +61,10 @@ Coordinator (language-server main thread)
 - Receives document lifecycle events (open, change, save, close) and file events (created, renamed, deleted, URI-scheme evicted)
 - Serves symbol data to request-pool workers via QuerySymbolSubset
 - Accepts write-backs of enriched symbols from request-pool workers
+- For open, change, and save, acknowledge durable document storage before the
+  version-bound compilation and graph commit finish. Current-semantic requests
+  wait on the readiness latch; coalesce only identical in-flight URI/version
+  compiles, never the lifecycle storage notifications themselves.
 
 ### Request-pool workers
 - Pool of workers for parallel LSP request processing
@@ -73,6 +77,9 @@ Coordinator (language-server main thread)
   enclosing chain as well as the narrowest leaf reference so the chain head's
   owning table can be fetched before missing-artifact resolution. Do not infer
   the receiver from raw source text.
+- Code Lens reads the committed local subset and must not start a fallback
+  full-detail compile for a live buffer. It may return no lenses until the
+  normal lifecycle compilation commits.
 
 ### Resource loader worker
 - Single worker, owns all standard Apex library data
@@ -121,6 +128,18 @@ LSP. LSP and coordinator-to-worker request payloads may carry only W3C
 The collector, replay, exporter selection, and sink lifecycle remain
 extension/client-owned. Browser workers do not use the desktop loopback
 collector.
+
+Compilation workers extract the `CompileApexFile` trace context and emit
+`compiler.compile` and `compiler.serializeSymbols` child spans. Do not route
+span payloads through the coordinator or LSP.
+
+`apex.environment.symbolStateRecorderDetail` is separate from OTLP tracing. It
+controls parser-owned semantic-state diagnostic capture: `off`, `summary`, or
+`full`. The extension defaults it to `summary` only for development-mode startup
+unless a user explicitly configures it; otherwise it is `off`. Propagate the
+selected detail through worker initialization, including compiler workers. Full
+detail retains compact whole-table snapshots, so use it only for targeted
+diagnostic captures.
 
 ## GlobalTypeRegistry
 

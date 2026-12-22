@@ -331,6 +331,7 @@ const settings = ApexSettingsManager.getInstance();
 // Update settings (partial; merged into the current settings)
 settings.updateSettings({
   apex: {
+    environment: { symbolStateRecorderDetail: 'summary' },
     commentCollection: { enableCommentCollection: true },
     performance: { documentChangeDebounceMs: 300 },
   },
@@ -340,6 +341,12 @@ settings.updateSettings({
 const summary = generateStartupSummary(settings.getSettings(), 'development');
 console.log(summary);
 ```
+
+`environment.symbolStateRecorderDetail` controls semantic-state diagnostic
+recording: `off` disables it, `summary` retains cheap transition facts, and
+`full` also retains compact whole-table forensic state. It defaults to `off`;
+the VS Code extension uses `summary` by default when it starts a development
+server. Choose `full` only for a short, targeted capture.
 
 ### Client Capabilities Management
 

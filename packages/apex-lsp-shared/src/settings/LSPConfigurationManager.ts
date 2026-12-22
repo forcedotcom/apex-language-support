@@ -387,6 +387,23 @@ export class LSPConfigurationManager {
           }
         }
 
+        if (envSettings.symbolStateRecorderDetail !== undefined) {
+          const currentDetail =
+            this.settingsManager.getSettings().apex.environment
+              .symbolStateRecorderDetail;
+          if (currentDetail !== envSettings.symbolStateRecorderDetail) {
+            this.settingsManager.updateSettings({
+              apex: {
+                environment: {
+                  symbolStateRecorderDetail:
+                    envSettings.symbolStateRecorderDetail,
+                },
+              },
+            } as Partial<ApexLanguageServerSettings>);
+            hasChanges = true;
+          }
+        }
+
         // Runtime platform
         if (envSettings.runtimePlatform !== undefined) {
           const changed = this.settingsManager.setRuntimePlatform(

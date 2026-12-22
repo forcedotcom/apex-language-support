@@ -44,11 +44,21 @@ export type WorkerRole = Schema.Schema.Type<typeof WorkerRole>;
 export const WorkerServerMode = Schema.Literals(['production', 'development']);
 export type WorkerServerMode = Schema.Schema.Type<typeof WorkerServerMode>;
 
+export const SymbolStateRecorderDetail = Schema.Literals([
+  'off',
+  'summary',
+  'full',
+]);
+export type SymbolStateRecorderDetail = Schema.Schema.Type<
+  typeof SymbolStateRecorderDetail
+>;
+
 export class WorkerInit extends Schema.TaggedClass<WorkerInit>()('WorkerInit', {
   role: WorkerRole,
   protocolVersion: Schema.Number,
   logLevel: Schema.optional(Schema.String),
   serverMode: Schema.optional(WorkerServerMode),
+  symbolStateRecorderDetail: Schema.optional(SymbolStateRecorderDetail),
   spanCollectorUrl: Schema.optional(Schema.String),
 }) {
   static readonly success = Schema.Struct({ ready: Schema.Boolean });

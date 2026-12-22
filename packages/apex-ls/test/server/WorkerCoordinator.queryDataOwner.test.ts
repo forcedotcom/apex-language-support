@@ -434,7 +434,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       invalidate,
     );
 
-    await dispatcher.dispatch('documentOpen', {
+    const result = await dispatcher.dispatch('documentOpen', {
       document: {
         uri: 'apex-org-artifact:/apex-class/remoteservice.cls',
         languageId: 'apex',
@@ -443,11 +443,200 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       },
     });
 
-    expect(invalidate).toHaveBeenCalledWith({
-      uri: 'apex://workspace-semantic-graph',
-      documentVersion: -1,
-      reason: 'artifact-installation',
+    expect(result).toEqual({ accepted: true });
+    await vi.waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({
+        uri: 'apex://workspace-semantic-graph',
+        documentVersion: -1,
+        reason: 'artifact-installation',
+      }),
+    );
+  });
+
+  it('acknowledges lifecycle storage without waiting for the background compile', async () => {
+    const logger = createSpyLogger();
+    let releaseCompile:
+      ((result: { compiledCount: number }) => void) | undefined;
+    const compilePending = new Promise<{ compiledCount: number }>((resolve) => {
+      releaseCompile = resolve;
     });
+    const { topology, sent } = makeFakeTopology((message) => {
+      if (message instanceof DispatchDocumentOpen) return { accepted: true };
+      if (message instanceof CompileDocument) return compilePending;
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(topology, logger);
+
+    await expect(
+      dispatcher.dispatch('documentOpen', {
+        document: {
+          uri: 'file:///workspace/HugeService.cls',
+          languageId: 'apex',
+          version: 1,
+          getText: () => 'public class HugeService {}',
+        },
+      }),
+    ).resolves.toEqual({ accepted: true });
+
+    expect(
+      sent.filter((message) => message instanceof DispatchDocumentOpen),
+    ).toHaveLength(1);
+    expect(
+      sent.filter((message) => message instanceof CompileDocument),
+    ).toHaveLength(1);
+    releaseCompile?.({ compiledCount: 1 });
+  });
+
+  it('coalesces the didOpen/didChange compile during the editor startup request wave', async () => {
+    const logger = createSpyLogger();
+    let releaseCompile:
+      ((result: { compiledCount: number }) => void) | undefined;
+    const compilePending = new Promise<{ compiledCount: number }>((resolve) => {
+      releaseCompile = resolve;
+    });
+    const { topology, sent } = makeFakeTopology((message) => {
+      if (
+        message instanceof DispatchDocumentOpen ||
+        (message as { _tag?: string })._tag === 'DispatchDocumentChange'
+      ) {
+        return { accepted: true };
+      }
+      if (message instanceof CompileDocument) return compilePending;
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(topology, logger);
+    const document = {
+      uri: 'file:///workspace/HugeService.cls',
+      languageId: 'apex',
+      version: 1,
+      getText: () => 'public class HugeService {}',
+    };
+
+    await Promise.all([
+      dispatcher.dispatch('documentOpen', { document }),
+      dispatcher.dispatch('documentChange', {
+        document,
+        textDocument: { uri: document.uri, version: document.version },
+        text: document.getText(),
+      }),
+      // Mirror VS Code's immediate post-open peppering. These requests must be
+      // independently dispatched while the lifecycle compilation is pending;
+      // they must not cause another compile of this exact source/version.
+      dispatcher.dispatch('documentSymbol', {
+        textDocument: { uri: document.uri },
+      }),
+      dispatcher.dispatch('semanticTokens', {
+        textDocument: { uri: document.uri },
+        semanticTokenLegend: { tokenTypes: ['class'], tokenModifiers: [] },
+      }),
+      dispatcher.dispatch('foldingRange', {
+        textDocument: { uri: document.uri },
+      }),
+      dispatcher.dispatch('codeLens', {
+        textDocument: { uri: document.uri },
+      }),
+      dispatcher.dispatch('codeAction', {
+        textDocument: { uri: document.uri },
+        range: {
+          start: { line: 0, character: 0 },
+          end: { line: 0, character: 0 },
+        },
+        context: { diagnostics: [] },
+      }),
+      dispatcher.dispatch('diagnostics', {
+        textDocument: { uri: document.uri },
+      }),
+    ]);
+
+    expect(
+      sent.filter(
+        (message) =>
+          message instanceof DispatchDocumentOpen ||
+          (message as { _tag?: string })._tag === 'DispatchDocumentChange',
+      ),
+    ).toHaveLength(2);
+    expect(
+      sent.filter((message) => message instanceof CompileDocument),
+    ).toHaveLength(1);
+
+    releaseCompile?.({ compiledCount: 1 });
+  });
+
+  it('coalesces same-version lifecycle compiles regardless of duplicate transport content', async () => {
+    const logger = createSpyLogger();
+    const { topology, sent } = makeFakeTopology((message) => {
+      if (
+        message instanceof DispatchDocumentOpen ||
+        (message as { _tag?: string })._tag === 'DispatchDocumentChange'
+      ) {
+        return { accepted: true };
+      }
+      if (message instanceof CompileDocument) {
+        return new Promise(() => {});
+      }
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(topology, logger);
+    const uri = 'file:///workspace/HugeService.cls';
+
+    await Promise.all([
+      dispatcher.dispatch('documentOpen', {
+        document: {
+          uri,
+          languageId: 'apex',
+          version: 1,
+          getText: () => 'public class HugeService {}',
+        },
+      }),
+      dispatcher.dispatch('documentChange', {
+        document: {
+          uri,
+          languageId: 'apex',
+          version: 1,
+          getText: () => 'public class HugeService { void changed() {} }',
+        },
+      }),
+    ]);
+
+    expect(
+      sent.filter((message) => message instanceof CompileDocument),
+    ).toHaveLength(1);
+  });
+
+  it('allows a later identical lifecycle event to retry after a compile failure', async () => {
+    const logger = {
+      ...createSpyLogger(),
+      warn: vi.fn(),
+    } as LoggerInterface;
+    let compileAttempts = 0;
+    const { topology, sent } = makeFakeTopology((message) => {
+      if (message instanceof DispatchDocumentOpen) return { accepted: true };
+      if (message instanceof CompileDocument) {
+        compileAttempts++;
+        if (compileAttempts === 1) {
+          return Promise.reject(new Error('compiler unavailable'));
+        }
+        return { compiledCount: 1 };
+      }
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(topology, logger);
+    const event = {
+      document: {
+        uri: 'file:///workspace/HugeService.cls',
+        languageId: 'apex',
+        version: 1,
+        getText: () => 'public class HugeService {}',
+      },
+    };
+
+    await dispatcher.dispatch('documentOpen', event);
+    await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledTimes(1));
+    await dispatcher.dispatch('documentOpen', event);
+    await vi.waitFor(() => expect(compileAttempts).toBe(2));
+    expect(
+      sent.filter((message) => message instanceof CompileDocument),
+    ).toHaveLength(2);
   });
 
   it('invalidates the workspace after deferred references drain or shared sObject installation', async () => {

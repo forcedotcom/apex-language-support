@@ -446,6 +446,8 @@ const runtimeWorkerData = workerData as
       compilationPoolSize?: number;
       compilationConcurrency?: number;
       workerScript?: string;
+      spanCollectorUrl?: string;
+      symbolStateRecorderDetail?: 'off' | 'summary' | 'full';
     }
   | undefined;
 if (runtimeWorkerData?.role === 'compiler') {
@@ -503,17 +505,28 @@ const CompilationWorkerPoolLive =
                 Effect.provide(
                   RpcWorker.layerInitialMessage(
                     InitializeCompilationWorker,
-                    Effect.succeed(new InitializeCompilationWorker({})),
+                    Effect.succeed(
+                      new InitializeCompilationWorker({
+                        spanCollectorUrl: runtimeWorkerData?.spanCollectorUrl,
+                        symbolStateRecorderDetail:
+                          runtimeWorkerData?.symbolStateRecorderDetail,
+                      }),
+                    ),
                   ),
                 ),
               );
               const client = yield* RpcClient.make(
                 CompilationWorkerRpcGroup,
               ).pipe(Effect.provideService(RpcClient.Protocol, protocol));
+              const workerInit = new InitializeCompilationWorker({
+                spanCollectorUrl: runtimeWorkerData?.spanCollectorUrl,
+                symbolStateRecorderDetail:
+                  runtimeWorkerData?.symbolStateRecorderDetail,
+              });
               yield* Effect.forEach(
                 Array.from({ length: compilationPoolSize }),
                 () =>
-                  client.InitializeCompilationWorker({}).pipe(
+                  client.InitializeCompilationWorker(workerInit).pipe(
                     Effect.tap(() =>
                       Effect.sync(() => {
                         initializedWorkers += 1;
@@ -567,6 +580,13 @@ const workerBaseWithUnavailableCompilationPool = workerBaseLayer.pipe(
 
 const compilerWorkerProgram = Effect.gen(function* () {
   const init = yield* RpcWorker.initialMessage(InitializeCompilationWorker);
+  if (init.spanCollectorUrl) {
+    yield* Effect.tryPromise({
+      try: () =>
+        initWorkerTracing(init.spanCollectorUrl!, 'apex-ls-worker-compiler'),
+      catch: () => undefined,
+    }).pipe(Effect.ignore);
+  }
   const { handlers, layer } = makeCompilationWorkerRpcHandlers();
   yield* handlers.InitializeCompilationWorker(init);
   return yield* RpcServer.make(CompilationWorkerRpcGroup).pipe(

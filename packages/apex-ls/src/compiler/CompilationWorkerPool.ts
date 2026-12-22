@@ -6,10 +6,10 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import { Context, Duration, Effect } from 'effect';
-import type {
+import { Context, Duration, Effect, Option } from 'effect';
+import {
   CompileApexFile,
-  CompileApexFileSuccess,
+  type CompileApexFileSuccess,
 } from '@salesforce/apex-lsp-shared';
 
 export interface CompilationWorkerPoolService {
@@ -138,16 +138,28 @@ export function fromCompilationWorkerExecutor(
             ),
           ),
           Effect.flatMap((waiter) =>
-            restore(pool.executeEffect(request)).pipe(
-              Effect.ensuring(
-                Effect.sync(() => {
-                  if (waiter.state === 'acquired') {
-                    waiter.state = 'released';
-                    releasePermit();
-                  }
-                }),
-              ),
-            ),
+            Effect.gen(function* () {
+              const activeSpan = yield* Effect.option(Effect.currentSpan);
+              const traceContext = Option.match(activeSpan, {
+                onNone: () => undefined,
+                onSome: ({ traceId, spanId, sampled }) =>
+                  `00-${traceId}-${spanId}-${sampled ? '01' : '00'}`,
+              });
+              return yield* restore(
+                pool.executeEffect(
+                  new CompileApexFile({ ...request, traceContext }),
+                ),
+              ).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    if (waiter.state === 'acquired') {
+                      waiter.state = 'released';
+                      releasePermit();
+                    }
+                  }),
+                ),
+              );
+            }),
           ),
         ),
       ).pipe(

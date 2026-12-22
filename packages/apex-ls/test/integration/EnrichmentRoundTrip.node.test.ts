@@ -2671,6 +2671,22 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
           textDocument: { uri: IMPL3_URI },
         }),
       );
+      // Lifecycle dispatch acknowledges version-bound storage before the owner
+      // compilation commits. The next implementation request must observe the
+      // edited implementor's committed graph state, not race that background
+      // compile.
+      const awaitSymbolDataReady = dispatcher.awaitSymbolDataReady;
+      if (!awaitSymbolDataReady) {
+        throw new Error('Worker dispatcher does not support symbol readiness');
+      }
+      const implReady = yield* Effect.promise(() =>
+        awaitSymbolDataReady.call(dispatcher, IMPL3_URI, 2, 10_000),
+      );
+      if (!implReady.ready) {
+        throw new Error(
+          `FaceImpl3 v2 did not become ready: ${implReady.reason ?? 'unknown'}`,
+        );
+      }
 
       // 5. Second go-to-implementation — must now include FaceImpl3.
       const secondResult = yield* Effect.promise(() =>

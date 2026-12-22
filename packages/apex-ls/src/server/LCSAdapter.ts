@@ -2973,6 +2973,8 @@ export class LCSAdapter {
       const serverMode = LSPConfigurationManager.getInstance()
         .getCapabilitiesManager()
         .getMode();
+      const symbolStateRecorderDetail =
+        apexSettings.environment?.symbolStateRecorderDetail ?? 'off';
 
       const mainLogLevel = apexSettings.logLevel ?? 'error';
 
@@ -3017,6 +3019,7 @@ export class LCSAdapter {
         logger: adapter.logger,
         logLevel: mainLogLevel,
         serverMode,
+        symbolStateRecorderDetail,
         spanCollectorUrl,
         dataOwnerConcurrency,
         compilationConcurrency,
@@ -3070,6 +3073,8 @@ export class LCSAdapter {
               role,
               compilationPoolSize,
               compilationConcurrency,
+              spanCollectorUrl,
+              symbolStateRecorderDetail,
             },
           });
         };

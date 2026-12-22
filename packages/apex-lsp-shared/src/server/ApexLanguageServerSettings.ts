@@ -16,6 +16,9 @@ export type RuntimePlatform = 'desktop' | 'web';
  */
 export type ServerMode = 'production' | 'development';
 
+/** Detail retained by the semantic-state diagnostic flight recorder. */
+export type SymbolStateRecorderDetail = 'off' | 'summary' | 'full';
+
 /**
  * Comment collection settings for different LSP operations
  */
@@ -71,6 +74,13 @@ export interface EnvironmentSettings {
 
   /** Current server mode */
   serverMode: ServerMode;
+
+  /**
+   * Semantic-state flight-recorder detail. `summary` retains cheap transition
+   * facts; `full` additionally captures whole-table forensic state. Production
+   * defaults to `off` but may opt in for a targeted diagnostic capture.
+   */
+  symbolStateRecorderDetail?: SymbolStateRecorderDetail;
 
   /** Profiling mode:
    * 'none' = disabled,
