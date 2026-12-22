@@ -928,7 +928,30 @@ export class SymbolReferenceFactory {
     typeName: string,
     location: SymbolLocation,
     parentContext?: string,
+    preciseLocations?: SymbolLocation[],
   ): SymbolReference {
+    const parts = typeName.includes('.') ? this.parseTypeName(typeName) : [];
+    // Chain only with one parser location per segment; a shared fallback
+    // location would put a segment's node on another segment's token.
+    if (parts.length > 1 && preciseLocations?.length === parts.length) {
+      const chainNodes = parts.map(
+        (part, i) =>
+          new EnhancedSymbolReference(
+            part,
+            preciseLocations[i],
+            i === parts.length - 1
+              ? ReferenceContext.GENERIC_PARAMETER_TYPE
+              : ReferenceContext.NAMESPACE,
+            { parentContext },
+          ),
+      );
+      return this.createChainedTypeReference(
+        chainNodes,
+        typeName,
+        location,
+        parentContext,
+      );
+    }
     return new EnhancedSymbolReference(
       typeName,
       location,

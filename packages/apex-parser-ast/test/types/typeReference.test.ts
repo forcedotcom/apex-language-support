@@ -127,6 +127,59 @@ describe('SymbolReference Data Structures', () => {
       });
     });
 
+    describe('createGenericParameterTypeReference', () => {
+      const loc = (startColumn: number, endColumn: number) => ({
+        symbolRange: { startLine: 1, startColumn, endLine: 1, endColumn },
+        identifierRange: { startLine: 1, startColumn, endLine: 1, endColumn },
+      });
+
+      it('keeps an unqualified name flat', () => {
+        const reference =
+          SymbolReferenceFactory.createGenericParameterTypeReference(
+            'Inner',
+            mockLocation,
+            'testMethod',
+          );
+        expect(reference.name).toBe('Inner');
+        expect(reference.context).toBe(ReferenceContext.GENERIC_PARAMETER_TYPE);
+        expect(reference.chainNodes).toBeUndefined();
+      });
+
+      it('chains a dotted name with one precise location per segment', () => {
+        const reference =
+          SymbolReferenceFactory.createGenericParameterTypeReference(
+            'Outer.Inner',
+            loc(5, 10),
+            'testMethod',
+            [loc(5, 10), loc(11, 16)],
+          );
+        expect(reference.name).toBe('Outer.Inner');
+        expect(reference.context).toBe(ReferenceContext.GENERIC_PARAMETER_TYPE);
+        expect(reference.chainNodes?.map((n) => [n.name, n.context])).toEqual([
+          ['Outer', ReferenceContext.NAMESPACE],
+          ['Inner', ReferenceContext.GENERIC_PARAMETER_TYPE],
+        ]);
+        expect(reference.chainNodes?.[1].location.identifierRange).toEqual(
+          loc(11, 16).identifierRange,
+        );
+        expect(reference.location.identifierRange).toMatchObject({
+          startColumn: 5,
+          endColumn: 16,
+        });
+      });
+
+      it('stays flat when segment locations do not match the segments', () => {
+        const reference =
+          SymbolReferenceFactory.createGenericParameterTypeReference(
+            'Outer.Inner',
+            mockLocation,
+            'testMethod',
+            [loc(5, 10)],
+          );
+        expect(reference.chainNodes).toBeUndefined();
+      });
+    });
+
     describe('createFieldAccessReference', () => {
       it('should create field access reference', () => {
         const reference = SymbolReferenceFactory.createFieldAccessReference(

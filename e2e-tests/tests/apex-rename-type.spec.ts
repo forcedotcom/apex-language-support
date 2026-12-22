@@ -28,6 +28,9 @@ import { test, expect } from '../fixtures/apexFixtures';
  *  6. a nested (inner) class — the salesforcedx-vscode#6555 repro shape — is
  *     renamed with its constructor, its uses in a sibling inner class and its
  *     `Outer.Inner` uses in another file, with no file rename (W-25227671).
+ *  7. an inner class referenced in another file ONLY as a qualified generic
+ *     argument (`List<Outer.Inner>`, `Map<String, Outer.Inner>`) is renamed
+ *     there too, with no decline (W-25370411).
  *
  * Every case uses its own fixture files, because file renames mutate the
  * workspace and the cases share one serial session. Fixture bodies never repeat
@@ -527,6 +530,76 @@ test.describe('Apex Rename Symbol - Type', () => {
       );
       const body = normalized.slice(normalized.indexOf('public with sharing'));
       expect(body).not.toContain('RenameTypeNestedInner');
+    });
+  });
+
+  test('renames a nested class used only as a qualified generic argument in another file', async ({
+    apexEditor,
+    outlineView,
+  }) => {
+    // W-25370411 — `List<Outer.Inner>` carries per-segment parser references,
+    // so renameType no longer declines with "unclassified ... token".
+    await test.step('Open the consumer then the declaring file', async () => {
+      await apexEditor.openFile('RenameTypeGenericUser.cls');
+      await apexEditor.waitForLanguageServerReady();
+      await apexEditor.openFile('RenameTypeGenericSvc.cls');
+      await apexEditor.waitForLanguageServerReady();
+    });
+
+    await test.step('Wait for full workspace ingestion', async () => {
+      await apexEditor.waitForWorkspaceReady();
+    });
+
+    await test.step('Warm the request pool for prepareRename', async () => {
+      await apexEditor.openFile('RenameTypeGenericSvc.cls');
+      await outlineView.open();
+      const mainClass = await outlineView.findSymbol(
+        'RenameTypeGenericSvc',
+        20000,
+      );
+      expect(
+        mainClass,
+        'Outline (documentSymbol) must resolve RenameTypeGenericSvc before F2',
+      ).not.toBeNull();
+    });
+
+    await test.step('Position on the inner class name and rename', async () => {
+      // Line 3: `    public class RenameTypeGenericPoint {` — the name starts at
+      // column 18; column 24 is INSIDE the token.
+      await apexEditor.goToPosition(3, 24);
+      await apexEditor.rename('RenameTypeGenericSpot');
+    });
+
+    await test.step('Assert the declaring file is rewritten in place', async () => {
+      await apexEditor.waitForActiveTab('RenameTypeGenericSvc.cls');
+      await apexEditor.waitForContentToInclude('RenameTypeGenericSpot');
+      const normalized = normalize(await apexEditor.getContent());
+      expect(normalized).toMatch(/class\s+RenameTypeGenericSpot\s*\{/);
+      expect(normalized).toMatch(
+        /public\s+RenameTypeGenericSpot\s*\(\s*\)\s*\{/,
+      );
+      expect(normalized).toMatch(
+        /List\s*<\s*RenameTypeGenericSpot\s*>\s+locate/,
+      );
+      expect(normalized).toMatch(
+        /new\s+List\s*<\s*RenameTypeGenericSpot\s*>\s*\(\s*\)/,
+      );
+      expect(normalized).not.toContain('RenameTypeGenericPoint');
+    });
+
+    await test.step('Assert the qualified generic arguments in another file are rewritten', async () => {
+      await apexEditor.openFile('RenameTypeGenericUser.cls');
+      await apexEditor.waitForContentToInclude('RenameTypeGenericSpot');
+      const normalized = normalize(await apexEditor.getContent());
+      const qualified = 'RenameTypeGenericSvc\\.RenameTypeGenericSpot';
+      expect(normalized).toMatch(
+        new RegExp(`List\\s*<\\s*${qualified}\\s*>\\s+points`),
+      );
+      const mapOf = `Map\\s*<\\s*String\\s*,\\s*${qualified}\\s*>`;
+      expect(normalized).toMatch(
+        new RegExp(`${mapOf}\\s+byName\\s*=\\s*new\\s+${mapOf}`),
+      );
+      expect(normalized).not.toContain('RenameTypeGenericPoint');
     });
   });
 
