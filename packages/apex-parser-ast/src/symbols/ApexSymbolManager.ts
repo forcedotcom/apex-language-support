@@ -120,6 +120,7 @@ import {
   isPositionOnFirstNode as posOnFirstNode,
   findChainMemberAtPosition as findChainMember,
   findContainingSymbolFromSymbolTable as containingSymFromST,
+  type ContainingSymbolLookupStats,
 } from './ops/positionUtils';
 import { createResolutionContextFromSymbolTable } from './ops/resolutionContext';
 import type {
@@ -237,13 +238,18 @@ interface ReferenceResolutionStats extends ResolverStats {
   localPartialResolutions: number;
 }
 
-interface CrossFileReferenceResolutionStats {
+interface OperationResolutionStats {
+  readonly elapsedMsByOperation?: HashMap<string, number>;
+  readonly countByOperation?: HashMap<string, number>;
+}
+
+interface CrossFileReferenceResolutionStats extends OperationResolutionStats {
   readonly elapsedMsByContext: HashMap<string, number>;
   readonly countByContext: HashMap<string, number>;
   readonly elapsedMsByPhase: HashMap<string, number>;
   readonly countByPhase: HashMap<string, number>;
-  readonly elapsedMsByOperation: HashMap<string, number>;
-  readonly countByOperation: HashMap<string, number>;
+  readonly sameFileFallbackResolver: ResolverStats;
+  readonly sourceSymbolLookup: ContainingSymbolLookupStats;
 }
 
 /**
@@ -258,6 +264,14 @@ interface CrossFileReferenceResolutionIndex {
   readonly containingType: TypeSymbol | undefined;
   readonly hasValueReferenceByLocationAndName: CaseInsensitiveHashMap<boolean>;
   readonly declarationsByTypeReferenceId: HashMap<string, VariableSymbol[]>;
+  readonly symbolsByParentId: HashMap<string, ApexSymbol[]>;
+  /**
+   * Resolution outcomes scoped to one complete parser-table pass. These retain
+   * the qualified resolver's established negative-result caching semantics
+   * without sharing state across files, workers, or later invocations.
+   */
+  readonly qualifiedResolutionCache: HashMap<string, ApexSymbol | null>;
+  readonly memberResolutionCache: HashMap<string, ApexSymbol | null>;
 }
 
 interface SameFileSymbolIndex {
@@ -689,6 +703,19 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     const symbols = this.symbolRefManager.getSymbolsInFile(normalizedUri);
     this.unifiedCache.set(cacheKey, symbols, 'file_lookup');
     return symbols;
+  }
+
+  /**
+   * Route a cross-file member query to the type's current parser table. The
+   * table owns member indexes; this manager owns type-to-file graph routing.
+   */
+  async findMethodsInType(
+    type: ApexSymbol,
+    methodName: string,
+  ): Promise<ApexSymbol[]> {
+    if (!type.fileUri) return [];
+    const table = await this.getSymbolTableForFile(type.fileUri);
+    return table ? [...table.getMethodsForTypeByName(type.id, methodName)] : [];
   }
 
   async getVisibleSymbolsAtPosition(
@@ -2889,9 +2916,15 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
         // Process same-file reference - resolve and add to graph
         // This is the same logic as processSymbolReferenceToGraphEffect for same-file refs
+        const sameFileSourceLookupStartedAt = Date.now();
         const sourceSymbol = self.findContainingSymbolFromSymbolTable(
           typeRef,
           symbolTable,
+        );
+        self.recordCrossFileResolutionOperation(
+          stats,
+          'same-file.source.parser-scope-lookup',
+          sameFileSourceLookupStartedAt,
         );
         if (!sourceSymbol) {
           return;
@@ -3057,6 +3090,9 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
       string,
       VariableSymbol[]
     >();
+    const symbolsByParentId = new HashMap<string, ApexSymbol[]>();
+    const qualifiedResolutionCache = new HashMap<string, ApexSymbol | null>();
+    const memberResolutionCache = new HashMap<string, ApexSymbol | null>();
     let containingType: TypeSymbol | undefined;
     for (const symbol of symbols) {
       const matches = symbolsByExactName.get(symbol.name);
@@ -3078,6 +3114,14 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
           declarationsByTypeReferenceId.set(symbol.type.typeReferenceId, [
             symbol,
           ]);
+        }
+      }
+      if (symbol.parentId) {
+        const children = symbolsByParentId.get(symbol.parentId);
+        if (children) {
+          children.push(symbol);
+        } else {
+          symbolsByParentId.set(symbol.parentId, [symbol]);
         }
       }
     }
@@ -3102,6 +3146,9 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
       containingType,
       hasValueReferenceByLocationAndName,
       declarationsByTypeReferenceId,
+      symbolsByParentId,
+      qualifiedResolutionCache,
+      memberResolutionCache,
     };
   }
 
@@ -3131,18 +3178,25 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
   }
 
   private recordCrossFileResolutionOperation(
-    stats: CrossFileReferenceResolutionStats | undefined,
+    stats: OperationResolutionStats | ReferenceResolutionStats | undefined,
     operation: string,
     startedAt: number,
   ): void {
-    if (!stats) return;
-    stats.countByOperation.set(
+    const operationStats = stats as OperationResolutionStats | undefined;
+    if (
+      !operationStats?.countByOperation ||
+      !operationStats.elapsedMsByOperation
+    )
+      return;
+    operationStats.countByOperation.set(
       operation,
-      (stats.countByOperation.get(operation) ?? 0) + 1,
+      (operationStats.countByOperation.get(operation) ?? 0) + 1,
     );
-    stats.elapsedMsByOperation.set(
+    operationStats.elapsedMsByOperation.set(
       operation,
-      (stats.elapsedMsByOperation.get(operation) ?? 0) + Date.now() - startedAt,
+      (operationStats.elapsedMsByOperation.get(operation) ?? 0) +
+        Date.now() -
+        startedAt,
     );
   }
 
@@ -4183,6 +4237,31 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
           countByPhase: new HashMap(),
           elapsedMsByOperation: new HashMap(),
           countByOperation: new HashMap(),
+          sameFileFallbackResolver: {
+            resolverCalls: 0,
+            resolverQualifiedCalls: 0,
+            resolverQualifiedMs: 0,
+            resolverScopeHierarchyMs: 0,
+            resolverScopeSearchMs: 0,
+            resolverDirectLookupMs: 0,
+            resolverBuiltInMs: 0,
+            resolverPreResolvedHits: 0,
+            resolverQualifiedThisCalls: 0,
+            resolverQualifiedThisLookupMs: 0,
+            resolverQualifiedGlobalLookupMs: 0,
+            resolverQualifiedResolveMemberMs: 0,
+            resolverQualifiedStandardClassMs: 0,
+            resolverQualifiedCacheHits: 0,
+            resolverQualifiedCacheMisses: 0,
+            resolverQualifiedTypeContextPromotions: 0,
+            resolverMemberContextCacheHits: 0,
+            resolverMemberContextCacheMisses: 0,
+          },
+          sourceSymbolLookup: {
+            calls: 0,
+            scopeHierarchyMs: 0,
+            ownerLookupMs: 0,
+          },
         };
         const resolutionIndex =
           self.buildCrossFileReferenceResolutionIndex(symbolTable);
@@ -4315,13 +4394,19 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
               })),
           ),
           'reference.cross_file_operation_profile': JSON.stringify(
-            [...resolutionStats.elapsedMsByOperation.entries()]
+            [...resolutionStats.elapsedMsByOperation!.entries()]
               .sort(([, left], [, right]) => (right ?? 0) - (left ?? 0))
               .map(([operation, elapsedMs]) => ({
                 operation,
-                count: resolutionStats.countByOperation.get(operation) ?? 0,
+                count: resolutionStats.countByOperation!.get(operation) ?? 0,
                 elapsedMs: elapsedMs ?? 0,
               })),
+          ),
+          'reference.same_file_fallback_profile': JSON.stringify(
+            resolutionStats.sameFileFallbackResolver,
+          ),
+          'reference.source_symbol_lookup_profile': JSON.stringify(
+            resolutionStats.sourceSymbolLookup,
           ),
         });
       } finally {
@@ -5097,6 +5182,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
             const sourceSymbol = self.findContainingSymbolFromSymbolTable(
               typeRef,
               symbolTable,
+              stats?.sourceSymbolLookup,
             );
             self.recordCrossFileResolutionOperation(
               stats,
@@ -5188,6 +5274,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
           const sourceSymbol = self.findContainingSymbolFromSymbolTable(
             typeRef,
             symbolTable,
+            stats?.sourceSymbolLookup,
           );
           self.recordCrossFileResolutionOperation(
             stats,
@@ -5276,9 +5363,15 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
         let targetSymbol: ApexSymbol | null = null;
         if (typeRef.resolvedSymbolId) {
           // Fast path: use pre-resolved symbol ID from listener second-pass
+          const preResolvedLookupStartedAt = Date.now();
           const resolvedId = typeRef.resolvedSymbolId;
           targetSymbol = yield* Effect.promise(() =>
             self.getSymbol(resolvedId),
+          );
+          self.recordCrossFileResolutionOperation(
+            stats,
+            'same-file.target.pre-resolved-id-lookup',
+            preResolvedLookupStartedAt,
           );
           if (
             targetSymbol &&
@@ -5299,6 +5392,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
         // Fall back to normal resolution if not already resolved
         if (!targetSymbol) {
+          const fallbackTargetLookupStartedAt = Date.now();
           targetSymbol = yield* Effect.tryPromise({
             try: () =>
               self.findTargetSymbolForReference(
@@ -5306,6 +5400,10 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
                 fileUri,
                 sourceSymbol,
                 symbolTable,
+                index?.qualifiedResolutionCache,
+                index?.memberResolutionCache,
+                stats?.sameFileFallbackResolver,
+                index?.symbolsByParentId,
               ),
             catch: (error) => error as Error,
           }).pipe(Effect.catch(() => Effect.succeed(null)));
@@ -5313,6 +5411,11 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
             // Update resolvedSymbolId if not already set
             typeRef.resolvedSymbolId = targetSymbol.id;
           }
+          self.recordCrossFileResolutionOperation(
+            stats,
+            'same-file.target.fallback-lookup',
+            fallbackTargetLookupStartedAt,
+          );
         }
 
         if (!targetSymbol) {
@@ -5345,6 +5448,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
         // 3. Add to graph directly (symbols are already in graph from addSymbolTable)
         // Get symbols from graph to ensure we use the exact instances stored there
+        const sameFileGraphLookupStartedAt = Date.now();
         const sourceSymbolsInGraph = self.symbolRefManager.findSymbolByName(
           sourceSymbol.name,
         );
@@ -5361,6 +5465,11 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
               (s) => s.fileUri === resolvedTargetSymbol.fileUri,
             )
           : targetSymbolsInGraph[0];
+        self.recordCrossFileResolutionOperation(
+          stats,
+          'same-file.graph.symbol-lookup',
+          sameFileGraphLookupStartedAt,
+        );
 
         // Symbols should be in graph since addSymbolTable runs before processSymbolReferencesToGraph
         // If they're not, queue for when they are added (rare edge case)
@@ -5388,7 +5497,14 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
 
         // Add the reference to the symbol graph using symbols from the graph
         // This is deterministic for same-file references since both symbols are resolved from SymbolTable
+        const sameFileStaticnessStartedAt = Date.now();
         const isStatic = yield* self.isStaticReferenceEffect(typeRef);
+        self.recordCrossFileResolutionOperation(
+          stats,
+          'same-file.reference.staticness',
+          sameFileStaticnessStartedAt,
+        );
+        const sameFileGraphAddReferenceStartedAt = Date.now();
         self.symbolRefManager.addReference(
           sourceInGraph,
           targetInGraph,
@@ -5400,6 +5516,11 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
             argumentCount: typeRef.argumentCount,
             argumentTypes: typeRef.argumentTypes,
           },
+        );
+        self.recordCrossFileResolutionOperation(
+          stats,
+          'same-file.graph.add-reference',
+          sameFileGraphAddReferenceStartedAt,
         );
         // Also attribute the head of a qualified reference (`A.B`) to type `A`.
         yield* self.addHeadQualifierReferenceEffect(
@@ -5536,8 +5657,9 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
   private findContainingSymbolFromSymbolTable(
     typeRef: SymbolReference,
     symbolTable: SymbolTable,
+    lookupStats?: ContainingSymbolLookupStats,
   ): ApexSymbol | null {
-    return containingSymFromST(typeRef, symbolTable);
+    return containingSymFromST(typeRef, symbolTable, lookupStats);
   }
 
   /**
@@ -5555,6 +5677,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     qualifiedResolutionCache?: HashMap<string, ApexSymbol | null>,
     memberResolutionCache?: HashMap<string, ApexSymbol | null>,
     resolverStats?: ResolverStats,
+    symbolsByParentId?: HashMap<string, ApexSymbol[]>,
   ): Promise<ApexSymbol | null> {
     return findTargetSymForRefOp(
       this as unknown as SymbolManagerOps,
@@ -5565,6 +5688,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
       qualifiedResolutionCache,
       memberResolutionCache,
       resolverStats,
+      symbolsByParentId,
     );
   }
 

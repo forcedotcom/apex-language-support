@@ -336,6 +336,10 @@ export class CompileDocument extends Schema.TaggedClass<CompileDocument>()(
     languageId: Schema.String,
     version: Schema.Number,
     priority: Schema.Literals(['high', 'low']),
+    /** Lifecycle notification that scheduled this interactive compilation. */
+    trigger: Schema.optional(
+      Schema.Literals(['didOpen', 'didChange', 'didSave']),
+    ),
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),
   },

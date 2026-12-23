@@ -64,7 +64,8 @@ Coordinator (language-server main thread)
 - For open, change, and save, acknowledge durable document storage before the
   version-bound compilation and graph commit finish. Current-semantic requests
   wait on the readiness latch; coalesce only identical in-flight URI/version
-  compiles, never the lifecycle storage notifications themselves.
+  compiles, never the lifecycle storage notifications themselves. Before
+  compiling, skip a request whose stored owner version has advanced.
 
 ### Request-pool workers
 - Pool of workers for parallel LSP request processing
@@ -132,6 +133,14 @@ collector.
 Compilation workers extract the `CompileApexFile` trace context and emit
 `compiler.compile` and `compiler.serializeSymbols` child spans. Do not route
 span payloads through the coordinator or LSP.
+
+Lifecycle spans record the document URI, version, editor-session epoch, and
+`didOpen`/`didChange`/`didSave`/`didClose` event. Interactive compile spans
+record the scheduling trigger and whether they compiled or skipped missing,
+stale, or already-current document work.
+
+Workspace ingestion and compilation chunk spans include the file URI, version,
+only for single-file chunks.
 
 `apex.environment.symbolStateRecorderDetail` is separate from OTLP tracing. It
 controls parser-owned semantic-state diagnostic capture: `off`, `summary`, or

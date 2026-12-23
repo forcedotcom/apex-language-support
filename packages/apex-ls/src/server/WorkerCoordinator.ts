@@ -1987,7 +1987,20 @@ function buildCompileMessage(
   const version = p.document?.version ?? p.textDocument?.version ?? 0;
   const languageId = p.document?.languageId ?? 'apex';
   const priority = type === 'documentOpen' ? 'high' : 'high';
-  return new CompileDocument({ uri, content, languageId, version, priority });
+  const trigger =
+    type === 'documentOpen'
+      ? 'didOpen'
+      : type === 'documentChange'
+        ? 'didChange'
+        : 'didSave';
+  return new CompileDocument({
+    uri,
+    content,
+    languageId,
+    version,
+    priority,
+    trigger,
+  });
 }
 
 /**

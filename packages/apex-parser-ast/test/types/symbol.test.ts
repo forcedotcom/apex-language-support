@@ -784,6 +784,104 @@ describe('SymbolTable', () => {
     table = new SymbolTable();
   });
 
+  it('indexes variable-like symbols by case-insensitive Apex name', () => {
+    const field = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'field-id',
+      name: 'Counter',
+      kind: SymbolKind.Field,
+      type: { name: 'Integer' },
+    } as VariableSymbol;
+    const property = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'property-id',
+      name: 'Counter',
+      kind: SymbolKind.Property,
+      type: { name: 'Integer' },
+    } as VariableSymbol;
+
+    table.addSymbol(field);
+    expect(table.getVariableLikeSymbolsByName('counter')).toEqual([field]);
+
+    table.addSymbol(property);
+    expect(table.getVariableLikeSymbolsByName('COUNTER')).toEqual([
+      field,
+      property,
+    ]);
+  });
+
+  it('indexes same-table types by case-insensitive Apex name', () => {
+    const type = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'type-id',
+      name: 'VisibleType',
+      kind: SymbolKind.Class,
+    } as TypeSymbol;
+
+    table.addSymbol(type);
+
+    expect(table.getTypeSymbolsByName('VISIBLETYPE')).toEqual([type]);
+  });
+
+  it('finds symbols in a scope using Apex case-insensitive names', () => {
+    const field = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'scoped-field-id',
+      name: 'Counter',
+      kind: SymbolKind.Field,
+      type: { name: 'Integer' },
+    } as VariableSymbol;
+
+    table.addSymbol(field);
+
+    expect(table.findSymbolInScope(null, 'counter')).toBe(field);
+  });
+
+  it('finds methods declared by a type through its class block', () => {
+    const type = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'owner-type-id',
+      name: 'Owner',
+      kind: SymbolKind.Class,
+      key: {
+        ...MOCK_SYMBOL_PROPS.key,
+        unifiedId: 'owner-type-id',
+      },
+    } as TypeSymbol;
+    const classBlock = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'owner-class-block-id',
+      name: 'Owner',
+      kind: SymbolKind.Block,
+      scopeType: 'class',
+      parentId: null,
+      key: {
+        ...MOCK_SYMBOL_PROPS.key,
+        unifiedId: 'owner-class-block-id',
+      },
+    } as ScopeSymbol;
+    const method = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'owner-method-id',
+      name: 'DoWork',
+      kind: SymbolKind.Method,
+      parentId: null,
+      parameters: [],
+      key: {
+        ...MOCK_SYMBOL_PROPS.key,
+        unifiedId: 'owner-method-id',
+      },
+    } as MethodSymbol;
+
+    table.addSymbol(type);
+    classBlock.parentId = type.id;
+    table.addSymbol(classBlock);
+    method.parentId = classBlock.id;
+    table.addSymbol(method);
+
+    expect(table.getMethodsForTypeByName(type.id, 'dowork')).toEqual([method]);
+  });
+
   it('should initialize with a root scope', () => {
     // File scope is created when enterScope is called with 'file' type
     // For now, create it explicitly for this test

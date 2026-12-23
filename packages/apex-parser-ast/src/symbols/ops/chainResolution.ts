@@ -3528,6 +3528,7 @@ export async function findTargetSymbolForReference(
   qualifiedResolutionCache?: HashMap<string, ApexSymbol | null>,
   memberResolutionCache?: HashMap<string, ApexSymbol | null>,
   resolverStats?: ResolverStats,
+  symbolsByParentId?: HashMap<string, ApexSymbol[]>,
 ): Promise<ApexSymbol | null> {
   const requiresType = isExplicitTypeReferenceContext(typeRef.context);
   const requiresSObject =
@@ -3601,23 +3602,24 @@ export async function findTargetSymbolForReference(
     }
 
     const allFileSymbols = symbolTable.getAllSymbols();
+    const childSymbols = (parentId: string): ApexSymbol[] =>
+      symbolsByParentId?.get(parentId) ??
+      allFileSymbols.filter((symbol) => symbol.parentId === parentId);
     const scopeSearchStart = Date.now();
 
     const innermostToOutermost = [...scopeHierarchy].reverse();
     for (const blockSymbol of innermostToOutermost) {
-      const directChildren = allFileSymbols.filter(
-        (symbol) =>
-          symbol.name === typeRef.name && symbol.parentId === blockSymbol.id,
+      const directChildren = childSymbols(blockSymbol.id).filter(
+        (symbol) => symbol.name === typeRef.name,
       );
 
-      const nestedBlocks = allFileSymbols.filter((s) => {
-        if (s.kind !== SymbolKind.Block || s.parentId !== blockSymbol.id) {
-          return false;
-        }
-        return scopeHierarchy.some(
-          (hierarchyBlock) => hierarchyBlock.id === s.id,
-        );
-      });
+      const nestedBlocks = childSymbols(blockSymbol.id).filter(
+        (symbol) =>
+          symbol.kind === SymbolKind.Block &&
+          scopeHierarchy.some(
+            (hierarchyBlock) => hierarchyBlock.id === symbol.id,
+          ),
+      );
       const symbolsInNestedBlocks: ApexSymbol[] = [];
       for (const nestedBlock of nestedBlocks) {
         const isInHierarchy = scopeHierarchy.some(
@@ -3626,10 +3628,8 @@ export async function findTargetSymbolForReference(
         if (!isInHierarchy) {
           continue;
         }
-        const nestedSymbols = allFileSymbols.filter(
-          (symbol) =>
-            symbol.name?.toLowerCase() === typeRef.name.toLowerCase() &&
-            symbol.parentId === nestedBlock.id,
+        const nestedSymbols = childSymbols(nestedBlock.id).filter(
+          (symbol) => symbol.name?.toLowerCase() === typeRef.name.toLowerCase(),
         );
         symbolsInNestedBlocks.push(...nestedSymbols);
       }
@@ -3664,11 +3664,8 @@ export async function findTargetSymbolForReference(
       const isMethodLevel = blockSymbol.scopeType === 'method';
 
       if (isClassOrFileLevel) {
-        const classFields = allFileSymbols.filter(
-          (s) =>
-            s.name === typeRef.name &&
-            s.parentId === blockSymbol.id &&
-            s.kind === SymbolKind.Field,
+        const classFields = childSymbols(blockSymbol.id).filter(
+          (s) => s.name === typeRef.name && s.kind === SymbolKind.Field,
         );
         if (classFields.length > 0) {
           if (resolverStats) {
@@ -3677,11 +3674,8 @@ export async function findTargetSymbolForReference(
           }
           return classFields[0];
         }
-        const classMethods = allFileSymbols.filter(
-          (s) =>
-            s.name === typeRef.name &&
-            s.parentId === blockSymbol.id &&
-            s.kind === SymbolKind.Method,
+        const classMethods = childSymbols(blockSymbol.id).filter(
+          (s) => s.name === typeRef.name && s.kind === SymbolKind.Method,
         );
         if (classMethods.length > 0) {
           if (resolverStats) {
@@ -3693,11 +3687,8 @@ export async function findTargetSymbolForReference(
       }
 
       if (isMethodLevel) {
-        const parameters = allFileSymbols.filter(
-          (s) =>
-            s.name === typeRef.name &&
-            s.parentId === blockSymbol.id &&
-            s.kind === SymbolKind.Parameter,
+        const parameters = childSymbols(blockSymbol.id).filter(
+          (s) => s.name === typeRef.name && s.kind === SymbolKind.Parameter,
         );
         if (parameters.length > 0) {
           if (resolverStats) {

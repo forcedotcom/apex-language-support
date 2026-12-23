@@ -210,7 +210,28 @@ export const VariableResolutionValidator: Validator = {
       // Find the containing class for context
       const containingClass = allSymbols.find(isClassOrInterfaceSymbol);
 
+      // Cross-file member resolution needs the request worker's graph snapshot.
+      // Fetch it once for this invocation instead of reconstructing the same
+      // combined symbol list for every field and chain step.
+      const completionSymbolsStart = performance.now();
+      const completionSymbols =
+        fieldAccesses.length > 0 || extractedWriteFieldAccesses.length > 0
+          ? symbolManager.getAllSymbolsForCompletion
+            ? yield* Effect.promise(() =>
+                symbolManager.getAllSymbolsForCompletion!(),
+              )
+            : []
+          : [];
+      const resolutionSymbols = [
+        ...allSymbols,
+        ...completionSymbols.filter(
+          (symbol) => !allSymbols.some((local) => local.id === symbol.id),
+        ),
+      ];
+      const completionSymbolsMs = performance.now() - completionSymbolsStart;
+
       // Validate variable usages
+      const variableUsageStart = performance.now();
       for (const variableRef of variableUsages) {
         const variableName = variableRef.name;
         const refLocation = variableRef.location;
@@ -314,6 +335,7 @@ export const VariableResolutionValidator: Validator = {
       }
 
       // Validate field accesses
+      const fieldAccessStart = performance.now();
       for (const fieldRef of fieldAccesses) {
         const matchingChain = findFieldAccessChain(fieldRef, chainedTypeRefs);
         const finalChainNode = matchingChain?.chainNodes?.at(-1);
@@ -366,7 +388,7 @@ export const VariableResolutionValidator: Validator = {
           targetType = yield* resolveChainTargetType(
             matchingChain,
             symbolManager,
-            allSymbols,
+            resolutionSymbols,
             symbolTable,
           );
         }
@@ -511,7 +533,7 @@ export const VariableResolutionValidator: Validator = {
           symbolManager,
           targetType,
           fieldName,
-          allSymbols,
+          resolutionSymbols,
         );
 
         if (!field) {
@@ -520,7 +542,7 @@ export const VariableResolutionValidator: Validator = {
             symbolManager,
             targetType,
             fieldName,
-            allSymbols,
+            resolutionSymbols,
           );
           if (method) continue;
 
@@ -578,6 +600,7 @@ export const VariableResolutionValidator: Validator = {
 
       // Validate write field accesses (from chains with write/readwrite access)
       // These need additional validation for write visibility
+      const writeFieldAccessStart = performance.now();
       for (const fieldRef of extractedWriteFieldAccesses) {
         const matchingChain = findFieldAccessChain(fieldRef, chainedTypeRefs);
         const fieldName =
@@ -596,7 +619,7 @@ export const VariableResolutionValidator: Validator = {
           targetType = yield* resolveChainTargetType(
             matchingChain,
             symbolManager,
-            allSymbols,
+            resolutionSymbols,
             symbolTable,
           );
         }
@@ -677,7 +700,7 @@ export const VariableResolutionValidator: Validator = {
           symbolManager,
           targetType,
           fieldName,
-          allSymbols,
+          resolutionSymbols,
         );
 
         if (!field) {
@@ -686,7 +709,7 @@ export const VariableResolutionValidator: Validator = {
             symbolManager,
             targetType,
             fieldName,
-            allSymbols,
+            resolutionSymbols,
           );
           if (method) continue;
 
@@ -722,6 +745,28 @@ export const VariableResolutionValidator: Validator = {
           });
         }
       }
+
+      yield* Effect.annotateCurrentSpan({
+        'diagnostic.variable_resolution.variable_usage_count':
+          variableUsages.length,
+        'diagnostic.variable_resolution.variable_usage_ms': Math.round(
+          fieldAccessStart - variableUsageStart,
+        ),
+        'diagnostic.variable_resolution.field_access_count':
+          fieldAccesses.length,
+        'diagnostic.variable_resolution.field_access_ms': Math.round(
+          writeFieldAccessStart - fieldAccessStart,
+        ),
+        'diagnostic.variable_resolution.completion_symbol_count':
+          completionSymbols.length,
+        'diagnostic.variable_resolution.completion_symbols_ms':
+          Math.round(completionSymbolsMs),
+        'diagnostic.variable_resolution.write_field_access_count':
+          extractedWriteFieldAccesses.length,
+        'diagnostic.variable_resolution.write_field_access_ms': Math.round(
+          performance.now() - writeFieldAccessStart,
+        ),
+      });
 
       return {
         isValid: errors.length === 0,
@@ -902,16 +947,6 @@ function findMethodInClassHierarchy(
   allSymbols: ApexSymbol[],
 ): Effect.Effect<MethodSymbol | null, never, never> {
   return Effect.gen(function* () {
-    const allSymbolsForCompletion = symbolManager.getAllSymbolsForCompletion
-      ? yield* Effect.promise(() => symbolManager.getAllSymbolsForCompletion())
-      : [];
-    const combined = [
-      ...allSymbols,
-      ...allSymbolsForCompletion.filter(
-        (s) => !allSymbols.some((e) => e.id === s.id),
-      ),
-    ];
-
     const isMethodInClass = (method: ApexSymbol): boolean => {
       if (
         !isMethodSymbol(method) ||
@@ -922,12 +957,12 @@ function findMethodInClassHierarchy(
       while (current) {
         if (current.id === classSymbol.id) return true;
         if (!current.parentId) break;
-        current = combined.find((s) => s.id === current!.parentId);
+        current = allSymbols.find((s) => s.id === current!.parentId);
       }
       return false;
     };
 
-    const method = combined.find(isMethodInClass) as MethodSymbol | undefined;
+    const method = allSymbols.find(isMethodInClass) as MethodSymbol | undefined;
     if (method) return method;
 
     if (classSymbol.superClass) {
@@ -959,24 +994,18 @@ function findVariableInScope(
 ): VariableSymbol | null {
   const position = location?.identifierRange ?? location?.symbolRange;
   if (position) {
-    const scopes = symbolTable
-      .getScopeHierarchy({
-        line: position.startLine,
-        character: position.startColumn,
-      })
-      .reverse();
-    for (const scope of scopes) {
-      const symbol = allSymbols.find(
-        (candidate) =>
-          candidate.parentId === scope.id &&
-          candidate.name?.toLowerCase() === variableName.toLowerCase() &&
-          (candidate.kind === SymbolKind.Variable ||
-            candidate.kind === SymbolKind.Parameter ||
-            candidate.kind === SymbolKind.Field),
-      );
-      if (symbol) {
-        return symbol as VariableSymbol;
-      }
+    const symbol = symbolTable.resolveVariableAtPosition(
+      variableName,
+      position.startLine,
+      position.startColumn,
+    );
+    if (
+      symbol &&
+      (symbol.kind === SymbolKind.Variable ||
+        symbol.kind === SymbolKind.Parameter ||
+        symbol.kind === SymbolKind.Field)
+    ) {
+      return symbol as VariableSymbol;
     }
   }
 
@@ -1021,20 +1050,8 @@ function findFieldInHierarchy(
   allSymbols: ApexSymbol[],
 ): Effect.Effect<VariableSymbol | null, never, never> {
   return Effect.gen(function* () {
-    // Get all symbols across all files for cross-file resolution
-    const allSymbolsForCompletion = symbolManager.getAllSymbolsForCompletion
-      ? yield* Effect.promise(() => symbolManager.getAllSymbolsForCompletion())
-      : [];
-    // Combine with current file symbols (current file takes precedence)
-    const combinedSymbols = [
-      ...allSymbols,
-      ...allSymbolsForCompletion.filter(
-        (s) => !allSymbols.some((existing) => existing.id === s.id),
-      ),
-    ];
-
     // Find fields in the current class (including cross-file)
-    const classFields = findFieldsInClass(classSymbol, combinedSymbols);
+    const classFields = findFieldsInClass(classSymbol, allSymbols);
     const matchingField = classFields.find(
       (f) => f.name.toLowerCase() === fieldName.toLowerCase(),
     );
@@ -1049,6 +1066,7 @@ function findFieldInHierarchy(
         symbolManager,
         classSymbol.superClass,
         fieldName,
+        allSymbols,
       );
       if (superClassField) {
         return superClassField;
@@ -1096,6 +1114,7 @@ function findFieldInSuperclass(
   symbolManager: ISymbolManagerInterface,
   superClassName: string,
   fieldName: string,
+  allSymbols: ApexSymbol[],
 ): Effect.Effect<VariableSymbol | null, never, never> {
   return Effect.gen(function* () {
     // Find the superclass type symbol
@@ -1107,11 +1126,6 @@ function findFieldInSuperclass(
     if (!superClassSymbol) {
       return null;
     }
-
-    // Get all symbols for completion to find fields
-    const allSymbols = yield* Effect.promise(() =>
-      symbolManager.getAllSymbolsForCompletion(),
-    );
 
     // Find fields in the superclass
     const superClassFields = findFieldsInClass(superClassSymbol, allSymbols);
@@ -1129,6 +1143,7 @@ function findFieldInSuperclass(
         symbolManager,
         superClassSymbol.superClass,
         fieldName,
+        allSymbols,
       );
       if (ancestorField) {
         return ancestorField;

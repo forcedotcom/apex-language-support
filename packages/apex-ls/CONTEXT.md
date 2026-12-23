@@ -35,6 +35,9 @@ background, so large-file compilation and cross-file resolution do not hold the
 lifecycle queue hostage. The readiness latch resolves only when that compile
 commits; semantic requests that need the current version wait on it. Identical
 in-flight URI/version pairs share one compile after each notification is stored.
+Before parser work begins, the data owner checks that the stored document still
+has the requested version; missing or superseded work is skipped and resolves
+its readiness latch without compiling.
 
 **Code Lens pending state**:
 Code Lens loads the currently committed local symbol subset and never starts a
@@ -122,12 +125,10 @@ index). Runs after stored-table discovery.
 **Ingest-pending marker**:
 Per-URI data-owner record that workspace text was stored by a batch session
 whose compile commit has not landed. The client stamps workspace text version 1
-on every (re)load, so version alone cannot prove a table is current; a marked
+on workspace load, so version alone cannot prove a table is current; a marked
 file is pending (awaitable while its compile runs, incomplete once its session
 failed or ended). Trusted commits (batch commit, `CompileDocument`) pass
-`supersede` so their table replaces a higher-versioned leftover. Known gap: two
-loads of different content at the same version with no marker or event in
-between are not distinguishable without a content fingerprint.
+`supersede` so their table replaces a higher-versioned leftover.
 
 **Stale table**:
 A table whose document version differs from the stored text's version. The

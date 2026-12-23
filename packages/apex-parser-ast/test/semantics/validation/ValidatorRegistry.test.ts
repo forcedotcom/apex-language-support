@@ -11,6 +11,7 @@ import {
   ValidatorRegistryLive,
   registerValidator,
   runValidatorsForTier,
+  type Validator,
 } from '../../../src/semantics/validation/ValidatorRegistry';
 import { EffectTestLoggerLive } from '../../../src/utils/EffectLspLoggerLayer';
 import { AbstractMethodBodyValidator } from '../../../src/semantics/validation/validators/AbstractMethodBodyValidator';
@@ -156,5 +157,65 @@ describe('ValidatorRegistry', () => {
       // Should return empty array because validation was skipped
       expect(results).toHaveLength(0);
     });
+  });
+
+  it('runs same-tier validators in priority order without overlap', async () => {
+    const execution: string[] = [];
+    let firstRunning = false;
+    const prerequisites = {
+      requiredDetailLevel: null,
+      requiresReferences: false,
+      requiresCrossFileResolution: false,
+    } as const;
+    const first: Validator = {
+      id: 'first-test-validator',
+      name: 'First Test Validator',
+      tier: ValidationTier.IMMEDIATE,
+      priority: 1,
+      prerequisites,
+      validate: () =>
+        Effect.gen(function* () {
+          firstRunning = true;
+          execution.push('first:start');
+          yield* Effect.yieldNow;
+          execution.push('first:end');
+          firstRunning = false;
+          return { isValid: true, errors: [], warnings: [] };
+        }),
+    };
+    const second: Validator = {
+      id: 'second-test-validator',
+      name: 'Second Test Validator',
+      tier: ValidationTier.IMMEDIATE,
+      priority: 2,
+      prerequisites,
+      validate: () =>
+        Effect.sync(() => {
+          expect(firstRunning).toBe(false);
+          execution.push('second');
+          return { isValid: true, errors: [], warnings: [] };
+        }),
+    };
+    const symbolTable = new SymbolTable();
+    symbolTable.setFileUri('file:///test/Sequential.cls');
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* registerValidator(first);
+        yield* registerValidator(second);
+        yield* runValidatorsForTier(
+          ValidationTier.IMMEDIATE,
+          symbolTable,
+          createValidationOptions(symbolManager, {
+            tier: ValidationTier.IMMEDIATE,
+          }),
+        );
+      }).pipe(
+        Effect.provide(ValidatorRegistryLive),
+        Effect.provide(EffectTestLoggerLive),
+      ),
+    );
+
+    expect(execution).toEqual(['first:start', 'first:end', 'second']);
   });
 });

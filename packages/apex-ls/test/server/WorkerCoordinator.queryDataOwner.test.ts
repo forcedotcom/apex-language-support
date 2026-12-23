@@ -558,6 +558,9 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
     expect(
       sent.filter((message) => message instanceof CompileDocument),
     ).toHaveLength(1);
+    expect(
+      sent.find((message) => message instanceof CompileDocument),
+    ).toMatchObject({ trigger: 'didOpen' });
 
     releaseCompile?.({ compiledCount: 1 });
   });

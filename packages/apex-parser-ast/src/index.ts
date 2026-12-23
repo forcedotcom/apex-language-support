@@ -263,6 +263,7 @@ export {
   ValidatorRegistryLive,
   registerValidator,
   getValidatorsByTier,
+  getValidatorPrerequisiteCoverage,
   runValidatorsForTier,
   ValidationError,
 } from './semantics/validation/ValidatorRegistry';
@@ -273,6 +274,7 @@ export {
 export type {
   Validator,
   ValidatorRegistration,
+  ValidatorPrerequisiteCoverage,
   ValidatorRegistryService,
 } from './semantics/validation/ValidatorRegistry';
 // Artifact Loading Helper

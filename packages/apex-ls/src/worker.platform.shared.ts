@@ -3359,6 +3359,10 @@ const requestHandlers = {
               typeof svc.codeActionService.processCodeAction
             >[0],
           ),
+        ).pipe(
+          Effect.withSpan('worker.codeAction.process', {
+            attributes: { uri: req.textDocument.uri },
+          }),
         );
         yield* writeBackPreparedLspRequest(svc, prepared);
         return result;
@@ -3552,7 +3556,13 @@ const requestHandlers = {
               ),
             catch: () => false,
           }).pipe(Effect.orElseSucceed(() => false));
-          if (!prerequisitesChanged) return;
+          if (!prerequisitesChanged) {
+            yield* Effect.annotateCurrentSpan({
+              'diagnostic.prerequisite_changed': false,
+              'diagnostic.write_back_attempted': false,
+            });
+            return;
+          }
 
           const table = yield* Effect.promise(() =>
             svc.symbolManager.getSymbolTableForFile(req.textDocument.uri),
@@ -3569,6 +3579,14 @@ const requestHandlers = {
                 achievedSymbolCollectionLevel,
               )
             : false;
+
+          yield* Effect.annotateCurrentSpan({
+            'diagnostic.prerequisite_changed': true,
+            'diagnostic.write_back_attempted': canWriteBack,
+            'diagnostic.write_back_accepted': wroteBack,
+            'diagnostic.achieved_detail_level':
+              achievedSymbolCollectionLevel ?? 'none',
+          });
 
           if (canWriteBack && !wroteBack) {
             svc.diagnosticService.invalidateCompletedDiagnosticPrerequisites(
@@ -3593,6 +3611,13 @@ const requestHandlers = {
             }).pipe(Effect.ignore);
           }
         });
+        const activeSpan = yield* Effect.option(Effect.currentSpan);
+        const traceContext =
+          activeSpan._tag === 'Some'
+            ? `00-${activeSpan.value.traceId}-${activeSpan.value.spanId}-${
+                activeSpan.value.sampled ? '01' : '00'
+              }`
+            : undefined;
         const result = yield* Effect.promise(() =>
           svc.diagnosticService.processDiagnostic(
             {
@@ -3605,6 +3630,10 @@ const requestHandlers = {
               // coordinator to refresh only after the data owner accepts it.
               queuePrerequisiteEnrichment: false,
               semanticGraphRevision: graphRevision,
+              runValidatorEffect: (effect) =>
+                Effect.runPromise(
+                  workerTracingHooks.withParent({ traceContext }, effect),
+                ),
             },
           ),
         );
@@ -3614,6 +3643,14 @@ const requestHandlers = {
         );
         const diagnosticState = documentState?.diagnosticState;
         const lifecycleStage = documentSemanticLifecycleStage(diagnosticState);
+        yield* Effect.annotateCurrentSpan({
+          'diagnostic.item_count': result.length,
+          'diagnostic.lifecycle_stage': lifecycleStage,
+          'diagnostic.outstanding_prerequisite_count':
+            diagnosticState?.outstandingPrerequisites?.length ?? 0,
+          'diagnostic.deferred_validator_count':
+            diagnosticState?.deferredValidatorNames?.length ?? 0,
+        });
         yield* Effect.tryPromise({
           try: () =>
             requestCoordinatorAssistancePromiseShared(
@@ -3635,7 +3672,18 @@ const requestHandlers = {
         // Worker request scopes close as soon as their response is serialized.
         // Detach this follow-up so returning parser diagnostics cannot interrupt
         // enrichment, the accepted write-back, or the refresh signal.
-        yield* Effect.forkDetach(backgroundEnrichment.pipe(Effect.ignore));
+        yield* Effect.forkDetach(
+          backgroundEnrichment.pipe(
+            Effect.withSpan('diagnostic.prerequisiteEnrichment', {
+              attributes: {
+                'document.uri': req.textDocument.uri,
+                'document.version': version,
+                'diagnostic.detail_level': detailLevel,
+              },
+            }),
+            Effect.ignore,
+          ),
+        );
 
         return result;
       }),
@@ -3695,6 +3743,13 @@ const writeBackMetrics: WriteBackMetrics = {
   rejectedDetailLevel: 0,
   totalSymbolsMerged: 0,
 };
+
+/**
+ * Latest lifecycle version with an accepted owner parser and cross-file graph
+ * pass. This is deliberately version-bound: undo, redo, and a discarded edit
+ * restoration all advance the LSP version, even if their source text repeats.
+ */
+const completedInteractiveCompileVersions = new Map<string, number>();
 
 // ---------------------------------------------------------------------------
 // Handlers — one per _tag in AllWorkerRequests
@@ -5177,6 +5232,11 @@ export const workerHandlers = {
               yield* Effect.promise(() =>
                 storage.setDocument(entry.uri, doc as never),
               );
+              // A workspace commit is public-api detail and can replace an
+              // older private lifecycle table at the same version. It must
+              // therefore make any prior lifecycle completion ineligible for
+              // reopen suppression.
+              completedInteractiveCompileVersions.delete(entry.uri);
               // Workspace origin: a later didClose keeps this stored text
               // rather than dropping it (W-23631139).
               DocumentLifecycleState.getInstance().markWorkspaceDocument(
@@ -5508,6 +5568,9 @@ export const workerHandlers = {
         const outcome = yield* Effect.promise(() =>
           dataOwnerFileLifecycle(svc).deleteFiles(req.uris),
         );
+        req.uris.forEach((uri) =>
+          completedInteractiveCompileVersions.delete(uri),
+        );
         yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
         return outcome;
       }),
@@ -5524,6 +5587,10 @@ export const workerHandlers = {
         const outcome = yield* Effect.promise(() =>
           dataOwnerFileLifecycle(svc).renameFiles(req.files),
         );
+        req.files.forEach((file) => {
+          completedInteractiveCompileVersions.delete(file.oldUri);
+          completedInteractiveCompileVersions.delete(file.newUri);
+        });
         yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
         return outcome;
       }),
@@ -5532,7 +5599,12 @@ export const workerHandlers = {
   DispatchFilesCreated: dataOwnerDocHandler(
     'DispatchFilesCreated',
     (svc, req) =>
-      Effect.sync(() => dataOwnerFileLifecycle(svc).createFiles(req.uris)),
+      Effect.sync(() => {
+        req.uris.forEach((uri) =>
+          completedInteractiveCompileVersions.delete(uri),
+        );
+        return dataOwnerFileLifecycle(svc).createFiles(req.uris);
+      }),
   ),
 
   DispatchUriSchemeEvicted: dataOwnerDocHandler(
@@ -5541,6 +5613,9 @@ export const workerHandlers = {
       Effect.gen(function* () {
         const outcome = yield* Effect.promise(() =>
           dataOwnerFileLifecycle(svc).evictUriScheme(req.scheme),
+        );
+        outcome.evictedUris.forEach((uri) =>
+          completedInteractiveCompileVersions.delete(uri),
         );
         yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
         return outcome;
@@ -5560,6 +5635,91 @@ export const workerHandlers = {
               message:
                 'Interactive compilation requires the data-owner-managed compilation pool',
             });
+          }
+
+          // The data owner stores every lifecycle notification before scheduling
+          // its deferred compilation. A newer document version may therefore
+          // already be authoritative by the time this request reaches the pool.
+          // Skip that obsolete parser work; retain the post-compile check below
+          // because a newer notification can still arrive while this compiles.
+          const services = yield* ensureDataOwnerServices;
+          const storage = services.storageManager.getStorage();
+          const currentDocument = yield* Effect.promise(() =>
+            storage.getDocument(req.uri),
+          );
+          if (!currentDocument || currentDocument.version !== req.version) {
+            resolveReadiness(req.uri, req.version);
+            yield* Effect.annotateCurrentSpan({
+              'interactive.compile_outcome': !currentDocument
+                ? 'skipped-document-missing'
+                : 'skipped-version-mismatch',
+              'interactive.compile.trigger': req.trigger ?? 'unknown',
+              'document.current_version': currentDocument?.version ?? -1,
+              ...symbolStateAttributes(() => ({
+                phase: 'interactive.compile.skip',
+                uri: req.uri,
+                workerId,
+                workerRole: assignedRole ?? 'unassigned',
+                documentVersion: req.version,
+                ownerVersion: currentDocument?.version,
+                content: req.content,
+                outcome: !currentDocument
+                  ? 'skipped-document-missing'
+                  : 'skipped-version-mismatch',
+              })),
+            });
+            yield* Effect.logDebug(
+              `[DATA-OWNER] Skipping obsolete CompileDocument for ${req.uri} ` +
+                `(requested=${req.version}, current=${currentDocument?.version ?? 'missing'})`,
+            );
+            return { compiledCount: 0, elapsedMs: Date.now() - startTime };
+          }
+
+          if (
+            completedInteractiveCompileVersions.get(req.uri) === req.version
+          ) {
+            yield* Effect.sync(() => {
+              getDocumentStateCache().merge(req.uri, {
+                documentVersion: req.version,
+                symbolCollectionLevel: 'private',
+                timestamp: Date.now(),
+              });
+              resolveReadiness(req.uri, req.version);
+            });
+            yield* Effect.annotateCurrentSpan({
+              'interactive.compile_outcome': 'skipped-already-current',
+              'interactive.compile.trigger': req.trigger ?? 'unknown',
+              'document.current_version': currentDocument.version,
+              ...symbolStateAttributes(() => ({
+                phase: 'interactive.compile.skip',
+                uri: req.uri,
+                workerId,
+                workerRole: assignedRole ?? 'unassigned',
+                documentVersion: req.version,
+                ownerVersion: currentDocument.version,
+                content: req.content,
+                outcome: 'skipped-already-current',
+              })),
+            });
+            yield* Effect.withSpan('interactive.compile.publishSemanticState')(
+              Effect.tryPromise({
+                try: () =>
+                  requestCoordinatorAssistancePromiseShared(
+                    'coordinator:PublishDocumentSemanticState',
+                    {
+                      uri: req.uri,
+                      documentVersion: req.version,
+                      lifecycleStage: 'parser-current',
+                      detailLevel: 'private',
+                      currentness: 'current',
+                      unresolvedPrerequisites: ['symbol-enrichment'],
+                    },
+                    false,
+                  ),
+                catch: () => undefined,
+              }).pipe(Effect.ignore),
+            );
+            return { compiledCount: 0, elapsedMs: Date.now() - startTime };
           }
 
           const compiled = yield* pool.execute(
@@ -5588,6 +5748,7 @@ export const workerHandlers = {
                   'interactive.compile_outcome': !currentDocument
                     ? 'rejected-document-missing'
                     : 'rejected-version-mismatch',
+                  'interactive.compile.trigger': req.trigger ?? 'unknown',
                   'document.current_version': currentDocument?.version ?? -1,
                   ...symbolStateAttributes(() => ({
                     phase: 'interactive.compile.reject',
@@ -5651,6 +5812,7 @@ export const workerHandlers = {
                 })(
                   svc.symbolManager.resolveCrossFileReferencesForFile(req.uri),
                 );
+                completedInteractiveCompileVersions.set(req.uri, req.version);
               }
               yield* Effect.withSpan('interactive.compile.finalize')(
                 Effect.sync(() => {
@@ -5684,6 +5846,7 @@ export const workerHandlers = {
               );
               yield* Effect.annotateCurrentSpan({
                 'interactive.compile_outcome': 'compiled',
+                'interactive.compile.trigger': req.trigger ?? 'unknown',
                 'interactive.cross_file_resolution_skipped':
                   workspaceLoadSessionActive,
                 'interactive.compile_ms': compiled.metrics.compileMs,

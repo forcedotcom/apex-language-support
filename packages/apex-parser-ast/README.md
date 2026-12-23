@@ -143,6 +143,44 @@ The `SymbolTable` class manages all symbols using parentId-based containment:
 - `getSymbolsInScope(scopeId)`: Returns all symbols where `parentId === scopeId`
 - `getCurrentScopePath(parentScope)`: Builds the scope path for ID generation
 - `findSymbolInScope(scopeId, name)`: Finds a symbol by name within a specific scope
+- `getVariableLikeSymbolsByName(name)`: Returns read-only parser-owned candidates for a case-insensitive variable, parameter, field, or property name
+- `getTypeSymbolsByName(name)`: Returns read-only parser-owned candidates for a case-insensitive class, interface, enum, or sObject declaration in this table only
+- `getMethodsForTypeByName(typeId, name)`: Returns read-only parser-owned methods declared directly on a type or in its class blocks
+
+#### Parser-Owned Lexical Lookup Indexes
+
+`SymbolTable` lazily derives lexical lookup indexes from its parser-populated
+`symbolArray`: block scopes; all symbols grouped by parent scope ID (or the
+file root) and lowercased Apex name; case-insensitive variable-like candidates
+(variables, parameters, fields, and properties); and type-declaration candidates
+(classes, interfaces, enums, and sObjects). `addSymbol` invalidates these
+indexes, so a later lookup always rebuilds from the table's current symbols.
+
+`findSymbolInScope(scopeId, name)` uses the scope-and-name index. When multiple
+candidates differ only by case, it preserves exact-case preference; otherwise,
+it returns the first case-insensitive candidate. These indexes are table-local,
+derived on demand, and neither infer semantic state from raw source text nor
+form a persistent cache.
+
+`findContainingBlockSymbol` and `resolveVariableAtPosition` reuse the shared
+block-scope and variable-like indexes. `getVariableLikeSymbolsByName(name)`
+and `getTypeSymbolsByName(name)` expose matching candidate arrays as read-only
+views; callers must not mutate them. Type candidates are same-file only;
+cross-file resolution belongs to `ApexSymbolManager`. `TypeVisibilityValidator`
+and `NewExpressionValidator` use the same-file type candidates before querying
+that manager. These APIs preserve parser-owned semantic state and never infer
+symbols or scopes from raw source text.
+
+`getMethodsForTypeByName(typeId, name)` uses the same table-local indexes. It
+includes methods parented by the type and by that type's parser-created class
+blocks, so callers do not need to recreate class-block ownership rules.
+
+For a cross-file method query, `ApexSymbolManager.findMethodsInType(type, name)`
+routes the type to its current parser table, then delegates to that table's
+method lookup. The manager owns the type-to-table graph and its freshness;
+validators query the manager first and may use their current table only as a
+same-table fallback. Validators do not keep external-file method caches or
+infer methods from raw source text.
 
 ```typescript
 const classBlock = symbolTable.getSymbolById(classBlockId);
@@ -299,6 +337,14 @@ This separation means all listener layers (full and layered) can reuse the same 
 
 The system maintains a directed reference graph layered over `SymbolTable` data, with edges carrying compact context (e.g., `methodName`, `parameterIndex`, `namespace`).
 
+`ApexSymbolRefManager` keeps a bounded, case-insensitive cache of parser-derived
+`findSymbolByName` results. Entries are derived from the graph's name and FQN
+indexes rather than source-text heuristics. The cache is graph-scoped, not
+document-scoped: it is cleared conservatively whenever symbols are added or
+symbol tables are merged, a file is removed, stale declarations are evicted
+after a re-parse, or the entire manager is cleared. Subsequent lookups then
+derive results from the current indexes.
+
 Core queries:
 
 - `findReferencesTo(symbol)` / `findReferencesFrom(symbol)`: Inbound/outbound relationships
@@ -342,6 +388,73 @@ error-free parse.
 - **56 Validators**: 44 TIER 1 + 12 TIER 2
 
 See [SEMANTIC_VALIDATION_STATUS.md](./SEMANTIC_VALIDATION_STATUS.md) for the complete validator list and error code coverage.
+
+Within a tier, `ValidatorRegistry` runs eligible validators sequentially in
+registry priority order. This prevents concurrent validators from contending
+with parser-table and graph reads or racing mutable semantic enrichment; a
+validator completes before the next validator begins.
+
+### Validation Tracing
+
+When a caller provides the worker tracer runtime, `ValidatorRegistry` wraps each
+eligible validator in a `diagnostic.validator` span. The span records the
+validator ID, name, tier, parser-owned prerequisite requirements, validity, and
+error and warning counts. Validators skipped because their prerequisites are not
+met do not emit a span; callers can use `getValidatorPrerequisiteCoverage` to
+report eligible and deferred validators without running them.
+
+Validators can add aggregate, validator-specific attributes to their active
+span. For example, `DuplicateSymbolValidator` reports its input symbol, field,
+and variable counts plus aggregate index, field-validation, and
+variable-validation durations under the `diagnostic.duplicate_symbol.*`
+attribute namespace. These measurements describe one validation invocation;
+they do not retain document or symbol-table state.
+
+`MethodResolutionValidator` also reports aggregate call-resolution timings and
+`diagnostic.method_resolution.target_type_cache_hits` and
+`diagnostic.method_resolution.target_type_cache_misses`. Bounded subphase
+durations identify receiver work in
+`diagnostic.method_resolution.receiver_resolved_symbol_ms`,
+`diagnostic.method_resolution.receiver_lexical_lookup_ms`,
+`diagnostic.method_resolution.receiver_scope_lookup_ms`,
+`diagnostic.method_resolution.receiver_scope_symbol_lookup_ms`,
+`diagnostic.method_resolution.receiver_fallback_candidate_ms`,
+`diagnostic.method_resolution.receiver_manager_name_lookup_ms`, and
+`diagnostic.method_resolution.receiver_stdlib_check_ms`; and argument work in
+`diagnostic.method_resolution.argument_extraction_ms` and
+`diagnostic.method_resolution.argument_assignability_ms`. All timing and cache
+attributes aggregate one validator invocation only; they do not retain
+cross-document or persistent cache state. Receiver lookup uses SymbolTable's
+shared parser-owned lexical indexes; the validator retains only request-local
+memoization of containing scopes by source position.
+`receiver_scope_lookup_ms` measures scope containment lookup, while
+`receiver_scope_symbol_lookup_ms` measures the subsequent `SymbolTable.lookup`;
+both are included in `receiver_lexical_lookup_ms`.
+
+`TypeVisibilityValidator` records bounded aggregate type-reference counts and
+phase durations under `diagnostic.type_visibility.*`. Its attributes cover
+declarations, parameter types, return types, resolved types, and aggregate type
+resolution, visibility-check, and version-check durations. They describe one
+validator invocation and do not include type names or other symbol identity.
+
+`MethodCallValidator` records `diagnostic.method_call.new_expression_count` and
+`diagnostic.method_call.method_call_count`, plus aggregate
+`parse_ms`, `parse_tree_walk_ms`, `constructability_ms`,
+`constructability_type_lookup_ms`, `method_validation_ms`,
+`containing_class_lookup_ms`, `receiver_lookup_ms`, `target_class_lookup_ms`,
+`method_hierarchy_lookup_ms`, `method_policy_ms`, `protected_constructor_ms`,
+`protected_constructor_class_lookup_ms`, and
+`protected_constructor_policy_ms` durations under the same namespace.
+`ForwardReferenceValidator` records
+`diagnostic.forward_reference.reference_count`,
+`resolved_variable_reference_count`, `resolved_symbol_lookup_ms`, and
+`comparison_ms`. These counts and durations aggregate only the active validator
+invocation; they do not produce per-expression or per-reference attributes, or
+retain state between invocations. For each resolved reference, the validator
+retrieves its declaration through the parser-owned `SymbolTable.getSymbolById`
+identity lookup rather than scanning the table's symbols; this is an O(1)
+implementation detail and does not change validation behavior or infer semantic
+state from raw source text.
 
 ### TIER 1 (IMMEDIATE) Validators
 

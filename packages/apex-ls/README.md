@@ -35,7 +35,8 @@ receive the operations their role owns:
   that require current semantic data wait for that commit through coordinator
   readiness rather than blocking the lifecycle queue. Identical in-flight
   lifecycle document versions share that compilation while each notification is
-  still stored.
+  still stored. Before parser work begins, the owner skips a request whose
+  version is no longer current.
 - **Request pool (one or more workers):** parallel, request-scoped LSP work
   such as hover, completion, definition, diagnostics, folding ranges,
   references, and rename. Parser-only live-buffer requests, including folding
@@ -75,6 +76,27 @@ W3C trace context for parentage. Browser workers do not use the collector.
 Compilation workers emit nested `compiler.compile` and
 `compiler.serializeSymbols` spans. The lifecycle owner records their aggregate
 compilation and serialization durations on `interactive.compile.commit`.
+Lifecycle spans include the document URI, version, editor-session epoch, and
+`didOpen`/`didChange`/`didSave`/`didClose` event. Interactive compile spans
+record their scheduling trigger and distinguish `compiled` from skips for a
+missing, stale, or already-current version.
+Workspace ingestion and compilation chunk spans include the file URI, version,
+when the chunk contains exactly one file.
+
+Diagnostic request spans distinguish a newly started calculation from a request
+that joined an identical in-flight calculation. They record the report kind and
+diagnostic item count, semantic lifecycle stage, and outstanding prerequisite
+count. The detached `diagnostic.prerequisiteEnrichment` child span records the
+document URI, version, requested detail level, and whether prerequisite work
+changed state or attempted and accepted a data-owner write-back. A refresh is
+requested only after that version-checked write-back is accepted; a rejected
+attempt invalidates the completed prerequisite entry so a later pull can retry.
+
+Semantic validation re-enters the worker tracing runtime at the asynchronous
+diagnostic-service boundary. Each eligible validator then emits a
+`diagnostic.validator` child span with its identity, tier, parser-owned
+prerequisites, result validity, and error and warning counts. Validators whose
+prerequisites are absent are deferred and do not emit a validation span.
 
 `apex.environment.symbolStateRecorderDetail` controls semantic-state diagnostic
 capture: `off` disables it, `summary` records cheap transition facts, and

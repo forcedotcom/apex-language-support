@@ -71,6 +71,57 @@ export const TypeResolutionValidator: Validator = {
       const symbolManager = yield* ISymbolManager;
       const allReferences = symbolTable.getAllReferences();
       const allSymbols = symbolTable.getAllSymbols();
+      const sameFileTypesByBaseName = new Map<string, TypeSymbol[]>();
+      for (const symbol of allSymbols) {
+        if (!inTypeSymbolGroup(symbol)) continue;
+        const types =
+          sameFileTypesByBaseName.get(symbol.name.toLowerCase()) ?? [];
+        types.push(symbol);
+        sameFileTypesByBaseName.set(symbol.name.toLowerCase(), types);
+      }
+      const resolvedTypesByName = new Map<string, TypeSymbol | null>();
+
+      const resolveType = (typeName: string) =>
+        Effect.gen(function* () {
+          const cacheKey = typeName.toLowerCase();
+          const cached = resolvedTypesByName.get(cacheKey);
+          if (cached !== undefined) return cached;
+
+          const sameFileCandidates =
+            sameFileTypesByBaseName.get(extractBaseTypeName(typeName)) ?? [];
+          const sameFileType =
+            sameFileCandidates.find(isReferenceableApexType) ??
+            sameFileCandidates[0] ??
+            null;
+          if (sameFileType || options.tier !== ValidationTier.THOROUGH) {
+            resolvedTypesByName.set(cacheKey, sameFileType);
+            return sameFileType;
+          }
+
+          const symbols = yield* Effect.promise(() =>
+            symbolManager.findSymbolByName(typeName),
+          );
+          const typeCandidates = symbols.filter(
+            (symbol: ApexSymbol): symbol is TypeSymbol =>
+              inTypeSymbolGroup(symbol),
+          );
+          const found =
+            typeCandidates.find(isReferenceableApexType) ??
+            typeCandidates[0] ??
+            null;
+          if (found) {
+            resolvedTypesByName.set(cacheKey, found);
+            return found;
+          }
+
+          const fqnSymbol = yield* Effect.promise(() =>
+            symbolManager.findSymbolByFQN(typeName),
+          );
+          const resolved =
+            fqnSymbol && inTypeSymbolGroup(fqnSymbol) ? fqnSymbol : null;
+          resolvedTypesByName.set(cacheKey, resolved);
+          return resolved;
+        });
 
       const typeRefContexts = [
         ReferenceContext.TYPE_DECLARATION,
@@ -96,25 +147,13 @@ export const TypeResolutionValidator: Validator = {
 
       // First pass: collect all type names that need resolution
       const unresolvedTypeNames: string[] = [];
+      let firstPassResolutionMs = 0;
       for (const ref of typeRefs) {
         const typeName = ref.name;
-        const baseName = extractBaseTypeName(typeName);
-        const sameFileType = allSymbols.find(
-          (s) => inTypeSymbolGroup(s) && s.name.toLowerCase() === baseName,
-        );
-        if (sameFileType) continue;
-        if (options.tier === ValidationTier.THOROUGH) {
-          const symbols = yield* Effect.promise(() =>
-            symbolManager.findSymbolByName(typeName),
-          );
-          const found = symbols.find((s: ApexSymbol) => inTypeSymbolGroup(s));
-          if (found) continue;
-          const fqnSymbol = yield* Effect.promise(() =>
-            symbolManager.findSymbolByFQN(typeName),
-          );
-          if (fqnSymbol && inTypeSymbolGroup(fqnSymbol)) continue;
-        }
-        unresolvedTypeNames.push(typeName);
+        const resolutionStart = performance.now();
+        const resolved = yield* resolveType(typeName);
+        firstPassResolutionMs += performance.now() - resolutionStart;
+        if (!resolved) unresolvedTypeNames.push(typeName);
       }
 
       // Attempt artifact loading for unresolved types before generating errors
@@ -133,46 +172,21 @@ export const TypeResolutionValidator: Validator = {
         for (const typeName of [...loadResult.failed, ...loadResult.skipped]) {
           attemptedButUnavailable.add(typeName.toLowerCase());
         }
+        // Artifact loading may have made formerly unresolved names available.
+        // Re-resolve the parser references against the refreshed manager state.
+        resolvedTypesByName.clear();
       }
 
       // Second pass: validate with potentially newly loaded types
+      let secondPassResolutionMs = 0;
       for (const ref of typeRefs) {
         const typeName = ref.name;
         const baseName = extractBaseTypeName(typeName);
         let typeSymbol: TypeSymbol | null = null;
 
-        // Same-file lookup
-        const sameFileCandidates = allSymbols.filter(
-          (s): s is TypeSymbol =>
-            inTypeSymbolGroup(s) && s.name.toLowerCase() === baseName,
-        );
-        const sameFileType =
-          sameFileCandidates.find(isReferenceableApexType) ??
-          sameFileCandidates[0];
-
-        if (sameFileType) {
-          typeSymbol = sameFileType;
-        } else if (options.tier === ValidationTier.THOROUGH) {
-          // Cross-file lookup via symbolManager (types may have been loaded above)
-          const symbols = yield* Effect.promise(() =>
-            symbolManager.findSymbolByName(typeName),
-          );
-          const typeCandidates = symbols.filter(
-            (s: ApexSymbol): s is TypeSymbol => inTypeSymbolGroup(s),
-          );
-          const found =
-            typeCandidates.find(isReferenceableApexType) ?? typeCandidates[0];
-          if (found) {
-            typeSymbol = found;
-          } else {
-            const fqnSymbol = yield* Effect.promise(() =>
-              symbolManager.findSymbolByFQN(typeName),
-            );
-            if (fqnSymbol && inTypeSymbolGroup(fqnSymbol)) {
-              typeSymbol = fqnSymbol;
-            }
-          }
-        }
+        const resolutionStart = performance.now();
+        typeSymbol = yield* resolveType(typeName);
+        secondPassResolutionMs += performance.now() - resolutionStart;
 
         if (!typeSymbol) {
           // If artifact loading was attempted for this type but it couldn't be
@@ -219,6 +233,18 @@ export const TypeResolutionValidator: Validator = {
           // Abstract class is handled by MethodCallValidator (INVALID_NEW_ABSTRACT)
         }
       }
+
+      yield* Effect.annotateCurrentSpan({
+        'diagnostic.type_resolution.reference_count': typeRefs.length,
+        'diagnostic.type_resolution.unresolved_count':
+          unresolvedTypeNames.length,
+        'diagnostic.type_resolution.first_pass_ms': Math.round(
+          firstPassResolutionMs,
+        ),
+        'diagnostic.type_resolution.second_pass_ms': Math.round(
+          secondPassResolutionMs,
+        ),
+      });
 
       return {
         isValid: errors.length === 0,

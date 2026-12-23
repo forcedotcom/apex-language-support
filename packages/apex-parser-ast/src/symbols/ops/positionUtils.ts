@@ -23,6 +23,13 @@ import {
   inTypeSymbolGroup,
 } from '../../utils/symbolNarrowing';
 
+/** Per-pass timings for parser-table source-declaration attribution. */
+export interface ContainingSymbolLookupStats {
+  calls: number;
+  scopeHierarchyMs: number;
+  ownerLookupMs: number;
+}
+
 /** Check if a position is within a symbol's identifierRange */
 export function isPositionInIdentifierRange(
   position: { line: number; character: number },
@@ -178,20 +185,33 @@ export function findChainMemberAtPosition(
 export function findContainingSymbolFromSymbolTable(
   typeRef: SymbolReference,
   symbolTable: SymbolTable,
+  lookupStats?: ContainingSymbolLookupStats,
 ): ApexSymbol | null {
   const position = {
     line: typeRef.location.identifierRange.startLine,
     character: typeRef.location.identifierRange.startColumn,
   };
 
+  const scopeHierarchyStartedAt = Date.now();
   const scopeHierarchy = symbolTable.getScopeHierarchy(position);
+  if (lookupStats) {
+    lookupStats.calls += 1;
+    lookupStats.scopeHierarchyMs += Date.now() - scopeHierarchyStartedAt;
+  }
   const allSymbols = symbolTable.getAllSymbols();
+  const ownerLookupStartedAt = Date.now();
+  const recordOwnerLookup = (): void => {
+    if (lookupStats) {
+      lookupStats.ownerLookupMs += Date.now() - ownerLookupStartedAt;
+    }
+  };
 
   for (const blockSymbol of [...scopeHierarchy].reverse()) {
     if (blockSymbol.parentId) {
       const parent = allSymbols.find((s) => s.id === blockSymbol.parentId);
       if (parent) {
         if (parent.kind === SymbolKind.Method || inTypeSymbolGroup(parent)) {
+          recordOwnerLookup();
           return parent;
         }
 
@@ -210,6 +230,7 @@ export function findContainingSymbolFromSymbolTable(
               ancestor.kind === SymbolKind.Method ||
               inTypeSymbolGroup(ancestor)
             ) {
+              recordOwnerLookup();
               return ancestor;
             }
             if (isBlockSymbol(ancestor) && ancestor.parentId) {
@@ -224,5 +245,6 @@ export function findContainingSymbolFromSymbolTable(
   }
 
   const topLevelSymbol = allSymbols.find(inTypeSymbolGroup);
+  recordOwnerLookup();
   return topLevelSymbol || null;
 }

@@ -86,8 +86,47 @@ export const DuplicateSymbolValidator: Validator = {
 
       // Get all symbols from the table
       const allSymbols = symbolTable.getAllSymbols();
+      const indexStart = performance.now();
+      const symbolById = new Map(
+        allSymbols.map((symbol) => [symbol.id, symbol]),
+      );
+      const containingMethodBySymbolId = new Map<string, ApexSymbol | null>();
+      const findContainingMethodCached = (
+        symbol: ApexSymbol,
+      ): ApexSymbol | null => {
+        const cached = containingMethodBySymbolId.get(symbol.id);
+        if (cached !== undefined) return cached;
+        const visited: ApexSymbol[] = [];
+        const visitedIds = new Set<string>();
+        let current: ApexSymbol | undefined = symbol;
+        let containingMethod: ApexSymbol | null = null;
+        while (
+          current &&
+          !visitedIds.has(current.id) &&
+          !containingMethodBySymbolId.has(current.id)
+        ) {
+          visitedIds.add(current.id);
+          visited.push(current);
+          if (isMethodSymbol(current) || isConstructorSymbol(current)) {
+            containingMethod = current;
+            break;
+          }
+          current = current.parentId
+            ? symbolById.get(current.parentId)
+            : undefined;
+        }
+        containingMethod ??= current
+          ? (containingMethodBySymbolId.get(current.id) ?? null)
+          : null;
+        for (const visitedSymbol of visited) {
+          containingMethodBySymbolId.set(visitedSymbol.id, containingMethod);
+        }
+        return containingMethod;
+      };
+      const indexMs = performance.now() - indexStart;
 
       // Check for duplicate fields (existing logic)
+      const fieldValidationStart = performance.now();
       const fields = allSymbols.filter(isFieldSymbol);
 
       // Group fields by parent (class/type)
@@ -105,7 +144,7 @@ export const DuplicateSymbolValidator: Validator = {
 
       // Check each parent for duplicate fields
       for (const [parentId, parentFields] of fieldsByParent) {
-        const parent = allSymbols.find((s) => s.id === parentId);
+        const parent = symbolById.get(parentId);
         if (!parent) {
           continue;
         }
@@ -177,14 +216,34 @@ export const DuplicateSymbolValidator: Validator = {
           }
         }
       }
+      const fieldValidationMs = performance.now() - fieldValidationStart;
 
       // Check for duplicate variables in the same scope
       // Filter to variable symbols (parameter and variable kinds)
+      const variableValidationStart = performance.now();
       const variables = allSymbols.filter(
         (symbol) =>
           symbol.kind === SymbolKind.Parameter ||
           symbol.kind === SymbolKind.Variable,
       );
+      const variablesByMethodAndName = new Map<string, ApexSymbol[]>();
+      const variablesByParentAndName = new Map<string, ApexSymbol[]>();
+      for (const symbol of variables) {
+        const name = symbol.name.toLowerCase();
+        const containingMethod = findContainingMethodCached(symbol);
+        const groupKey = containingMethod
+          ? `${containingMethod.id}:${name}`
+          : symbol.parentId
+            ? `${symbol.parentId}:${name}`
+            : null;
+        if (!groupKey) continue;
+        const groups = containingMethod
+          ? variablesByMethodAndName
+          : variablesByParentAndName;
+        const group = groups.get(groupKey) ?? [];
+        group.push(symbol);
+        groups.set(groupKey, group);
+      }
 
       // Check each variable for duplicates in the same scope
       for (const variable of variables) {
@@ -196,7 +255,7 @@ export const DuplicateSymbolValidator: Validator = {
 
         // Get the parent symbol (method, block, or other scope)
         const parent = variable.parentId
-          ? allSymbols.find((s) => s.id === variable.parentId)
+          ? symbolById.get(variable.parentId)
           : null;
 
         if (!parent) {
@@ -204,10 +263,13 @@ export const DuplicateSymbolValidator: Validator = {
         }
 
         // Check for duplicates in the same scope (ERROR)
-        const duplicateVariable = findDuplicateInSameScope(
-          variable,
-          parent,
-          allSymbols,
+        const containingMethod = findContainingMethodCached(variable);
+        const groupKey = `${containingMethod?.id ?? parent.id}:${variable.name.toLowerCase()}`;
+        const candidates = (
+          containingMethod ? variablesByMethodAndName : variablesByParentAndName
+        ).get(groupKey);
+        const duplicateVariable = candidates?.find(
+          (candidate) => candidate.id !== variable.id,
         );
 
         if (duplicateVariable) {
@@ -225,11 +287,22 @@ export const DuplicateSymbolValidator: Validator = {
           });
         }
       }
+      const variableValidationMs = performance.now() - variableValidationStart;
 
       yield* Effect.logDebug(
         `DuplicateSymbolValidator: checked ${fields.length} fields and ${variables.length} variables, ` +
           `found ${errors.length} violations`,
       );
+      yield* Effect.annotateCurrentSpan({
+        'diagnostic.duplicate_symbol.symbol_count': allSymbols.length,
+        'diagnostic.duplicate_symbol.field_count': fields.length,
+        'diagnostic.duplicate_symbol.variable_count': variables.length,
+        'diagnostic.duplicate_symbol.index_ms': Math.round(indexMs),
+        'diagnostic.duplicate_symbol.field_validation_ms':
+          Math.round(fieldValidationMs),
+        'diagnostic.duplicate_symbol.variable_validation_ms':
+          Math.round(variableValidationMs),
+      });
 
       return {
         isValid: errors.length === 0,
@@ -238,90 +311,3 @@ export const DuplicateSymbolValidator: Validator = {
       };
     }),
 };
-
-/**
- * Find the method that contains a symbol by walking up the parent chain
- * Traverses through blocks to find the containing method/constructor
- */
-function findContainingMethod(
-  symbol: ApexSymbol,
-  allSymbols: ApexSymbol[],
-): ApexSymbol | null {
-  let current: ApexSymbol | null = symbol;
-  const visited = new Set<string>(); // Prevent infinite loops
-
-  while (current && !visited.has(current.id)) {
-    visited.add(current.id);
-
-    // Check if current is a method/constructor
-    if (isMethodSymbol(current) || isConstructorSymbol(current)) {
-      return current;
-    }
-
-    // Walk up the parent chain
-    if (current.parentId) {
-      const parent = allSymbols.find((s) => s.id === current!.parentId);
-      if (!parent) {
-        break;
-      }
-
-      if (isMethodSymbol(parent) || isConstructorSymbol(parent)) {
-        return parent;
-      }
-
-      // Continue traversing up (through blocks, etc.)
-      current = parent;
-    } else {
-      break;
-    }
-  }
-
-  return null;
-}
-
-/**
- * Find a duplicate variable in the same scope (ERROR case)
- * This checks if a variable has the same name as a parameter or variable
- * in the same method scope.
- */
-function findDuplicateInSameScope(
-  variable: ApexSymbol,
-  currentParent: ApexSymbol,
-  allSymbols: ApexSymbol[],
-): ApexSymbol | null {
-  const variableName = variable.name.toLowerCase();
-
-  // Find the method that contains this variable
-  const containingMethod = findContainingMethod(variable, allSymbols);
-  if (!containingMethod) {
-    // Not in a method, check same parent scope
-    const varsInSameScope = allSymbols.filter(
-      (s) =>
-        s.id !== variable.id && // Don't match self
-        s.parentId === currentParent.id && // Same parent scope
-        (s.kind === SymbolKind.Parameter || s.kind === SymbolKind.Variable) &&
-        s.name.toLowerCase() === variableName,
-    );
-    return varsInSameScope.length > 0 ? varsInSameScope[0] : null;
-  }
-
-  // Check for variables/parameters in the same method scope
-  const methodId = containingMethod.id;
-
-  // Check all parameters and variables in the same method scope
-  const duplicatesInMethod = allSymbols.filter((s) => {
-    if (
-      s.id === variable.id ||
-      (s.kind !== SymbolKind.Parameter && s.kind !== SymbolKind.Variable) ||
-      s.name.toLowerCase() !== variableName
-    ) {
-      return false;
-    }
-
-    // Check if this symbol is in the same method scope
-    const symbolMethod = findContainingMethod(s, allSymbols);
-    return symbolMethod?.id === methodId;
-  });
-
-  return duplicatesInMethod.length > 0 ? duplicatesInMethod[0] : null;
-}

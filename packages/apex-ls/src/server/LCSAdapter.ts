@@ -516,8 +516,18 @@ export class LCSAdapter {
         currentness: 'current',
         unresolvedPrerequisites: [],
       });
-      runWithSpan(LSP_SPAN_NAMES.DOCUMENT_OPEN, () =>
-        dispatchProcessOnOpenDocument(open),
+      runWithSpan(
+        LSP_SPAN_NAMES.DOCUMENT_OPEN,
+        () => dispatchProcessOnOpenDocument(open),
+        {
+          'document.uri': open.document.uri,
+          'document.version': open.document.version,
+          'document.session_epoch':
+            DocumentLifecycleState.getInstance().currentSessionEpoch(
+              open.document.uri,
+            ),
+          'document.lifecycle_event': 'didOpen',
+        },
       ).catch(() => {
         // Fire-and-forget: swallow errors to avoid unhandled rejection
       });
@@ -535,16 +545,36 @@ export class LCSAdapter {
         currentness: 'current',
         unresolvedPrerequisites: [],
       });
-      runWithSpan(LSP_SPAN_NAMES.DOCUMENT_CHANGE, () =>
-        dispatchProcessOnChangeDocument(change),
+      runWithSpan(
+        LSP_SPAN_NAMES.DOCUMENT_CHANGE,
+        () => dispatchProcessOnChangeDocument(change),
+        {
+          'document.uri': change.document.uri,
+          'document.version': change.document.version,
+          'document.session_epoch':
+            DocumentLifecycleState.getInstance().currentSessionEpoch(
+              change.document.uri,
+            ),
+          'document.lifecycle_event': 'didChange',
+        },
       ).catch(() => {
         // Fire-and-forget: swallow errors to avoid unhandled rejection
       });
     });
 
     this.documents.onDidSave((save) => {
-      runWithSpan(LSP_SPAN_NAMES.DOCUMENT_SAVE, () =>
-        dispatchProcessOnSaveDocument(save),
+      runWithSpan(
+        LSP_SPAN_NAMES.DOCUMENT_SAVE,
+        () => dispatchProcessOnSaveDocument(save),
+        {
+          'document.uri': save.document.uri,
+          'document.version': save.document.version,
+          'document.session_epoch':
+            DocumentLifecycleState.getInstance().currentSessionEpoch(
+              save.document.uri,
+            ),
+          'document.lifecycle_event': 'didSave',
+        },
       ).catch(() => {
         // Fire-and-forget: swallow errors to avoid unhandled rejection
       });
@@ -553,8 +583,18 @@ export class LCSAdapter {
     this.documents.onDidClose((close) => {
       getDiagnosticRefreshService().markDocumentClosed(close.document.uri);
       // Fire-and-forget: LSP notification, no response expected
-      runWithSpan(LSP_SPAN_NAMES.DOCUMENT_CLOSE, () =>
-        dispatchProcessOnCloseDocument(close),
+      runWithSpan(
+        LSP_SPAN_NAMES.DOCUMENT_CLOSE,
+        () => dispatchProcessOnCloseDocument(close),
+        {
+          'document.uri': close.document.uri,
+          'document.version': close.document.version,
+          'document.session_epoch':
+            DocumentLifecycleState.getInstance().currentSessionEpoch(
+              close.document.uri,
+            ),
+          'document.lifecycle_event': 'didClose',
+        },
       ).catch(() => {
         // Fire-and-forget: swallow errors to avoid unhandled rejection
       });
@@ -577,6 +617,7 @@ export class LCSAdapter {
     spanName: string,
     fn: () => Promise<T>,
     attributes?: LspSpanAttributes,
+    resultAttributes?: (result: T) => LspSpanAttributes,
   ): Promise<T> {
     const start = performance.now();
     let success = true;
@@ -587,7 +628,7 @@ export class LCSAdapter {
     // so we skip the metric entirely for cancellation.
     let cancelled = false;
     try {
-      return await runWithSpan(spanName, fn, attributes);
+      return await runWithSpan(spanName, fn, attributes, resultAttributes);
     } catch (e) {
       if (e instanceof RequestCancelledError) {
         cancelled = true;
@@ -1104,7 +1145,22 @@ export class LCSAdapter {
           getDiagnosticRefreshService().markDiagnosticRequested(uri);
           const existing = this.inFlightDiagnosticsByUri.get(uri);
           if (existing) {
-            return await existing;
+            return await this.runWithSpanAndRecord(
+              LSP_SPAN_NAMES.DIAGNOSTICS,
+              () => existing,
+              {
+                'lsp.method': 'textDocument/diagnostic',
+                'document.uri': uri,
+                'diagnostic.in_flight': 'joined',
+              },
+              (report) => ({
+                'diagnostic.report_kind': report.kind,
+                'diagnostic.item_count':
+                  report.kind === DocumentDiagnosticReportKind.Full
+                    ? report.items.length
+                    : undefined,
+              }),
+            );
           }
           const processingPromise =
             (async (): Promise<DocumentDiagnosticReport> => {
@@ -1130,7 +1186,11 @@ export class LCSAdapter {
                   {
                     'lsp.method': 'textDocument/diagnostic',
                     'document.uri': uri,
+                    'diagnostic.in_flight': 'started',
                   },
+                  (diagnostics) => ({
+                    'diagnostic.item_count': diagnostics.length,
+                  }),
                 );
                 return {
                   kind: DocumentDiagnosticReportKind.Full,
@@ -3129,9 +3189,8 @@ export class LCSAdapter {
       adapter.workerDispatcher = dispatcher;
 
       setBatchIngestionDispatcher(dispatcher.createBatchIngestionDispatcher());
-      // Stamp ingested entries with this coordinator's session epoch so the
-      // data owner can let a post-close re-push through while still protecting
-      // open editor buffers from disk text (W-23631139).
+      // Stamp workspace ingestion with this coordinator's session epoch so the
+      // data owner can protect open editor buffers from on-disk text.
       setBatchSessionEpochResolver((uri) =>
         DocumentLifecycleState.getInstance().currentSessionEpoch(uri),
       );

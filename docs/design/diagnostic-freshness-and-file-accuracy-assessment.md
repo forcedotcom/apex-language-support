@@ -326,3 +326,19 @@ In the worker-enabled topology, diagnostic processing runs in a request-pool wor
 If the data owner rejects the write-back, the worker invalidates the completed prerequisite entry for that URI and document version. A later diagnostic pull can then rerun prerequisites and retry the authoritative commit; it does not request a refresh until a write-back is accepted.
 
 The follow-up runs on an independent worker runtime rather than the request Effect scope, which closes when the parser-owned diagnostic response is serialized. This ensures returning the initial response cannot interrupt enrichment, the accepted write-back, or the subsequent refresh signal.
+
+### Lifecycle tracing
+
+Tracing makes this asynchronous hand-off observable without changing the
+parser-owned response path. Lifecycle spans include the URI, document version,
+editor-session epoch, and the `didOpen`, `didChange`, `didSave`, or `didClose`
+event. Interactive compilation records its trigger and whether it compiled or
+skipped missing, superseded, or already-current work.
+
+Diagnostic spans mark whether a pull started or joined the in-flight work and
+record the report kind, item count, diagnostic lifecycle stage, and outstanding
+prerequisite count. The detached `diagnostic.prerequisiteEnrichment` span
+records the document URI, version, requested detail level, whether prerequisites
+changed, and whether a write-back was attempted and accepted. These attributes
+distinguish an intentionally parser-first response from a failed or rejected
+follow-up commit.

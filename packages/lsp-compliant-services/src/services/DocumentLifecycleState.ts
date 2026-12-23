@@ -270,15 +270,12 @@ export function uriScheme(uri: string): string {
 
 /**
  * Close semantics (W-23631139): a `didClose` means the editor BUFFER is gone,
- * not the file. The authoritative content of a workspace file is then its
- * on-disk text. The client re-pushes that text on close (separate one-file
- * `WorkspaceBatchIngest`, delivered by client middleware in a follow-up); until
- * it arrives the server keeps the LAST KNOWN stored text. That is the on-disk
- * text unless the user discarded unsaved edits — a bounded staleness that the
- * re-push corrects — whereas deleting it (the old behaviour) silently dropped
- * the file out of every stored-document scan (rename, find-references) while
- * its graph symbols survived, so a rename could edit the declaration and leave
- * the closed consumer referencing the old name.
+ * not the file. VS Code sends a restoring `didChange` before `didClose` when a
+ * user discards unsaved edits, so the server retains its last lifecycle text.
+ * Deleting that text (the old behaviour) silently dropped the file out of every
+ * stored-document scan (rename, find-references) while its graph symbols
+ * survived, so a rename could edit the declaration and leave the closed
+ * consumer referencing the old name.
  *
  * Retained: documents that came from workspace ingestion, and documents on a
  * real, user-editable workspace filesystem scheme (`file`, web variants) —

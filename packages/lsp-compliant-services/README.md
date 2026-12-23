@@ -111,7 +111,10 @@ Symbol tables are progressively enriched through layered compilation:
 
 ### Prerequisite Requirements by Request Type
 
-Defined in `src/config/lspRequestPolicy.ts` (`LSP_REQUEST_POLICY`):
+Canonical enrichment requirements are defined in
+`src/config/lspRequestPolicy.ts` (`LSP_REQUEST_POLICY`). Worker-facing content,
+dependency, failure, cache-reuse, and write-back behavior is defined in
+`src/services/LspRequestPreparationPolicy.ts`.
 
 | Request Type     | Required Detail Level | Rationale                                   |
 | ---------------- | --------------------- | ------------------------------------------- |
@@ -119,8 +122,16 @@ Defined in `src/config/lspRequestPolicy.ts` (`LSP_REQUEST_POLICY`):
 | `hover`          | `'full'`              | Resolve symbols inside method bodies        |
 | `completion`     | `'private'`           | Same-file members for completion context    |
 | `diagnostics`    | `'full'`              | Need all members for complete validation    |
+| `codeAction`     | `'full'`              | Analyze the current editor buffer           |
 | `references`     | `'full'`              | Need all members to find all references     |
 | `definition`     | `'full'`              | Need all members for accurate navigation    |
+
+Code-action preparation requires live content and a full request-local table,
+but uses no dependency prefetch and does not write that table back to the data
+owner. Code actions are advisory; completing a request-local table does not
+prove that the authoritative cross-file graph is complete. This avoids a large
+body-reference write-back merely because VS Code requested actions for an open
+document.
 
 ### Enrichment Process
 

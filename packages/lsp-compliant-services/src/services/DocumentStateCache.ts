@@ -61,6 +61,8 @@ export interface DiagnosticState {
   readonly completeness: DiagnosticCompleteness;
   readonly invalidationReason?: DiagnosticInvalidationReason;
   readonly outstandingPrerequisites?: readonly DiagnosticPrerequisite[];
+  /** Validators deferred because this parser-owned semantic snapshot lacked their prerequisites. */
+  readonly deferredValidatorNames?: readonly string[];
 }
 
 export interface CachedDiagnostics {

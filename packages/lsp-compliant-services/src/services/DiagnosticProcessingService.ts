@@ -16,6 +16,7 @@ import {
   LoggerInterface,
   ApexSettingsManager,
   Priority,
+  runWithSpan,
 } from '@salesforce/apex-lsp-shared';
 import {
   CompilerService,
@@ -30,6 +31,7 @@ import {
   ValidationOptions,
   ARTIFACT_LOADING_LIMITS,
   ValidatorRegistryLive,
+  getValidatorPrerequisiteCoverage,
   runValidatorsForTier,
   EffectLspLoggerLive,
   ArtifactLoadingHelperLive,
@@ -289,6 +291,10 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       readonly queuePrerequisiteEnrichment?: boolean;
       /** Authoritative data-owner graph revision, supplied by a request worker. */
       readonly semanticGraphRevision?: number;
+      /** Runs validator Effects in the caller's trace context when one exists. */
+      readonly runValidatorEffect?: <A>(
+        effect: Effect.Effect<A, never, never>,
+      ) => Promise<A>;
     } = {},
   ): Promise<Diagnostic[]> {
     this.logger.debug(
@@ -407,8 +413,14 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
 
         // CRITICAL: Get SymbolTable AFTER prerequisites complete (including enrichment)
         // to ensure we have the enriched symbol table, not a stale reference
-        const cachedTable = await this.symbolManager.getSymbolTableForFile(
-          params.textDocument.uri,
+        const cachedTable = await runWithSpan(
+          'diagnostic.loadSymbolTable',
+          () =>
+            this.symbolManager.getSymbolTableForFile(params.textDocument.uri),
+          {
+            'document.uri': params.textDocument.uri,
+            'document.version': document.version,
+          },
         );
 
         const cachedTableMatchesDocument =
@@ -479,12 +491,22 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
           const semanticGraphRevision =
             options.semanticGraphRevision ??
             this.symbolManager.getSymbolTableRevision?.();
-          const freshSemanticDiagnostics =
-            parseCache.getFreshSemanticDiagnostics(
-              document.uri,
-              document.version,
-              semanticGraphRevision,
-            );
+          const freshSemanticDiagnostics = await runWithSpan(
+            'diagnostic.getFreshSemanticDiagnostics',
+            () =>
+              Promise.resolve(
+                parseCache.getFreshSemanticDiagnostics(
+                  document.uri,
+                  document.version,
+                  semanticGraphRevision,
+                ),
+              ),
+            {
+              'document.uri': document.uri,
+              'document.version': document.version,
+              'diagnostic.graph_revision': semanticGraphRevision,
+            },
+          );
           if (freshSemanticDiagnostics) {
             return freshSemanticDiagnostics;
           }
@@ -546,20 +568,47 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
             apiVersion, // Add API version (only set if enabled)
           };
 
-          // Run validators
-          const immediateResults = await this.runSemanticValidators(
-            ValidationTier.IMMEDIATE,
-            cachedTable,
-            {
-              ...validationOptions,
-              tier: ValidationTier.IMMEDIATE,
-            },
-          );
-
-          const thoroughResults = await this.runSemanticValidators(
-            ValidationTier.THOROUGH,
+          const deferredValidatorNames = await this.getDeferredValidatorNames(
             cachedTable,
             validationOptions,
+          );
+
+          // Run validators
+          const immediateResults = await runWithSpan(
+            'diagnostic.validate.immediate',
+            () =>
+              this.runSemanticValidators(
+                ValidationTier.IMMEDIATE,
+                cachedTable,
+                {
+                  ...validationOptions,
+                  tier: ValidationTier.IMMEDIATE,
+                },
+                options.runValidatorEffect,
+              ),
+            {
+              'document.uri': document.uri,
+              'document.version': document.version,
+              'diagnostic.symbol_count': cachedTable.getAllSymbols().length,
+            },
+            (diagnostics) => ({ 'diagnostic.item_count': diagnostics.length }),
+          );
+
+          const thoroughResults = await runWithSpan(
+            'diagnostic.validate.thorough',
+            () =>
+              this.runSemanticValidators(
+                ValidationTier.THOROUGH,
+                cachedTable,
+                validationOptions,
+                options.runValidatorEffect,
+              ),
+            {
+              'document.uri': document.uri,
+              'document.version': document.version,
+              'diagnostic.symbol_count': cachedTable.getAllSymbols().length,
+            },
+            (diagnostics) => ({ 'diagnostic.item_count': diagnostics.length }),
           );
 
           // Combine all diagnostics
@@ -568,12 +617,26 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
             ...immediateResults,
             ...thoroughResults,
           ];
-          parseCache.recordSemanticDiagnostics(
-            document.uri,
-            document.version,
-            semanticGraphRevision,
-            allDiagnostics,
-          );
+          if (deferredValidatorNames.length === 0) {
+            parseCache.recordSemanticDiagnostics(
+              document.uri,
+              document.version,
+              semanticGraphRevision,
+              allDiagnostics,
+            );
+          } else {
+            parseCache.recordDiagnosticState(
+              document.uri,
+              {
+                sourceVersion: document.version,
+                completeness: 'partial',
+                invalidationReason: 'prerequisite-pending',
+                outstandingPrerequisites: ['symbol-enrichment'],
+                deferredValidatorNames,
+              },
+              cachedDiagnostics,
+            );
+          }
           return allDiagnostics;
         }
 
@@ -586,8 +649,16 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       const listener = new VisibilitySymbolListener('public-api', table);
 
       // Parse the document using Effect-based compilation (with yielding)
-      const result = await Effect.runPromise(
-        this.compileDocumentEffect(document, listener),
+      const result = await runWithSpan(
+        'diagnostic.compileParserSnapshot',
+        () => Effect.runPromise(this.compileDocumentEffect(document, listener)),
+        {
+          'document.uri': document.uri,
+          'document.version': document.version,
+        },
+        (compilation) => ({
+          'diagnostic.parser_error_count': compilation.errors.length,
+        }),
       );
 
       this.logger.debug(
@@ -624,8 +695,14 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       );
 
       // Add SymbolTable to manager if not already present
-      const existingSymbols = await this.symbolManager.findSymbolsInFile(
-        document.uri,
+      const existingSymbols = await runWithSpan(
+        'diagnostic.fullPath.lookupSymbolTable',
+        () => this.symbolManager.findSymbolsInFile(document.uri),
+        {
+          'document.uri': document.uri,
+          'document.version': document.version,
+        },
+        (symbols) => ({ 'diagnostic.symbol_count': symbols.length }),
       );
       if (existingSymbols.length === 0 && table) {
         await Effect.runPromise(
@@ -693,6 +770,7 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       // Run semantic validation (skip when prerequisites incomplete to avoid false positives)
       // Wrap in try-catch to ensure syntax errors are still returned even if validators fail
       let validatorDiagnostics: Diagnostic[] = [];
+      let deferredValidatorNames: string[] = [];
 
       // CRITICAL: Re-fetch symbol table AFTER prerequisites complete (including enrichment)
       // to ensure we have the enriched symbol table, not the original public-api one
@@ -701,7 +779,14 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
           `[DEBUG-FETCH] About to fetch symbol table for URI: ${document.uri}`,
       );
       const enrichedTable =
-        (await this.symbolManager.getSymbolTableForFile(document.uri)) || table;
+        (await runWithSpan(
+          'diagnostic.fullPath.getSymbolTable',
+          () => this.symbolManager.getSymbolTableForFile(document.uri),
+          {
+            'document.uri': document.uri,
+            'document.version': document.version,
+          },
+        )) || table;
 
       // Let the per-validator prerequisite system (ValidatorRegistry.checkValidatorPrerequisites)
       // decide what runs. It already gates on symbol collection, references, and cross-file resolution.
@@ -798,20 +883,56 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
             apiVersion, // Add API version (only set if enabled)
           };
 
-          // Run validators (both IMMEDIATE and THOROUGH for pull diagnostics)
-          const immediateResults = await this.runSemanticValidators(
-            ValidationTier.IMMEDIATE,
-            enrichedTable,
+          deferredValidatorNames = await runWithSpan(
+            'diagnostic.fullPath.coverage',
+            () =>
+              this.getDeferredValidatorNames(enrichedTable, validationOptions),
             {
-              ...validationOptions,
-              tier: ValidationTier.IMMEDIATE,
+              'document.uri': document.uri,
+              'document.version': document.version,
+              'diagnostic.symbol_count': enrichedTable.getAllSymbols().length,
             },
+            (validators) => ({
+              'diagnostic.deferred_validator_count': validators.length,
+            }),
           );
 
-          const thoroughResults = await this.runSemanticValidators(
-            ValidationTier.THOROUGH,
-            enrichedTable,
-            validationOptions,
+          // Run validators (both IMMEDIATE and THOROUGH for pull diagnostics)
+          const immediateResults = await runWithSpan(
+            'diagnostic.fullPath.validate.immediate',
+            () =>
+              this.runSemanticValidators(
+                ValidationTier.IMMEDIATE,
+                enrichedTable,
+                {
+                  ...validationOptions,
+                  tier: ValidationTier.IMMEDIATE,
+                },
+                options.runValidatorEffect,
+              ),
+            {
+              'document.uri': document.uri,
+              'document.version': document.version,
+              'diagnostic.symbol_count': enrichedTable.getAllSymbols().length,
+            },
+            (diagnostics) => ({ 'diagnostic.item_count': diagnostics.length }),
+          );
+
+          const thoroughResults = await runWithSpan(
+            'diagnostic.fullPath.validate.thorough',
+            () =>
+              this.runSemanticValidators(
+                ValidationTier.THOROUGH,
+                enrichedTable,
+                validationOptions,
+                options.runValidatorEffect,
+              ),
+            {
+              'document.uri': document.uri,
+              'document.version': document.version,
+              'diagnostic.symbol_count': enrichedTable.getAllSymbols().length,
+            },
+            (diagnostics) => ({ 'diagnostic.item_count': diagnostics.length }),
           );
 
           this.logger.debug(
@@ -836,13 +957,38 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
       // Combine all diagnostics (syntax errors + validator diagnostics)
       const allDiagnostics = [...diagnostics, ...validatorDiagnostics];
 
-      parseCache.recordSemanticDiagnostics(
-        document.uri,
-        document.version,
-        options.semanticGraphRevision ??
-          this.symbolManager.getSymbolTableRevision?.(),
-        allDiagnostics,
-      );
+      if (deferredValidatorNames.length === 0) {
+        await runWithSpan(
+          'diagnostic.fullPath.cacheSemanticDiagnostics',
+          () =>
+            Promise.resolve(
+              parseCache.recordSemanticDiagnostics(
+                document.uri,
+                document.version,
+                options.semanticGraphRevision ??
+                  this.symbolManager.getSymbolTableRevision?.(),
+                allDiagnostics,
+              ),
+            ),
+          {
+            'document.uri': document.uri,
+            'document.version': document.version,
+            'diagnostic.item_count': allDiagnostics.length,
+          },
+        );
+      } else {
+        parseCache.recordDiagnosticState(
+          document.uri,
+          {
+            sourceVersion: document.version,
+            completeness: 'partial',
+            invalidationReason: 'prerequisite-pending',
+            outstandingPrerequisites: ['symbol-enrichment'],
+            deferredValidatorNames,
+          },
+          diagnostics,
+        );
+      }
 
       this.logger.debug(
         () =>
@@ -1083,10 +1229,45 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
     tier: ValidationTier,
     symbolTable: SymbolTable,
     options: ValidationOptions,
+    runValidatorEffect?: <A>(
+      effect: Effect.Effect<A, never, never>,
+    ) => Promise<A>,
   ): Promise<Diagnostic[]> {
-    return await Effect.runPromise(
-      this.runSemanticValidatorsEffect(tier, symbolTable, options),
+    const validatorEffect = this.runSemanticValidatorsEffect(
+      tier,
+      symbolTable,
+      options,
     );
+    return runValidatorEffect
+      ? await runValidatorEffect(validatorEffect)
+      : await Effect.runPromise(validatorEffect);
+  }
+
+  /** Validators deferred from a response because their parser prerequisites are absent. */
+  private async getDeferredValidatorNames(
+    symbolTable: SymbolTable,
+    options: ValidationOptions,
+  ): Promise<string[]> {
+    const [immediate, thorough] = await Promise.all([
+      Effect.runPromise(
+        getValidatorPrerequisiteCoverage(
+          ValidationTier.IMMEDIATE,
+          symbolTable,
+          { ...options, tier: ValidationTier.IMMEDIATE },
+        ).pipe(Effect.provide(ValidatorRegistryLive)),
+      ),
+      Effect.runPromise(
+        getValidatorPrerequisiteCoverage(
+          ValidationTier.THOROUGH,
+          symbolTable,
+          options,
+        ).pipe(Effect.provide(ValidatorRegistryLive)),
+      ),
+    ]);
+    return [
+      ...immediate.deferredValidators,
+      ...thorough.deferredValidators,
+    ].map((validator) => validator.name);
   }
 
   /**

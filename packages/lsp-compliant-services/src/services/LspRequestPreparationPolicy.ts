@@ -83,7 +83,10 @@ const REQUEST_PREPARATION_OVERRIDES: Partial<
     dependencyScope: 'none',
     failureMode: 'strict',
     reuseUnchangedCursor: true,
-    writeBack: true,
+    // Code actions are advisory and their request-local full table does not
+    // prove owner graph completion. Do not serialize a large body-reference
+    // table back to the owner merely because VS Code asks for actions on open.
+    writeBack: false,
   },
   implementation: {
     content: 'live-required',

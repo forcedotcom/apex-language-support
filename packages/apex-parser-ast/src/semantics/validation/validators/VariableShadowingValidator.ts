@@ -14,7 +14,6 @@ import {
   isConstructorSymbol,
   isClassOrInterfaceSymbol,
   isFieldSymbol,
-  isBlockSymbol,
 } from '../../../utils/symbolNarrowing';
 import type {
   ValidationResult,
@@ -82,21 +81,11 @@ export const VariableShadowingValidator: Validator = {
       const errors: ValidationErrorInfo[] = [];
       const warnings: ValidationWarningInfo[] = [];
 
-      // Get all symbols from the table
       const allSymbols = symbolTable.getAllSymbols();
-
-      // Filter to variable symbols (parameter and variable kinds)
-      const variables = allSymbols.filter(
-        (symbol) =>
-          symbol.kind === SymbolKind.Parameter ||
-          symbol.kind === SymbolKind.Variable,
-      );
-
-      // Get all fields for shadowing checks
-      const fields = allSymbols.filter((symbol) => isFieldSymbol(symbol));
+      const lookup = createShadowingLookup(allSymbols);
 
       // Check each variable for cross-scope shadowing (WARNINGS only)
-      for (const variable of variables) {
+      for (const variable of lookup.variables) {
         // Skip method parameters - they are at the top of method scope
         // and cannot shadow variables from outer (class) scopes
         if (variable.kind === SymbolKind.Parameter) {
@@ -105,7 +94,7 @@ export const VariableShadowingValidator: Validator = {
 
         // Get the parent symbol (method, block, or other scope)
         const parent = variable.parentId
-          ? allSymbols.find((s) => s.id === variable.parentId)
+          ? (lookup.symbolById.get(variable.parentId) ?? null)
           : null;
 
         if (!parent) {
@@ -113,12 +102,7 @@ export const VariableShadowingValidator: Validator = {
         }
 
         // Check for shadowing in outer scopes (WARNING)
-        const shadowedSymbol = findShadowedSymbol(
-          variable,
-          parent,
-          allSymbols,
-          fields,
-        );
+        const shadowedSymbol = findShadowedSymbol(variable, parent, lookup);
 
         if (shadowedSymbol) {
           yield* Effect.logDebug(
@@ -138,7 +122,7 @@ export const VariableShadowingValidator: Validator = {
       }
 
       yield* Effect.logDebug(
-        `VariableShadowingValidator: checked ${variables.length} variables, ` +
+        `VariableShadowingValidator: checked ${lookup.variables.length} variables, ` +
           `found ${warnings.length} shadowing warnings`,
       );
 
@@ -150,64 +134,104 @@ export const VariableShadowingValidator: Validator = {
     }),
 };
 
-/**
- * Find the method that contains a symbol by walking up the parent chain
- */
-function findContainingMethod(
-  symbol: ApexSymbol,
-  allSymbols: ApexSymbol[],
-): ApexSymbol | null {
-  let current: ApexSymbol | null = symbol;
-
-  while (current) {
-    // Check if current is a method/constructor
-    if (isMethodSymbol(current) || isConstructorSymbol(current)) {
-      return current;
-    }
-
-    // Check if current's parent is a method/constructor
-    if (current.parentId) {
-      const parent = allSymbols.find((s) => s.id === current!.parentId);
-      if (parent && (isMethodSymbol(parent) || isConstructorSymbol(parent))) {
-        return parent;
-      }
-      current = parent ?? null;
-    } else {
-      break;
-    }
-  }
-
-  return null;
+/** Parser-table-derived indexes reused for every local-variable shadowing check. */
+interface ShadowingLookup {
+  readonly symbolById: ReadonlyMap<string, ApexSymbol>;
+  readonly variables: readonly ApexSymbol[];
+  readonly symbolsByLowerName: ReadonlyMap<string, readonly ApexSymbol[]>;
+  readonly fieldsByClassAndLowerName: ReadonlyMap<
+    string,
+    ReadonlyMap<string, readonly ApexSymbol[]>
+  >;
+  readonly containingMethodBySymbolId: ReadonlyMap<string, ApexSymbol | null>;
+  readonly containingClassBySymbolId: ReadonlyMap<string, ApexSymbol | null>;
 }
 
-/**
- * Find the class that contains a symbol by walking up the parent chain
- */
-function findContainingClass(
-  symbol: ApexSymbol,
-  allSymbols: ApexSymbol[],
-): ApexSymbol | null {
-  let current: ApexSymbol | null = symbol;
+function createShadowingLookup(
+  allSymbols: readonly ApexSymbol[],
+): ShadowingLookup {
+  const symbolById = new Map(allSymbols.map((symbol) => [symbol.id, symbol]));
+  const variables: ApexSymbol[] = [];
+  const symbolsByLowerName = new Map<string, ApexSymbol[]>();
+  const fieldsByClassAndLowerName = new Map<
+    string,
+    Map<string, ApexSymbol[]>
+  >();
+  const containingMethodBySymbolId = new Map<string, ApexSymbol | null>();
+  const containingClassBySymbolId = new Map<string, ApexSymbol | null>();
 
-  while (current) {
-    // Check if current is a class/interface
-    if (isClassOrInterfaceSymbol(current)) {
-      return current;
-    }
+  const findContaining = (
+    symbol: ApexSymbol,
+    predicate: (candidate: ApexSymbol) => boolean,
+    cache: Map<string, ApexSymbol | null>,
+  ): ApexSymbol | null => {
+    const cached = cache.get(symbol.id);
+    if (cached !== undefined) return cached;
 
-    // Check if current's parent is a class/interface
-    if (current.parentId) {
-      const parent = allSymbols.find((s) => s.id === current!.parentId);
-      if (parent && isClassOrInterfaceSymbol(parent)) {
-        return parent;
+    const visited: ApexSymbol[] = [];
+    let current: ApexSymbol | undefined = symbol;
+    let container: ApexSymbol | null = null;
+    while (current) {
+      visited.push(current);
+      if (predicate(current)) {
+        container = current;
+        break;
       }
-      current = parent ?? null;
-    } else {
-      break;
+      current = current.parentId ? symbolById.get(current.parentId) : undefined;
+    }
+    for (const visitedSymbol of visited) {
+      cache.set(visitedSymbol.id, container);
+    }
+    return container;
+  };
+
+  for (const symbol of allSymbols) {
+    const lowerName = symbol.name.toLowerCase();
+    const symbols = symbolsByLowerName.get(lowerName) ?? [];
+    symbols.push(symbol);
+    symbolsByLowerName.set(lowerName, symbols);
+
+    if (
+      symbol.kind === SymbolKind.Parameter ||
+      symbol.kind === SymbolKind.Variable
+    ) {
+      variables.push(symbol);
     }
   }
 
-  return null;
+  for (const field of allSymbols.filter(isFieldSymbol)) {
+    const containingClass = findContaining(
+      field,
+      isClassOrInterfaceSymbol,
+      containingClassBySymbolId,
+    );
+    if (!containingClass) continue;
+    const fieldsByLowerName =
+      fieldsByClassAndLowerName.get(containingClass.id) ?? new Map();
+    const fields = fieldsByLowerName.get(field.name.toLowerCase()) ?? [];
+    fields.push(field);
+    fieldsByLowerName.set(field.name.toLowerCase(), fields);
+    fieldsByClassAndLowerName.set(containingClass.id, fieldsByLowerName);
+  }
+
+  for (const symbol of allSymbols) {
+    findContaining(
+      symbol,
+      (candidate) =>
+        isMethodSymbol(candidate) || isConstructorSymbol(candidate),
+      containingMethodBySymbolId,
+    );
+    findContaining(symbol, isClassOrInterfaceSymbol, containingClassBySymbolId);
+  }
+
+  return {
+    symbolById,
+    variables,
+    symbolsByLowerName,
+    fieldsByClassAndLowerName,
+    containingMethodBySymbolId,
+    containingClassBySymbolId,
+  };
 }
 
 /**
@@ -218,35 +242,20 @@ function findContainingClass(
 function findShadowedSymbol(
   variable: ApexSymbol,
   currentParent: ApexSymbol,
-  allSymbols: ApexSymbol[],
-  fields: ApexSymbol[],
+  lookup: ShadowingLookup,
 ): ApexSymbol | null {
   const variableName = variable.name.toLowerCase();
 
-  // Find the method that contains this variable
-  const containingMethod = findContainingMethod(variable, allSymbols);
-  // Find the class that contains this variable
-  const containingClass = findContainingClass(variable, allSymbols);
+  const containingMethod =
+    lookup.containingMethodBySymbolId.get(variable.id) ?? null;
+  const containingClass =
+    lookup.containingClassBySymbolId.get(variable.id) ?? null;
 
   // First check for class fields (local variable shadowing class field)
   if (containingClass) {
-    // Fields might be direct children of class or children of class block
-    // Find all blocks that are children of the class
-    const classBlocks = allSymbols.filter(
-      (s) => isBlockSymbol(s) && s.parentId === containingClass.id,
-    );
-
-    // Check fields that are children of the class or class blocks
-    const shadowedField = fields.find((f) => {
-      if (f.name.toLowerCase() !== variableName) {
-        return false;
-      }
-      // Field is a child of the class or a class block
-      return (
-        f.parentId === containingClass.id ||
-        classBlocks.some((block) => f.parentId === block.id)
-      );
-    });
+    const shadowedField = lookup.fieldsByClassAndLowerName
+      .get(containingClass.id)
+      ?.get(variableName)?.[0];
 
     if (shadowedField) {
       return shadowedField;
@@ -259,7 +268,9 @@ function findShadowedSymbol(
 
   while (current) {
     // Check for variables/parameters in outer scopes (different method or outer block)
-    const varsInOuterScope = allSymbols.filter((s) => {
+    const varsInOuterScope = (
+      lookup.symbolsByLowerName.get(variableName) ?? []
+    ).filter((s) => {
       if (
         s.id === variable.id || // Don't match self
         (s.kind !== SymbolKind.Parameter && s.kind !== SymbolKind.Variable) ||
@@ -269,7 +280,7 @@ function findShadowedSymbol(
       }
 
       // Skip if symbol is in the same method scope (handled by DuplicateSymbolValidator)
-      const symbolMethod = findContainingMethod(s, allSymbols);
+      const symbolMethod = lookup.containingMethodBySymbolId.get(s.id) ?? null;
       if (
         symbolMethod &&
         containingMethod &&
@@ -295,7 +306,8 @@ function findShadowedSymbol(
 
       // Check if symbol is in current scope or a descendant of current
       return (
-        s.parentId === current!.id || isDescendantOf(s, current!, allSymbols)
+        s.parentId === current!.id ||
+        isDescendantOf(s, current!, lookup.symbolById)
       );
     });
 
@@ -305,7 +317,7 @@ function findShadowedSymbol(
 
     // Move up to parent scope
     if (current.parentId) {
-      current = allSymbols.find((s) => s.id === current!.parentId) ?? null;
+      current = lookup.symbolById.get(current.parentId) ?? null;
     } else {
       break;
     }
@@ -320,7 +332,7 @@ function findShadowedSymbol(
 function isDescendantOf(
   symbol: ApexSymbol,
   ancestor: ApexSymbol,
-  allSymbols: ApexSymbol[],
+  symbolById: ReadonlyMap<string, ApexSymbol>,
 ): boolean {
   let current: ApexSymbol | null = symbol;
 
@@ -329,7 +341,7 @@ function isDescendantOf(
       return true;
     }
     if (current.parentId) {
-      current = allSymbols.find((s) => s.id === current!.parentId) ?? null;
+      current = symbolById.get(current.parentId) ?? null;
     } else {
       break;
     }

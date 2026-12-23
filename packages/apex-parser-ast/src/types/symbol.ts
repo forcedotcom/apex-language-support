@@ -893,6 +893,16 @@ export class SymbolTable {
   private hierarchicalReferences: HierarchicalReference[] = []; // NEW: Store hierarchical references
   // Array maintained incrementally to avoid expensive HashMap iterator in getAllSymbols()
   private symbolArray: ApexSymbol[] = [];
+  /** Lazily rebuilt parser-owned indexes for lexical resolution. */
+  private lexicalLookupIndexes:
+    | {
+        blockScopes: ScopeSymbol[];
+        variableLikeByLowerName: Map<string, ApexSymbol[]>;
+        typesByLowerName: Map<string, ApexSymbol[]>;
+        symbolsByScopeAndLowerName: Map<string, ApexSymbol[]>;
+        classBlocksByTypeId: Map<string, ScopeSymbol[]>;
+      }
+    | undefined;
   private fileUri: string = 'unknown';
   private metadata: SymbolTableMetadata = {
     fileUri: 'unknown',
@@ -961,6 +971,7 @@ export class SymbolTable {
    * Updated for Phase 6.5.2: Symbol Key System Unification
    */
   addSymbol(symbol: ApexSymbol, currentScope?: ScopeSymbol | null): void {
+    this.lexicalLookupIndexes = undefined;
     // Ensure symbol key has unified ID for graph operations
     if (!symbol.key.unifiedId) {
       symbol.key = createFromSymbol(symbol);
@@ -1516,9 +1527,7 @@ export class SymbolTable {
    * @returns The most specific block symbol containing the position, or null if not found
    */
   findContainingBlockSymbol(position: Position): ScopeSymbol | null {
-    const blockSymbols = this.symbolArray.filter(
-      (s) => s.kind === SymbolKind.Block,
-    ) as ScopeSymbol[];
+    const blockSymbols = this.getLexicalLookupIndexes().blockScopes;
 
     // Find all block symbols that contain this position
     const containingBlocks = blockSymbols.filter((blockSymbol) => {
@@ -1706,7 +1715,14 @@ export class SymbolTable {
     scopeId: string | null,
     name: string,
   ): ApexSymbol | undefined {
-    return this.getSymbolsInScope(scopeId).find((s) => s.name === name);
+    const candidates =
+      this.getLexicalLookupIndexes().symbolsByScopeAndLowerName.get(
+        this.scopeNameKey(scopeId, name),
+      );
+    if (!candidates) return undefined;
+    // Preserve the existing exact-match preference where declarations differ
+    // only by case, then use Apex's case-insensitive identifier semantics.
+    return candidates.find((symbol) => symbol.name === name) ?? candidates[0];
   }
 
   /**
@@ -1910,13 +1926,12 @@ export class SymbolTable {
 
     // Enclosing block scopes, innermost (latest-starting) first: this is the
     // lexical ancestor chain for `position`.
-    const enclosingScopes = this.symbolArray
-      .filter(
-        (symbol): symbol is ScopeSymbol =>
-          symbol.kind === SymbolKind.Block &&
-          !!symbol.location?.symbolRange &&
-          containsPosition(symbol.location.symbolRange),
-      )
+    const { blockScopes, variableLikeByLowerName } =
+      this.getLexicalLookupIndexes();
+    const matchingSymbols =
+      variableLikeByLowerName.get(name.toLowerCase()) ?? [];
+    const enclosingScopes = blockScopes
+      .filter((symbol) => containsPosition(symbol.location.symbolRange))
       .sort((a, b) => {
         const rangeA = a.location.symbolRange;
         const rangeB = b.location.symbolRange;
@@ -1927,14 +1942,136 @@ export class SymbolTable {
       });
 
     for (const scope of enclosingScopes) {
-      const match = this.getSymbolsInScope(scope.id).find(nameMatches);
+      const match = matchingSymbols.find(
+        (symbol) => symbol.parentId === scope.id && nameMatches(symbol),
+      );
       if (match) {
         return match;
       }
     }
 
     // Fall back to a file-scope (root) declaration.
-    return this.getSymbolsInScope(null).find(nameMatches);
+    return matchingSymbols.find(
+      (symbol) => symbol.parentId === null && nameMatches(symbol),
+    );
+  }
+
+  /**
+   * Parser-owned variable/field/parameter/property candidates grouped by Apex's
+   * case-insensitive name semantics. The returned arrays are read-only views of
+   * this table's current symbols and must not be mutated by callers.
+   */
+  getVariableLikeSymbolsByName(name: string): readonly ApexSymbol[] {
+    return (
+      this.getLexicalLookupIndexes().variableLikeByLowerName.get(
+        name.toLowerCase(),
+      ) ?? []
+    );
+  }
+
+  /**
+   * Parser-owned type declarations grouped by Apex's case-insensitive name
+   * semantics. Results cover this table only; cross-file lookup belongs to the
+   * symbol manager.
+   */
+  getTypeSymbolsByName(name: string): readonly ApexSymbol[] {
+    return (
+      this.getLexicalLookupIndexes().typesByLowerName.get(name.toLowerCase()) ??
+      []
+    );
+  }
+
+  /**
+   * Return methods declared directly on a type or in its parser-owned class
+   * blocks. Cross-file type-to-table routing belongs to ApexSymbolManager.
+   */
+  getMethodsForTypeByName(
+    typeId: string,
+    name: string,
+  ): readonly MethodSymbol[] {
+    const indexes = this.getLexicalLookupIndexes();
+    const ownerIds = [
+      typeId,
+      ...(indexes.classBlocksByTypeId.get(typeId) ?? []).map(
+        (block) => block.id,
+      ),
+    ];
+    return ownerIds.flatMap((ownerId) =>
+      (
+        indexes.symbolsByScopeAndLowerName.get(
+          this.scopeNameKey(ownerId, name),
+        ) ?? []
+      ).filter(
+        (symbol): symbol is MethodSymbol => symbol.kind === SymbolKind.Method,
+      ),
+    );
+  }
+
+  private getLexicalLookupIndexes(): {
+    blockScopes: ScopeSymbol[];
+    variableLikeByLowerName: Map<string, ApexSymbol[]>;
+    typesByLowerName: Map<string, ApexSymbol[]>;
+    symbolsByScopeAndLowerName: Map<string, ApexSymbol[]>;
+    classBlocksByTypeId: Map<string, ScopeSymbol[]>;
+  } {
+    if (this.lexicalLookupIndexes) return this.lexicalLookupIndexes;
+
+    const blockScopes: ScopeSymbol[] = [];
+    const variableLikeByLowerName = new Map<string, ApexSymbol[]>();
+    const typesByLowerName = new Map<string, ApexSymbol[]>();
+    const symbolsByScopeAndLowerName = new Map<string, ApexSymbol[]>();
+    const classBlocksByTypeId = new Map<string, ScopeSymbol[]>();
+    for (const symbol of this.symbolArray) {
+      const scopeNameKey = this.scopeNameKey(symbol.parentId, symbol.name);
+      const scopedCandidates =
+        symbolsByScopeAndLowerName.get(scopeNameKey) ?? [];
+      scopedCandidates.push(symbol);
+      symbolsByScopeAndLowerName.set(scopeNameKey, scopedCandidates);
+      if (symbol.kind === SymbolKind.Block) {
+        const block = symbol as ScopeSymbol;
+        blockScopes.push(block);
+        const ownerTypeId = block.parentId;
+        if (block.scopeType === 'class' && ownerTypeId) {
+          const classBlocks = classBlocksByTypeId.get(ownerTypeId) ?? [];
+          classBlocks.push(block);
+          classBlocksByTypeId.set(ownerTypeId, classBlocks);
+        }
+      }
+      if (
+        symbol.kind === SymbolKind.Class ||
+        symbol.kind === SymbolKind.Interface ||
+        symbol.kind === SymbolKind.Enum ||
+        symbol.kind === SymbolKind.SObject
+      ) {
+        const key = symbol.name.toLowerCase();
+        const candidates = typesByLowerName.get(key) ?? [];
+        candidates.push(symbol);
+        typesByLowerName.set(key, candidates);
+      }
+      if (
+        symbol.kind === SymbolKind.Variable ||
+        symbol.kind === SymbolKind.Parameter ||
+        symbol.kind === SymbolKind.Field ||
+        symbol.kind === SymbolKind.Property
+      ) {
+        const key = symbol.name.toLowerCase();
+        const candidates = variableLikeByLowerName.get(key) ?? [];
+        candidates.push(symbol);
+        variableLikeByLowerName.set(key, candidates);
+      }
+    }
+    this.lexicalLookupIndexes = {
+      blockScopes,
+      variableLikeByLowerName,
+      typesByLowerName,
+      symbolsByScopeAndLowerName,
+      classBlocksByTypeId,
+    };
+    return this.lexicalLookupIndexes;
+  }
+
+  private scopeNameKey(scopeId: string | null, name: string): string {
+    return `${scopeId ?? '<file>'}:${name.toLowerCase()}`;
   }
 
   /**

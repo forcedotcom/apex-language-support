@@ -83,6 +83,12 @@ export interface ISymbolManager extends SymbolProvider {
 
   findSymbolsInFile(fileUri: string): Promise<ApexSymbol[]>;
 
+  /** Find current parser-table methods declared by a type and its class blocks. */
+  findMethodsInType?(
+    type: ApexSymbol,
+    methodName: string,
+  ): Promise<ApexSymbol[]>;
+
   findFilesForSymbol(name: string): Promise<string[]>;
 
   resolveCrossFileReferencesForFile(

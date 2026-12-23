@@ -1069,8 +1069,9 @@ export class ApexSymbolRefManager {
       this.memoryStats.totalSymbols++;
     }
 
-    // Invalidate cache for this symbol name (cache might become stale)
-    this.symbolCache.delete(symbol.name);
+    // Name/FQN buckets and symbol identities may change together while a table
+    // is merged; invalidate every derived name-result entry conservatively.
+    this.clearSymbolLookupCache();
 
     // NOTE: Deferred references are NOT automatically processed when symbols are added.
     // They are stored and only processed on-demand when explicitly requested
@@ -1203,12 +1204,10 @@ export class ApexSymbolRefManager {
       return [];
     }
 
-    // TEMPORARY: Disable symbolCache - always bypass cache
-    // Check cache first
-    // const cached = this.symbolCache.get(name);
-    // if (cached) {
-    //   return cached;
-    // }
+    const cached = this.symbolCache.get(name);
+    if (cached) {
+      return cached;
+    }
 
     const symbolIds = this.nameIndex.get(name) || [];
 
@@ -1221,7 +1220,8 @@ export class ApexSymbolRefManager {
       }
     }
 
-    // Cache the result if cache isn't full
+    // Cache the result if cache isn't full. Every mutation that changes the
+    // name/FQN indexes clears this derived result cache.
     if (this.cacheSize < this.MAX_CACHE_SIZE) {
       this.symbolCache.set(name, symbols);
       this.cacheSize++;
@@ -3126,6 +3126,7 @@ export class ApexSymbolRefManager {
 
     // Remove SymbolTable reference (use normalized URI)
     this.fileToSymbolTable.delete(normalizedUri);
+    this.clearSymbolLookupCache();
 
     // Re-sync from authoritative source to prevent negative totals/drift.
     this.memoryStats.totalSymbols = this.symbolIdIndex.size;
@@ -3252,12 +3253,19 @@ export class ApexSymbolRefManager {
     // Re-sync from authoritative source to prevent drift.
     this.memoryStats.totalSymbols = this.symbolIdIndex.size;
     this.memoryStats.totalEdges = this.refStore.size;
+    this.clearSymbolLookupCache();
 
     this.logger.debug(
       () =>
         `[evictStaleFileDeclarations] Evicted ${staleIds.length} stale ` +
         `declaration(s) for ${normalizedUri} after re-parse`,
     );
+  }
+
+  /** Derived name-result entries are valid only for the current graph indexes. */
+  private clearSymbolLookupCache(): void {
+    this.symbolCache.clear();
+    this.cacheSize = 0;
   }
 
   /**
@@ -3484,6 +3492,8 @@ export class ApexSymbolRefManager {
         this.fqnIndex.set(virtualSymbol.fqn, existing);
       }
     }
+
+    this.clearSymbolLookupCache();
 
     // Update memory statistics
     this.memoryStats.totalSymbols++;

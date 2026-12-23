@@ -27,6 +27,7 @@ import {
   reset as schedulerReset,
 } from '../../src/queue/priority-scheduler-utils';
 import { Effect } from 'effect';
+import { vi } from 'vitest';
 
 describe('ApexSymbolRefManager', () => {
   let graph: ApexSymbolRefManager;
@@ -1710,6 +1711,66 @@ describe('ApexSymbolRefManager', () => {
 
       // D should not have circular dependencies (it's independent)
       expect(classDAnalysis.circularDependencies).toHaveLength(0);
+    });
+  });
+
+  describe('Name lookup cache invalidation', () => {
+    it('reuses a case-insensitive cached name result', () => {
+      const fileUri = 'file:///test/Cached.cls';
+      const symbol = createTestSymbol(
+        'CachedType',
+        SymbolKind.Class,
+        fileUri,
+        `${fileUri}#CachedType`,
+      );
+      graph.addSymbol(symbol, fileUri);
+      const getSymbol = vi.spyOn(graph, 'getSymbol');
+
+      expect(graph.findSymbolByName('cachedtype')).toEqual([symbol]);
+      expect(graph.findSymbolByName('CACHEDTYPE')).toEqual([symbol]);
+      expect(getSymbol).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes cached name results after symbol additions and file removal', () => {
+      const firstUri = 'file:///test/First.cls';
+      const secondUri = 'file:///test/Second.cls';
+      const first = createTestSymbol(
+        'CachedType',
+        SymbolKind.Class,
+        firstUri,
+        `${firstUri}#CachedType`,
+      );
+      const second = createTestSymbol(
+        'CachedType',
+        SymbolKind.Class,
+        secondUri,
+        `${secondUri}#CachedType`,
+      );
+
+      graph.addSymbol(first, firstUri);
+      expect(graph.findSymbolByName('cachedtype')).toEqual([first]);
+
+      graph.addSymbol(second, secondUri);
+      expect(graph.findSymbolByName('CACHEDTYPE')).toEqual([first, second]);
+
+      graph.removeFile(firstUri);
+      expect(graph.findSymbolByName('CachedType')).toEqual([second]);
+    });
+
+    it('refreshes cached name results after stale declarations are evicted', () => {
+      const fileUri = 'file:///test/Reparsed.cls';
+      const stale = createTestSymbol(
+        'ReparsedType',
+        SymbolKind.Class,
+        fileUri,
+        `${fileUri}#stale`,
+      );
+
+      graph.addSymbol(stale, fileUri);
+      expect(graph.findSymbolByName('ReparsedType')).toEqual([stale]);
+
+      graph.evictStaleFileDeclarations(fileUri, new Set());
+      expect(graph.findSymbolByName('reparsedtype')).toEqual([]);
     });
   });
 
