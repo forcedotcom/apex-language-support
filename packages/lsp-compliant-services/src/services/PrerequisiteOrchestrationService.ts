@@ -274,6 +274,26 @@ export class PrerequisiteOrchestrationService {
       cachedSymbolCollectionLevel,
     );
     const symbolTable = await this.symbolManager.getSymbolTableForFile(fileUri);
+    const symbolTableMetadata = symbolTable?.getMetadata();
+
+    const cachedDocumentVersion =
+      getDocumentStateCache().getCurrentState(fileUri)?.documentVersion;
+
+    // Diagnostics must not promote a recovered parser snapshot to semantic
+    // validation. Other editor features can still enrich its useful declarations.
+    // A table from an older document version cannot describe the current parser
+    // snapshot, so it must not block the current version's prerequisites.
+    if (
+      requestType === 'diagnostics' &&
+      symbolTableMetadata?.documentVersion === cachedDocumentVersion &&
+      symbolTableMetadata?.parseCompleteness === 'incomplete'
+    ) {
+      this.logger.debug(
+        () =>
+          `Skipping semantic prerequisites for syntax-incomplete file ${fileUri}`,
+      );
+      return false;
+    }
 
     // Determine what needs to be done.
     // Skip enrichment when a previous attempt failed (e.g. missing superclass); the failure flag

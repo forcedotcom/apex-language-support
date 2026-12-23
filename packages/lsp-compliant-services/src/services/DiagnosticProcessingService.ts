@@ -360,12 +360,6 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         // Return parser diagnostics from the existing snapshot immediately.
         // Semantic diagnostics are calculated after background enrichment and
         // delivered by the subsequent workspace/diagnostic/refresh pull.
-        if (
-          options.queuePrerequisiteEnrichment !== false &&
-          this.prerequisiteOrchestrationService
-        ) {
-          this.queuePrerequisiteEnrichment(params.textDocument.uri);
-        }
         // Graph analysis remains available through dependency/dependent actions
         // and the graph surface. It is advisory rather than a source-correctness
         // problem, so pull diagnostics contain only parser and validator results.
@@ -416,6 +410,41 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         const cachedTable = await this.symbolManager.getSymbolTableForFile(
           params.textDocument.uri,
         );
+
+        const cachedTableMatchesDocument =
+          cachedTable?.getMetadata().documentVersion === document.version;
+
+        // Parser recovery preserves as much symbol information as possible for
+        // editor features, but diagnostics cannot validate a recovered parser
+        // snapshot. A table from an older version is not evidence about this
+        // document version, so allow it to be replaced by normal enrichment.
+        if (
+          hasCachedSyntaxErrors ||
+          (cachedTableMatchesDocument &&
+            cachedTable?.getMetadata().parseCompleteness === 'incomplete')
+        ) {
+          parseCache.recordDiagnosticState(
+            document.uri,
+            {
+              sourceVersion: document.version,
+              completeness: 'partial',
+              invalidationReason: 'prerequisite-blocked',
+              outstandingPrerequisites: [
+                'symbol-enrichment',
+                'cross-file-resolution',
+              ],
+            },
+            cachedDiagnostics,
+          );
+          return cachedDiagnostics;
+        }
+
+        if (
+          options.queuePrerequisiteEnrichment !== false &&
+          this.prerequisiteOrchestrationService
+        ) {
+          this.queuePrerequisiteEnrichment(params.textDocument.uri);
+        }
 
         // Let the per-validator prerequisite system (ValidatorRegistry.checkValidatorPrerequisites)
         // decide what runs. It already gates on symbol collection, references, and cross-file resolution.
@@ -620,6 +649,27 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         documentLength: document.getText().length,
         parseTree: result.parseTree,
       });
+      // Keep syntax diagnostics responsive, but do not turn a recovered parse
+      // into a full semantic snapshot. Syntax errors block semantic
+      // prerequisites for this diagnostic version; a clean replacement can
+      // resume them on its next pull.
+      if (hasSyntaxErrors) {
+        parseCache.recordDiagnosticState(
+          document.uri,
+          {
+            sourceVersion: document.version,
+            completeness: 'partial',
+            invalidationReason: 'prerequisite-blocked',
+            outstandingPrerequisites: [
+              'symbol-enrichment',
+              'cross-file-resolution',
+            ],
+          },
+          diagnostics,
+        );
+        return diagnostics;
+      }
+
       parseCache.recordDiagnosticState(
         document.uri,
         {

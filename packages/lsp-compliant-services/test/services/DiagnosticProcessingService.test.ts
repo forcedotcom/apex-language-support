@@ -208,6 +208,97 @@ describe('DiagnosticProcessingService', () => {
       ]).toContain(syntaxDiagnostics[0].code);
     });
 
+    it('returns parser diagnostics without semantic validation for syntax-incomplete code', async () => {
+      const uri = 'file:///SyntaxIncomplete.cls';
+      const document = TextDocument.create(
+        uri,
+        'apex',
+        1,
+        'public class SyntaxIncomplete { public void broken( { }',
+      );
+      mockStorage.getDocument.mockResolvedValue(document);
+      const runSemanticValidators = vi.spyOn(
+        service as any,
+        'runSemanticValidators',
+      );
+
+      const diagnostics = await service.processDiagnostic(
+        { textDocument: { uri } },
+        { queuePrerequisiteEnrichment: false },
+      );
+
+      expect(diagnostics).not.toEqual([]);
+      expect(runSemanticValidators).not.toHaveBeenCalled();
+    });
+
+    it('keeps a syntax-incomplete 10k-LOC document parser-only', async () => {
+      const uri = 'file:///BrokenHugeService.cls';
+      const source = readFileSync(
+        join(
+          __dirname,
+          '../../../apex-parser-ast/test/fixtures/performance/large-files/BrokenHugeService.cls',
+        ),
+        'utf8',
+      );
+      mockStorage.getDocument.mockResolvedValue(
+        TextDocument.create(uri, 'apex', 1, source),
+      );
+      const runSemanticValidators = vi.spyOn(
+        service as any,
+        'runSemanticValidators',
+      );
+
+      const diagnostics = await service.processDiagnostic(
+        { textDocument: { uri } },
+        { queuePrerequisiteEnrichment: false },
+      );
+
+      expect(diagnostics).not.toEqual([]);
+      expect(runSemanticValidators).not.toHaveBeenCalled();
+    });
+
+    it('does not let a stale incomplete table block clean cached diagnostics', async () => {
+      const uri = 'file:///StaleIncomplete.cls';
+      const document = TextDocument.create(
+        uri,
+        'apex',
+        2,
+        'public class StaleIncomplete {}',
+      );
+      mockStorage.getDocument.mockResolvedValue(document);
+      getDocumentStateCache().merge(uri, {
+        diagnostics: [],
+        documentVersion: document.version,
+        documentLength: document.getText().length,
+      });
+      const staleTable = new SymbolTable();
+      staleTable.setMetadata({
+        documentVersion: 1,
+        parseCompleteness: 'incomplete',
+      });
+      const staleSymbolManager = {
+        getSymbolTableForFile: vi.fn().mockResolvedValue(staleTable),
+        getSymbolTableRevision: vi.fn().mockReturnValue(1),
+        getDetailLevelForFile: vi.fn().mockResolvedValue('full'),
+      };
+      const staleService = new DiagnosticProcessingService(
+        logger,
+        staleSymbolManager as never,
+      );
+      const runSemanticValidators = vi
+        .spyOn(staleService as any, 'runSemanticValidators')
+        .mockResolvedValue([]);
+
+      await expect(
+        staleService.processDiagnostic(
+          { textDocument: { uri } },
+          { queuePrerequisiteEnrichment: false, waitForDocumentCache: false },
+        ),
+      ).resolves.toEqual([]);
+
+      expect(runSemanticValidators).toHaveBeenCalledTimes(2);
+    });
+
     it('should preserve parser-owned semantic diagnostic details', async () => {
       const source = [
         'public class InvalidListInitializer {',

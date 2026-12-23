@@ -76,6 +76,9 @@ The language server implements a sophisticated request processing system:
   - Ensures symbol table exists and has required enrichment level
   - Automatically triggers layered enrichment when needed
   - Diagnostics return parser results from the current snapshot immediately; semantic enrichment runs in the background and requests a diagnostic refresh
+  - A syntax-incomplete parse returns only parser diagnostics; it does not
+    schedule enrichment, cross-file resolution, or semantic validation until
+    the document is reparsed without syntax errors
 
 - **Two-Tier Semantic Validation**: Split validation for performance
   - TIER 1 (IMMEDIATE): <500ms, same-file only, runs on every keystroke (44 validators)
@@ -129,7 +132,8 @@ ServiceRegistry → DiagnosticProcessingService
    ↓
 Return parser diagnostics from the current snapshot
    ↓
-Enqueue prerequisite enrichment
+For a syntax-incomplete parse, return the parser-only result. Otherwise,
+enqueue prerequisite enrichment
    ├─ Verify document in storage
    ├─ Get/compile symbol table
    └─ Enrich to required detail level (if needed)
