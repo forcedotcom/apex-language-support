@@ -4,7 +4,7 @@
   "displayName": "Salesforce Apex Language Server (Typescript)",
   "description": "VSCode extension for Apex Language Server",
   "icon": "resources/ApexTsIcon.png",
-  "version": "0.13.20",
+  "version": "0.13.21",
   "publisher": "salesforce",
   "sideEffects": false,
   "license": "BSD-3-Clause",
