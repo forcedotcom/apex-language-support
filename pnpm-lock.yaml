@@ -316,8 +316,8 @@ importers:
         specifier: ^4.71.1
         version: 4.71.1
       '@rollup/rollup-linux-x64-musl':
-        specifier: ^4.70.2
-        version: 4.70.2
+        specifier: ^4.71.1
+        version: 4.71.1
 
   e2e-tests:
     devDependencies:
@@ -2190,8 +2190,8 @@ packages:
     os: [linux]
     libc: [glibc]
 
-  '@rollup/rollup-linux-x64-musl@4.70.2':
-    resolution: {integrity: sha512-uhtiRvJqcPLps5d/TvZYrABzf4ZRmJf3iTxy5cvTK1PtoQpGQ6EWiYobTEDm1eeCV9JkUbw/aP4hnH1fgbQDMA==}
+  '@rollup/rollup-linux-x64-musl@4.71.1':
+    resolution: {integrity: sha512-XnU6zgMUGg/Wz17ByU7nvBv2ZZ+ckf4dbjlNHf6VoQGOq/B3/w27KOCE9tAHNdnmV79YnfNpxQc1f8bq34k3Ow==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
@@ -7948,7 +7948,7 @@ snapshots:
   '@rollup/rollup-linux-x64-gnu@4.71.1':
     optional: true
 
-  '@rollup/rollup-linux-x64-musl@4.70.2':
+  '@rollup/rollup-linux-x64-musl@4.71.1':
     optional: true
 
   '@rtsao/scc@1.1.0': {}
