@@ -237,8 +237,8 @@ importers:
         specifier: ^0.0.81
         version: 0.0.81(supports-color@7.2.0)
       effect:
-        specifier: ^4.2.0
-        version: 4.2.0
+        specifier: ^4.2.1
+        version: 4.2.1
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -341,7 +341,7 @@ importers:
     dependencies:
       effect:
         specifier: ^4.2.0
-        version: 4.2.0
+        version: 4.2.1
       vscode-languageserver-protocol:
         specifier: 3.17.5
         version: 3.17.5
@@ -350,10 +350,10 @@ importers:
     dependencies:
       '@effect/platform-browser':
         specifier: ^4.2.1
-        version: 4.2.1(effect@4.2.0)
+        version: 4.2.1(effect@4.2.1)
       '@effect/platform-node':
         specifier: ^4.2.1
-        version: 4.2.1(effect@4.2.0)(redis@6.4.0(@opentelemetry/api@1.10.0))
+        version: 4.2.1(effect@4.2.1)(redis@6.4.0(@opentelemetry/api@1.10.0))
       '@opentelemetry/api':
         specifier: ^1.10.0
         version: 1.10.0
@@ -379,8 +379,8 @@ importers:
         specifier: ^2.6.4
         version: 2.6.4
       effect:
-        specifier: ^4.2.0
-        version: 4.2.0
+        specifier: ^4.2.1
+        version: 4.2.1
       fflate:
         specifier: ^0.8.3
         version: 0.8.3
@@ -464,8 +464,8 @@ importers:
         specifier: workspace:^
         version: link:../apex-lsp-shared
       effect:
-        specifier: ^4.2.0
-        version: 4.2.0
+        specifier: ^4.2.1
+        version: 4.2.1
       fflate:
         specifier: ^0.8.3
         version: 0.8.3
@@ -490,7 +490,7 @@ importers:
     dependencies:
       '@effect/opentelemetry':
         specifier: ^4.2.1
-        version: 4.2.1(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.0)
+        version: 4.2.1(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.1)
       '@opentelemetry/api':
         specifier: ^1.10.0
         version: 1.10.0
@@ -501,8 +501,8 @@ importers:
         specifier: ^2.11.0
         version: 2.12.0(@opentelemetry/api@1.10.0)
       effect:
-        specifier: ^4.2.0
-        version: 4.2.0
+        specifier: ^4.2.1
+        version: 4.2.1
       vscode-jsonrpc:
         specifier: ^8.2.1
         version: 8.2.1
@@ -569,8 +569,8 @@ importers:
         specifier: workspace:*
         version: link:../apex-lsp-shared
       effect:
-        specifier: ^4.2.0
-        version: 4.2.0
+        specifier: ^4.2.1
+        version: 4.2.1
       vscode-jsonrpc:
         specifier: ^8.2.1
         version: 8.2.1
@@ -583,7 +583,7 @@ importers:
     devDependencies:
       '@effect/opentelemetry':
         specifier: ^4.2.1
-        version: 4.2.1(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.0)
+        version: 4.2.1(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.1)
       '@esbuild-plugins/node-globals-polyfill':
         specifier: ^0.2.3
         version: 0.2.3(esbuild@0.28.2)
@@ -648,8 +648,8 @@ importers:
         specifier: ^2.6.4
         version: 2.6.4
       effect:
-        specifier: ^4.2.0
-        version: 4.2.0
+        specifier: ^4.2.1
+        version: 4.2.1
       fflate:
         specifier: ^0.8.3
         version: 0.8.3
@@ -704,8 +704,8 @@ importers:
         specifier: ^2.6.4
         version: 2.6.4
       effect:
-        specifier: ^4.2.0
-        version: 4.2.0
+        specifier: ^4.2.1
+        version: 4.2.1
       vscode-languageserver:
         specifier: ^9.0.1
         version: 9.0.1
@@ -3324,8 +3324,8 @@ packages:
   effect@3.22.4:
     resolution: {integrity: sha512-RNshu7AXVxxDh6aS4lothhJ+QoZ4xSykbWNaaVdvDN72RMyVwhCGdALkyl1TbEydgAmRIdD1eTyJqBUGwSBGDA==}
 
-  effect@4.2.0:
-    resolution: {integrity: sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ==}
+  effect@4.2.1:
+    resolution: {integrity: sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw==}
 
   emoji-regex@10.6.0:
     resolution: {integrity: sha512-toUI84YS5YmxW219erniWD0CIVOo46xGKColeNQRgOzDorgBi1v4D71/OFzgD9GO2UGKIv1C3Sp8DAn0+j5w7A==}
@@ -6926,19 +6926,19 @@ snapshots:
 
   '@effect/language-service@0.87.5': {}
 
-  '@effect/opentelemetry@4.1.4(@opentelemetry/api@1.10.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.0)':
+  '@effect/opentelemetry@4.1.4(@opentelemetry/api@1.10.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.1)':
     dependencies:
       '@opentelemetry/semantic-conventions': 1.43.0
-      effect: 4.2.0
+      effect: 4.2.1
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/resources': 2.12.0(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-trace-base': 2.12.0(@opentelemetry/api@1.10.0)
 
-  '@effect/opentelemetry@4.2.1(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.0)':
+  '@effect/opentelemetry@4.2.1(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.1.2(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.1)':
     dependencies:
       '@opentelemetry/semantic-conventions': 1.43.0
-      effect: 4.2.0
+      effect: 4.2.1
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/resources': 3.1.2(@opentelemetry/api@1.10.0)
@@ -6946,23 +6946,23 @@ snapshots:
       '@opentelemetry/sdk-metrics': 3.1.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-trace': 3.1.2(@opentelemetry/api@1.10.0)
 
-  '@effect/platform-browser@4.2.1(effect@4.2.0)':
+  '@effect/platform-browser@4.2.1(effect@4.2.1)':
     dependencies:
-      effect: 4.2.0
+      effect: 4.2.1
 
-  '@effect/platform-node-shared@4.2.1(effect@4.2.0)':
+  '@effect/platform-node-shared@4.2.1(effect@4.2.1)':
     dependencies:
       '@types/ws': 8.18.2
-      effect: 4.2.0
+      effect: 4.2.1
       ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node@4.2.1(effect@4.2.0)(redis@6.4.0(@opentelemetry/api@1.10.0))':
+  '@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0(@opentelemetry/api@1.10.0))':
     dependencies:
-      '@effect/platform-node-shared': 4.2.1(effect@4.2.0)
-      effect: 4.2.0
+      '@effect/platform-node-shared': 4.2.1(effect@4.2.1)
+      effect: 4.2.1
       redis: 6.4.0(@opentelemetry/api@1.10.0)
       undici: 8.14.0
     transitivePeerDependencies:
@@ -7995,7 +7995,7 @@ snapshots:
 
   '@salesforce/vscode-services@68.19.8(@opentelemetry/api@1.10.0)(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(@types/node@20.19.43)(supports-color@7.2.0)':
     dependencies:
-      '@effect/opentelemetry': 4.1.4(@opentelemetry/api@1.10.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.0)
+      '@effect/opentelemetry': 4.1.4(@opentelemetry/api@1.10.0)(@opentelemetry/resources@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace-base@2.12.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.43.0)(effect@4.2.1)
       '@jsforce/jsforce-node': 3.13.4
       '@opentelemetry/resources': 2.12.0(@opentelemetry/api@1.10.0)
       '@salesforce/core': 9.6.6
@@ -8003,7 +8003,7 @@ snapshots:
       '@salesforce/source-tracking': 8.1.17(supports-color@7.2.0)
       '@salesforce/types': 1.9.0
       '@types/vscode': 1.146.0
-      effect: 4.2.0
+      effect: 4.2.1
       effect-v3: effect@3.22.4
       jsforce: 3.13.4(@types/node@20.19.43)
       vscode-uri: 3.2.0
@@ -9227,7 +9227,7 @@ snapshots:
       '@standard-schema/spec': 1.1.0
       fast-check: 3.23.2
 
-  effect@4.2.0: {}
+  effect@4.2.1: {}
 
   emoji-regex@10.6.0: {}
 
