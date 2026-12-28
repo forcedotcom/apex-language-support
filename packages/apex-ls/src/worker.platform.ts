@@ -72,6 +72,7 @@ import {
 } from './compiler/CompilationWorkerRpc.ts';
 
 import { availableParallelism } from 'node:os';
+import { getHeapStatistics } from 'node:v8';
 import {
   MessageChannel,
   parentPort,
@@ -415,7 +416,17 @@ const workerLogger = Logger.make(({ logLevel, message }) => {
   if (!port) return;
   const wireLevel = effectLogLevelToWire(logLevel);
   if (!wireLevel) return;
-  if (LOG_LEVEL_PRIORITY[wireLevel] < LOG_LEVEL_PRIORITY[currentWorkerLogLevel])
+  // Heap diagnostics are emitted once during worker startup and must reach the
+  // coordinator even when normal worker output is restricted to errors. They
+  // prove the effective V8 limit, which cannot otherwise be observed after an
+  // OOM terminates the worker.
+  const isHeapStartupDiagnostic =
+    typeof message === 'string' &&
+    message.startsWith('[worker] heap configuration:');
+  if (
+    !isHeapStartupDiagnostic &&
+    LOG_LEVEL_PRIORITY[wireLevel] < LOG_LEVEL_PRIORITY[currentWorkerLogLevel]
+  )
     return;
 
   const msg: WorkerLogMessage = {
@@ -449,6 +460,9 @@ const runtimeWorkerData = workerData as
       workerScript?: string;
       spanCollectorUrl?: string;
       symbolStateRecorderDetail?: 'off' | 'summary' | 'full';
+      requestedHeapSizeGb?: number;
+      resourceHeapLimitMb?: number;
+      compilerHeapLimitMb?: number;
     }
   | undefined;
 if (runtimeWorkerData?.role === 'compiler') {
@@ -471,6 +485,15 @@ const workerScript =
     ? __filename
     : runtimeWorkerData?.workerScript;
 
+const logEffectiveHeapLimit = () =>
+  Effect.logInfo(
+    '[worker] heap configuration: ' +
+      `role=${runtimeWorkerData?.role ?? 'unknown'}, ` +
+      `setting=${runtimeWorkerData?.requestedHeapSizeGb ?? 'default'}GB, ` +
+      `resourceLimit=${runtimeWorkerData?.resourceHeapLimitMb ?? 'default'}MB, ` +
+      `effectiveV8Limit=${Math.round(getHeapStatistics().heap_size_limit / 1024 / 1024)}MB`,
+  );
+
 const spawnCompilerWorker = (): NodeWorkerThread => {
   if (!workerScript) {
     throw new Error('Worker script path is required to spawn compiler workers');
@@ -483,9 +506,16 @@ const spawnCompilerWorker = (): NodeWorkerThread => {
     workerData: {
       role: 'compiler',
       assistPort: compilerAssist.port2,
+      requestedHeapSizeGb: runtimeWorkerData?.requestedHeapSizeGb,
+      resourceHeapLimitMb: runtimeWorkerData?.compilerHeapLimitMb,
     },
     transferList: [compilerAssist.port2],
     execArgv: workerScript.endsWith('.ts') ? ['--import', 'tsx'] : [],
+    ...(runtimeWorkerData?.compilerHeapLimitMb !== undefined && {
+      resourceLimits: {
+        maxOldGenerationSizeMb: runtimeWorkerData.compilerHeapLimitMb,
+      },
+    }),
   });
   worker.once('exit', () => compilerAssist.port1.close());
   return worker;
@@ -590,6 +620,7 @@ const compilerWorkerProgram = Effect.gen(function* () {
   }
   const { handlers, layer } = makeCompilationWorkerRpcHandlers();
   yield* handlers.InitializeCompilationWorker(init);
+  yield* logEffectiveHeapLimit();
   return yield* RpcServer.make(CompilationWorkerRpcGroup).pipe(
     Effect.provide(layer),
   );
@@ -598,6 +629,7 @@ const compilerWorkerProgram = Effect.gen(function* () {
 const resourceLoaderWorkerProgram = Effect.gen(function* () {
   const init = yield* RpcWorker.initialMessage(WorkerInit);
   yield* initializeResourceLoaderWorker(init);
+  yield* logEffectiveHeapLimit();
   return yield* RpcServer.make(ResourceLoaderWorkerRpcGroup).pipe(
     Effect.provide(ResourceLoaderWorkerRpcHandlers),
   );
@@ -606,6 +638,7 @@ const resourceLoaderWorkerProgram = Effect.gen(function* () {
 const dataOwnerWorkerProgram = Effect.gen(function* () {
   const init = yield* RpcWorker.initialMessage(WorkerInit);
   yield* initializeWorker(init);
+  yield* logEffectiveHeapLimit();
   return yield* RpcServer.make(DataOwnerWorkerRpcGroup).pipe(
     Effect.provide(DataOwnerWorkerRpcHandlers),
   );
@@ -616,6 +649,7 @@ const dataOwnerWorkerProgram = Effect.gen(function* () {
 const requestPoolWorkerProgram = Effect.gen(function* () {
   const init = yield* RpcWorker.initialMessage(WorkerInit);
   yield* initializeWorker(init);
+  yield* logEffectiveHeapLimit();
   return yield* RpcServer.make(RequestPoolWorkerRpcGroup).pipe(
     Effect.provide(RequestPoolWorkerRpcHandlers),
   );

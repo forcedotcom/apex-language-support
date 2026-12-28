@@ -129,6 +129,7 @@ export const registerConfigurationChangeListener = (
   client: Pick<ApexClientCore, 'notify'>,
   rawClient: Pick<BaseLanguageClient, 'setTrace'>,
   serverMode: ServerMode,
+  restartForHeapSizeChange?: () => Promise<void>,
 ): vscode.Disposable => {
   // Track last known settings to produce before/after change diffs
   let previousSettings = getWorkspaceSettingsForServerMode(serverMode);
@@ -167,7 +168,28 @@ export const registerConfigurationChangeListener = (
         alwaysLogToOutputChannel(
           generateChangeSummary(previousSettings, settings),
         );
+        const heapSizeChanged =
+          previousSettings.apex.environment?.jsHeapSizeGB !==
+          settings.apex.environment?.jsHeapSizeGB;
         previousSettings = settings;
+
+        // V8 reads --max-old-space-size only while spawning the server. The
+        // server then translates that inherited flag into the data owner's
+        // Worker resourceLimits. A runtime configuration notification cannot
+        // change either existing isolate, so relaunch before forwarding this
+        // restart-required setting to the old process.
+        if (
+          event.affectsConfiguration('apex.environment.jsHeapSizeGB') &&
+          heapSizeChanged &&
+          restartForHeapSizeChange
+        ) {
+          logToOutputChannel(
+            'Restarting Apex Language Server to apply JavaScript heap size change',
+            'info',
+          );
+          await restartForHeapSizeChange();
+          return;
+        }
 
         // Update trace level if trace.server configuration changed
         if (

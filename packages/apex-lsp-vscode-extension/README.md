@@ -359,7 +359,14 @@ Optional tag appended to profile filenames for organization.
 **Default**: (Node.js default)  
 **Desktop Only**
 
-Set Node.js heap size for large workspaces. Example: `4` for 4GB.
+Set Node.js heap size for large workspaces. Example: `4` for 4GB. Changing
+this setting automatically restarts the desktop language client because heap
+limits apply only when the server and its workers start.
+
+The data owner receives the configured limit. Each request worker receives
+one-eighth of it, bounded to 512–4096 MB; each compiler worker receives
+one-thirty-second, bounded to 256–1024 MB. The resource loader uses Node.js's
+default limit. These limits apply independently to each worker.
 
 #### `apex.environment.additionalDocumentSchemes`
 
@@ -908,7 +915,7 @@ Then use **Apex: Start Profiling** and **Apex: Stop Profiling** commands to capt
 
 ### Settings Not Applying
 
-1. Most settings apply without a restart; `apex.environment.serverMode`, `apex.environment.symbolStateRecorderDetail`, `apex.custom`, and `apex.experimental.workers.*` require restarting the language server
+1. Most settings apply without a restart; `apex.environment.serverMode`, `apex.environment.symbolStateRecorderDetail`, `apex.custom`, and `apex.experimental.workers.*` require restarting the language server. Changing `apex.environment.jsHeapSizeGB` automatically restarts the desktop language client.
 2. Check for typos in `settings.json`
 3. Verify JSON syntax
 4. Use Command Palette: "Preferences: Open Settings (JSON)" to edit directly

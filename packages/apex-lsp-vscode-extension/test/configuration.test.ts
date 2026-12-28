@@ -24,6 +24,7 @@ import {
   registerConfigurationChangeListener,
   sendInitialConfiguration,
 } from '../src/configuration';
+import { EXTENSION_CONSTANTS } from '../src/constants';
 
 // Mock vscode-languageclient
 vi.mock('vscode-languageclient/node', () => ({
@@ -57,6 +58,7 @@ describe('Configuration Module', () => {
   let mockClient: LanguageClient & { notify: Mock };
   let mockRawClient: LanguageClient;
   let mockGetConfiguration: Mock;
+  let restartForHeapSizeChange: Mock;
 
   beforeEach(() => {
     // Reset mocks
@@ -68,6 +70,7 @@ describe('Configuration Module', () => {
       notify: vi.fn(),
     } as unknown as LanguageClient & { notify: Mock };
     mockRawClient = { setTrace: vi.fn() } as unknown as LanguageClient;
+    restartForHeapSizeChange = vi.fn().mockResolvedValue(undefined);
 
     // Create mock context
     mockContext = {
@@ -515,6 +518,66 @@ describe('Configuration Module', () => {
       await listener(mockEvent);
 
       expect(mockClient.notify).not.toHaveBeenCalled();
+    });
+
+    it('restarts instead of notifying the running server when heap size changes', async () => {
+      mockGetConfiguration.mockImplementation((key: string) =>
+        key === 'apex' ? { environment: { jsHeapSizeGB: 4 } } : undefined,
+      );
+      registerConfigurationChangeListener(
+        mockClient,
+        mockRawClient,
+        'development',
+        restartForHeapSizeChange,
+      );
+      mockGetConfiguration.mockImplementation((key: string) =>
+        key === 'apex' ? { environment: { jsHeapSizeGB: 32 } } : undefined,
+      );
+      const listener = (vscode.workspace.onDidChangeConfiguration as Mock).mock
+        .calls[0][0];
+      const mockEvent = {
+        affectsConfiguration: vi.fn((section: string) =>
+          [
+            EXTENSION_CONSTANTS.APEX_LS_EXTENSION_CONFIG_SECTION,
+            'apex.environment.jsHeapSizeGB',
+          ].includes(section),
+        ),
+      };
+
+      await listener(mockEvent);
+
+      expect(restartForHeapSizeChange).toHaveBeenCalledOnce();
+      expect(mockClient.notify).not.toHaveBeenCalled();
+    });
+
+    it('does not restart when a heap configuration event keeps the same value', async () => {
+      mockGetConfiguration.mockImplementation((key: string) =>
+        key === 'apex' ? { environment: { jsHeapSizeGB: 32 } } : undefined,
+      );
+      registerConfigurationChangeListener(
+        mockClient,
+        mockRawClient,
+        'development',
+        restartForHeapSizeChange,
+      );
+      const listener = (vscode.workspace.onDidChangeConfiguration as Mock).mock
+        .calls[0][0];
+      const mockEvent = {
+        affectsConfiguration: vi.fn((section: string) =>
+          [
+            EXTENSION_CONSTANTS.APEX_LS_EXTENSION_CONFIG_SECTION,
+            'apex.environment.jsHeapSizeGB',
+          ].includes(section),
+        ),
+      };
+
+      await listener(mockEvent);
+
+      expect(restartForHeapSizeChange).not.toHaveBeenCalled();
+      expect(mockClient.notify).toHaveBeenCalledWith(
+        'workspace/didChangeConfiguration',
+        expect.any(Object),
+      );
     });
   });
 });

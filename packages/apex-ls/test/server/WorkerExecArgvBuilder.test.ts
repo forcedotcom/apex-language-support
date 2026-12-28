@@ -83,8 +83,7 @@ describe('buildWorkerExecArgv', () => {
   // --max-old-space-size is NOT a legal worker_threads execArgv flag; the
   // Worker constructor throws "invalid execArgv flags" on it. It must be
   // surfaced as a resourceLimits.maxOldGenerationSizeMb value instead, and
-  // only for the data owner (the worker whose heap actually scales with the
-  // workspace symbol graph).
+  // and transformed into a bounded, role-specific resource limit.
   it('never passes --max-old-space-size through to execArgv', () => {
     for (const role of [
       'dataOwner',
@@ -101,7 +100,7 @@ describe('buildWorkerExecArgv', () => {
     }
   });
 
-  it('surfaces --max-old-space-size as maxOldGenerationSizeMb for dataOwner', () => {
+  it('surfaces the full --max-old-space-size as maxOldGenerationSizeMb for dataOwner', () => {
     const result = buildWorkerExecArgv({
       role: 'dataOwner',
       parentExecArgv: ['--max-old-space-size=12288'],
@@ -110,14 +109,40 @@ describe('buildWorkerExecArgv', () => {
     expect(result.execArgv).toEqual([]);
   });
 
-  it('omits maxOldGenerationSizeMb for non-dataOwner roles', () => {
-    for (const role of ['lspRequest', 'resourceLoader', 'compiler'] as const) {
-      const result = buildWorkerExecArgv({
-        role,
-        parentExecArgv: ['--max-old-space-size=12288'],
-      });
-      expect(result.maxOldGenerationSizeMb).toBeUndefined();
-    }
+  it('gives request workers a bounded fraction of the server heap', () => {
+    const result = buildWorkerExecArgv({
+      role: 'lspRequest',
+      parentExecArgv: ['--max-old-space-size=32768'],
+    });
+    expect(result.maxOldGenerationSizeMb).toBe(4096);
+  });
+
+  it('gives compiler workers a smaller bounded fraction of the server heap', () => {
+    const result = buildWorkerExecArgv({
+      role: 'compiler',
+      parentExecArgv: ['--max-old-space-size=32768'],
+    });
+    expect(result.maxOldGenerationSizeMb).toBe(1024);
+  });
+
+  it('applies minimum bounds for request and compiler workers', () => {
+    const parentExecArgv = ['--max-old-space-size=1024'];
+    expect(
+      buildWorkerExecArgv({ role: 'lspRequest', parentExecArgv })
+        .maxOldGenerationSizeMb,
+    ).toBe(512);
+    expect(
+      buildWorkerExecArgv({ role: 'compiler', parentExecArgv })
+        .maxOldGenerationSizeMb,
+    ).toBe(256);
+  });
+
+  it('leaves the bounded resource loader heap at its default', () => {
+    const result = buildWorkerExecArgv({
+      role: 'resourceLoader',
+      parentExecArgv: ['--max-old-space-size=12288'],
+    });
+    expect(result.maxOldGenerationSizeMb).toBeUndefined();
   });
 
   it('leaves maxOldGenerationSizeMb undefined when no heap flag is present', () => {

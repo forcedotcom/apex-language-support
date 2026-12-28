@@ -3037,6 +3037,18 @@ export class LCSAdapter {
         apexSettings.environment?.symbolStateRecorderDetail ?? 'off';
 
       const mainLogLevel = apexSettings.logLevel ?? 'error';
+      const configuredHeapSizeGb = apexSettings.environment?.jsHeapSizeGB;
+      const inheritedHeapFlag =
+        typeof process !== 'undefined' && process.versions?.node
+          ? process.execArgv.find((arg) =>
+              arg.startsWith('--max-old-space-size='),
+            )
+          : undefined;
+      adapter.logger.alwaysLog(
+        '[WorkerCoordinator] heap startup configuration: ' +
+          `setting=${configuredHeapSizeGb ?? 'default'}GB, ` +
+          `serverExecArgv=${inheritedHeapFlag ?? 'default'}`,
+      );
 
       // Span collector URL for worker tracing (desktop only, if provided by extension)
       // Fallback to environment variable for testing scenarios
@@ -3120,6 +3132,17 @@ export class LCSAdapter {
           const { execArgv, maxOldGenerationSizeMb } = buildWorkerExecArgv({
             role,
           });
+          const compilerHeapLimitMb =
+            role === 'dataOwner'
+              ? buildWorkerExecArgv({ role: 'compiler' }).maxOldGenerationSizeMb
+              : undefined;
+          adapter.logger.alwaysLog(
+            '[WorkerCoordinator] worker heap configuration: ' +
+              `role=${role}, ` +
+              `serverExecArgv=${inheritedHeapFlag ?? 'default'}, ` +
+              `resourceLimit=${maxOldGenerationSizeMb ?? 'default'}MB, ` +
+              `compilerResourceLimit=${compilerHeapLimitMb ?? 'default'}MB`,
+          );
           return makeNodeWorkerLayer(workerScript, {
             name: `apex-worker-${role}`,
             execArgv,
@@ -3135,6 +3158,9 @@ export class LCSAdapter {
               compilationConcurrency,
               spanCollectorUrl,
               symbolStateRecorderDetail,
+              requestedHeapSizeGb: configuredHeapSizeGb,
+              resourceHeapLimitMb: maxOldGenerationSizeMb,
+              compilerHeapLimitMb,
             },
           });
         };

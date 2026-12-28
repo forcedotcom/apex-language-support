@@ -22,17 +22,52 @@ function isPassthroughFlag(flag: string): boolean {
   return PASSTHROUGH_FLAGS.has(flag);
 }
 
-/**
- * Roles whose heap should track the user's `jsHeapSizeGB` setting.
- *
- * Only the data owner holds state that scales with workspace size (the full
- * symbol graph), so it is the sole worker that inherits the custom heap limit.
- * Enrichment (lspRequest) workers hold bounded per-request symbol subsets, the
- * resource loader holds the fixed-size stdlib, and compilation sub-workers
- * process one file at a time — none of them benefit from a larger heap, and
- * applying it to every worker would over-commit system memory.
- */
-const HEAP_LIMITED_ROLES = new Set<string>(['dataOwner']);
+const REQUEST_WORKER_MIN_HEAP_MB = 512;
+const REQUEST_WORKER_MAX_HEAP_MB = 4096;
+const COMPILER_WORKER_MIN_HEAP_MB = 256;
+const COMPILER_WORKER_MAX_HEAP_MB = 1024;
+
+function boundedFraction(
+  totalMb: number,
+  divisor: number,
+  minMb: number,
+  maxMb: number,
+): number {
+  return Math.min(maxMb, Math.max(minMb, Math.floor(totalMb / divisor)));
+}
+
+/** Computes a bounded, role-specific old-space limit from the server limit. */
+function heapLimitForRole(
+  role: string,
+  serverHeapMb: number,
+): number | undefined {
+  switch (role) {
+    case 'dataOwner':
+      return serverHeapMb;
+    case 'lspRequest':
+      // Full-detail enrichment can materialize a substantial subset of the
+      // graph. Bound each of the request-pool workers so their aggregate cap
+      // remains practical while avoiding Electron's small default heap.
+      return boundedFraction(
+        serverHeapMb,
+        8,
+        REQUEST_WORKER_MIN_HEAP_MB,
+        REQUEST_WORKER_MAX_HEAP_MB,
+      );
+    case 'compiler':
+      // Compilation is one-file-at-a-time work. Its pool is owned by the data
+      // owner, so constrain every child explicitly rather than inheriting the
+      // data owner's much larger resource limit.
+      return boundedFraction(
+        serverHeapMb,
+        32,
+        COMPILER_WORKER_MIN_HEAP_MB,
+        COMPILER_WORKER_MAX_HEAP_MB,
+      );
+    default:
+      return undefined;
+  }
+}
 
 /**
  * Collects role-specific profile output directories that need to be
@@ -41,7 +76,8 @@ const HEAP_LIMITED_ROLES = new Set<string>(['dataOwner']);
  *
  * `maxOldGenerationSizeMb`, when present, must be passed to the Worker
  * constructor via `resourceLimits` — NOT as a `--max-old-space-size` execArgv
- * flag, which `worker_threads` rejects as an "invalid execArgv flag".
+ * flag, which `worker_threads` rejects as an "invalid execArgv flag". Compiler
+ * workers are children of the data owner, which propagates their derived value.
  */
 export interface BuildResult {
   readonly execArgv: string[];
@@ -85,13 +121,13 @@ export function buildWorkerExecArgv(opts: WorkerExecArgvOptions): BuildResult {
     if (arg.startsWith('--max-old-space-size=')) {
       // `--max-old-space-size` is rejected by the Worker constructor as an
       // invalid execArgv flag, so it must NOT be forwarded. Translate it into
-      // a resourceLimits value, and only for roles whose heap should scale
-      // with the workspace (see HEAP_LIMITED_ROLES).
-      if (HEAP_LIMITED_ROLES.has(opts.role)) {
-        const mb = Number(arg.slice('--max-old-space-size='.length));
-        if (Number.isFinite(mb) && mb > 0) {
-          maxOldGenerationSizeMb = mb;
-        }
+      // a resourceLimits value. The data owner receives the full budget;
+      // request and compilation workers receive bounded fractions so a large
+      // document cannot OOM at Electron's default limit without allowing all
+      // concurrent workers to consume the full workspace budget.
+      const mb = Number(arg.slice('--max-old-space-size='.length));
+      if (Number.isFinite(mb) && mb > 0) {
+        maxOldGenerationSizeMb = heapLimitForRole(opts.role, mb);
       }
       continue;
     }
