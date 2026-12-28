@@ -4,7 +4,7 @@
   "displayName": "Salesforce Apex Language Server (Typescript)",
   "description": "VSCode extension for Apex Language Server",
   "icon": "resources/ApexTsIcon.png",
-  "version": "0.13.15",
+  "version": "0.13.26",
   "publisher": "salesforce",
   "sideEffects": false,
   "license": "BSD-3-Clause",
@@ -1016,13 +1016,13 @@
     "@salesforce/apex-lsp-client": "workspace:*",
     "@salesforce/apex-lsp-compliant-services": "workspace:*",
     "@salesforce/apex-lsp-shared": "workspace:*",
-    "effect": "^4.2.0",
+    "effect": "^4.2.1",
     "vscode-jsonrpc": "^8.2.1",
     "vscode-languageclient": "^9.0.1",
     "web-worker": "^1.5.0"
   },
   "devDependencies": {
-    "@effect/opentelemetry": "^4.2.0",
+    "@effect/opentelemetry": "^4.2.1",
     "@esbuild-plugins/node-globals-polyfill": "^0.2.3",
     "@esbuild-plugins/node-modules-polyfill": "^0.2.2",
     "@salesforce/apex-tmlanguage": "^2.0.3",
@@ -1037,6 +1037,6 @@
     "process": "^0.11.10",
     "stream-browserify": "^3.0.0",
     "util": "^0.12.5",
-    "vitest": "5.0.1"
+    "vitest": "5.1.2"
   }
 }
