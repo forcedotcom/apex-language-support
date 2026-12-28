@@ -6,6 +6,8 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
+import type { TypeInfo } from '../../types/typeInfo';
+import { indexedAccessResultType } from '../../utils/indexedAccess';
 import { SymbolTable, TypeSymbol, ApexSymbol } from '../../types/symbol';
 import { SymbolReference, ReferenceContext } from '../../types/symbolReference';
 import { calculateFQN } from '../../utils/FQNUtils';
@@ -123,6 +125,10 @@ function computeTypeFqn(table: SymbolTable, type: TypeSymbol): string {
  * @param target Target field name and kind.
  * @param declaringTypeFqn The field's declaring type FQN (case-insensitive,
  *   block-artifact-insensitive match; see {@link normalizeFqn}).
+ * @param declaringTypeExtendable Whether the declaring type can be extended or
+ *   implemented (`virtual`, `abstract`, or an interface). Defaults to `true`
+ *   (the conservative answer). When `false`, nothing can inherit the field, so
+ *   a receiver of ANY other type is a proven non-occurrence (W-25371142).
  * @returns Genuine occurrences + skipped + unsafe candidates.
  */
 export function findFieldOccurrences(
@@ -130,6 +136,7 @@ export function findFieldOccurrences(
   fileUri: string,
   target: { name: string; kind?: string },
   declaringTypeFqn: string,
+  declaringTypeExtendable = true,
 ): FieldOccurrenceResult {
   const candidates = findOccurrencesInFile(table, fileUri, target);
 
@@ -201,11 +208,23 @@ export function findFieldOccurrences(
   //     type IS the declaring type). The receiver's declared type cannot be
   //     established from a standalone parse, so we decline (W-23631084 review).
   const chainLeafPos = new Set<string>();
+  // Start positions of METHOD_CALL refs: a chain base that is a method call is
+  // a method-RESULT receiver, never a static type qualifier.
+  const methodCallStartPos = new Set<string>();
   // Assignment chains keep receivers at their own token ranges, not co-located
   // with the field. Index the structural receiver by its single-hop field leaf.
   // Include intermediate read prefixes of assignment chains only. Legacy read
   // chains can represent method/cast results as ambiguous identifiers.
   const chainReceiverByLeafPos = new Map<string, SymbolReference>();
+  // Read-form chains stamp the receiver reference at the receiver's OWN token
+  // (W-25371142), no longer co-located with the field token. Map each chain
+  // leaf to the start key of its base node so receiver / static-qualifier
+  // refs can be looked up at the real receiver position.
+  const chainBaseKeyByLeafKey = new Map<string, string>();
+  const chainNodesByBaseKey = new Map<string, string>();
+  // Chain bases that are an INDEXED receiver (`ts[0].cnt`): the receiver's type
+  // is the ELEMENT type of the variable's declared collection (W-25371142).
+  const indexedBaseKeys = new Set<string>();
   const assignmentMemberPos = new Set<string>();
   for (const ref of table.getAllReferences()) {
     const chain = ref.chainNodes;
@@ -231,6 +250,15 @@ export function findFieldOccurrences(
       ) {
         const leafKey = `${lir.startLine}:${lir.startColumn}`;
         chainLeafPos.add(leafKey);
+        const bir = chain[0]?.location?.identifierRange;
+        if (bir && !chainBaseKeyByLeafKey.has(leafKey)) {
+          const baseKeyStr = `${bir.startLine}:${bir.startColumn}`;
+          chainBaseKeyByLeafKey.set(leafKey, baseKeyStr);
+          chainNodesByBaseKey.set(baseKeyStr, chain[0].name);
+          if (chain[0].semanticContext?.indexedAccess) {
+            indexedBaseKeys.add(baseKeyStr);
+          }
+        }
         if (chain.length >= 3) multiHopChainLeafPos.add(leafKey);
         else if (
           leaf.access === 'write' ||
@@ -253,6 +281,8 @@ export function findFieldOccurrences(
       ref.name.toLowerCase() === targetLeafLower
     ) {
       fieldAccessStartPos.add(key);
+    } else if (ref.context === ReferenceContext.METHOD_CALL) {
+      methodCallStartPos.add(key);
     } else if (ref.context === ReferenceContext.CLASS_REFERENCE) {
       // A static TYPE qualifier co-located with a field access (see index (f)).
       // `this`/`super` are also emitted as CLASS_REFERENCE but at the RECEIVER
@@ -294,12 +324,31 @@ export function findFieldOccurrences(
     // same-position VARIABLE_USAGE and FIELD_ACCESS co-exist and dedup may
     // surface either as the candidate (W-23631084 re-review P1).
     const startKey = `${candidate.identifierRange.startLine}:${candidate.identifierRange.startColumn}`;
-    const receiverRefs = fieldAccessStartPos.has(startKey)
+    const baseKey = chainBaseKeyByLeafKey.get(startKey);
+    const colocatedReceiverRefs = fieldAccessStartPos.has(startKey)
       ? findColocatedReceiverRefs(
           receiverRefsByStartPos,
           candidate.identifierRange,
         )
       : [];
+    // Read-form receiver sits at its own token; fall back to it when nothing
+    // is co-located with the field token.
+    const receiverRefs =
+      colocatedReceiverRefs.length > 0 ||
+      !baseKey ||
+      baseKey === startKey ||
+      (!fieldAccessStartPos.has(startKey) &&
+        !(baseKey && indexedBaseKeys.has(baseKey)))
+        ? colocatedReceiverRefs
+        : (receiverRefsByStartPos.get(baseKey) ?? [])
+            .filter(
+              (r) =>
+                r.name.toLowerCase() ===
+                (chainNodesByBaseKey.get(baseKey) ?? '').toLowerCase(),
+            )
+            // Several listeners stamp the SAME receiver at the same token;
+            // a single position is one receiver, not a chain.
+            .slice(0, 1);
 
     if (receiverRefs.length >= 2 || multiHopChainLeafPos.has(startKey)) {
       // Case 0: CHAINED access (`a.inner.total`). This is the target field
@@ -348,17 +397,46 @@ export function findFieldOccurrences(
       resolveStaticQualifierType(chainReceiver, table, typeSymbols) !== null
         ? chainReceiver
         : undefined;
-    const qualifierRef =
-      chainStaticQualifier ?? staticQualifierByStartPos.get(startKey);
-    const receiverRef = chainReceiver
+    let qualifierRef =
+      chainStaticQualifier ??
+      // A qualifier co-located with the field token only exists for a
+      // qualified access (a FIELD_ACCESS sits there). Without one the
+      // candidate is itself a bare identifier, and a CLASS_REFERENCE on its
+      // own token is not a qualifier OF it (W-25371142).
+      (fieldAccessStartPos.has(startKey)
+        ? staticQualifierByStartPos.get(startKey)
+        : undefined) ??
+      (baseKey && !methodCallStartPos.has(baseKey)
+        ? staticQualifierByStartPos.get(baseKey)
+        : undefined);
+    let receiverRef = chainReceiver
       ? chainReceiverIsIdentifier && !chainStaticQualifier
         ? chainReceiver
         : null
       : (receiverRefs[0] ?? null);
+    // A qualifier that does not resolve to an in-file type (cross-file type)
+    // is classified on the receiver path (subtype-unprovable), exactly like the
+    // VARIABLE_USAGE receiver it was before the receiver moved onto its own
+    // token and was deduplicated into a single CLASS_REFERENCE.
+    if (
+      !receiverRef &&
+      qualifierRef &&
+      !chainStaticQualifier &&
+      resolveStaticQualifierType(qualifierRef, table, typeSymbols) === null
+    ) {
+      receiverRef = qualifierRef;
+      qualifierRef = undefined;
+    }
 
     if (receiverRef) {
       // Case 1: Qualified field access (`receiver.field`).
-      const receiverType = resolveReceiverType(receiverRef, table, typeSymbols);
+      const receiverType = resolveReceiverType(
+        receiverRef,
+        table,
+        typeSymbols,
+        !!receiverRef.semanticContext?.indexedAccess ||
+          !!(baseKey && indexedBaseKeys.has(baseKey)),
+      );
 
       if (receiverType === null) {
         // Unresolvable receiver → UNSAFE, not a safe skip: this could be a
@@ -402,7 +480,23 @@ export function findFieldOccurrences(
         // This trades some cross-hierarchy renames (which now report "cannot
         // safely rename") for never emitting a broken partial edit.
         const receiverTypeSym = findLocalType(table, typeSymbols, receiverType);
-        if (receiverTypeSym && !receiverTypeSym.superClass) {
+        // The proof needs a receiver that is plainly ANOTHER type. A receiver
+        // sharing the declaring type's simple name may be the same type spelled
+        // differently (namespace-qualified, nested), so it stays conservative.
+        const sameSimpleName =
+          simpleTypeName(receiverType) === simpleTypeName(declaringTypeNorm);
+        if (!declaringTypeExtendable && !sameSimpleName) {
+          // The declaring type is neither virtual nor abstract (nor an
+          // interface), so no type can extend it and inherit the field. A
+          // receiver of any other type — declared in this file or not — cannot
+          // reach it: a proven non-occurrence from parser-owned modifiers
+          // (W-25371142, e.g. `address.street` vs `private static String STREET`).
+          skipped.push({
+            uri: fileUri,
+            identifierRange: candidate.identifierRange,
+            reason: `receiver-type-mismatch-non-extendable-declaring-type:${receiverType}`,
+          });
+        } else if (receiverTypeSym && !receiverTypeSym.superClass) {
           skipped.push({
             uri: fileUri,
             identifierRange: candidate.identifierRange,
@@ -486,6 +580,22 @@ export function findFieldOccurrences(
         uri: fileUri,
         identifierRange: candidate.identifierRange,
         reason: 'non-variable-receiver-unprovable',
+      });
+      continue;
+    } else if (
+      fieldAccessStartPos.has(startKey) &&
+      !chainLeafPos.has(startKey)
+    ) {
+      // Case 1d: a QUALIFIED access (a FIELD_ACCESS sits on the field token,
+      // but no member-access chain ends in it — `this.f` has one)
+      // whose receiver the parser did not expose — e.g. `coll.get(i).f`, whose
+      // chain ends at the call. It is not a bare implicit-this access, so
+      // classifying it by the enclosing type could drop or rewrite the wrong
+      // member. Its receiver type is unprovable → decline (W-25371142).
+      unsafe.push({
+        uri: fileUri,
+        identifierRange: candidate.identifierRange,
+        reason: 'qualified-receiver-unprovable',
       });
       continue;
     } else {
@@ -632,6 +742,7 @@ function resolveReceiverType(
   receiverRef: SymbolReference,
   table: SymbolTable,
   typeSymbols: TypeSymbol[],
+  indexed = false,
 ): string | null {
   const nameLower = receiverRef.name.toLowerCase();
 
@@ -663,7 +774,7 @@ function resolveReceiverType(
     const symbol = table.getSymbolById(receiverRef.resolvedSymbolId);
     if (symbol && isVariableLike(symbol)) {
       variableFound = true;
-      const typeString = typeStringOf(symbol);
+      const typeString = receiverTypeString(symbol, indexed);
       if (typeString) return typeString;
     }
   }
@@ -677,7 +788,7 @@ function resolveReceiverType(
     );
     if (variable && isVariableLike(variable)) {
       variableFound = true;
-      const typeString = typeStringOf(variable);
+      const typeString = receiverTypeString(variable, indexed);
       if (typeString) return typeString;
     }
   }
@@ -726,6 +837,25 @@ function resolveStaticQualifierType(
   const local = findLocalType(table, typeSymbols, qualifierRef.name);
   return local ? computeTypeFqn(table, local) : null;
 }
+
+/**
+ * The type a member access sees on this variable: its declared type, or — for
+ * an INDEXED receiver (`ts[0].cnt`) — the element type of the declared
+ * collection, built from the parser's TypeInfo. An index applied to a type with
+ * no known element type stays unresolved (→ the caller declines).
+ */
+function receiverTypeString(
+  symbol: ApexSymbol,
+  indexed: boolean,
+): string | undefined {
+  if (!indexed) return typeStringOf(symbol);
+  const element = indexedAccessResultType((symbol as { type?: TypeInfo }).type);
+  return element?.originalTypeString || element?.name || undefined;
+}
+
+/** Last dotted segment of a type name, lower-cased. */
+const simpleTypeName = (typeName: string): string =>
+  typeName.slice(typeName.lastIndexOf('.') + 1).toLowerCase();
 
 /** Read a variable-like symbol's declared type string (prefers FQN-ish form). */
 function typeStringOf(symbol: ApexSymbol): string | undefined {

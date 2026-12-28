@@ -8,6 +8,9 @@
 
 import { Schema } from 'effect';
 import {
+  FindReferenceOccurrences,
+  INCOMPLETE_URI_SAMPLE_LIMIT,
+  sampleIncompleteUris,
   WorkerInit,
   PingWorker,
   WorkerRemoteStdlibWarmup,
@@ -709,5 +712,36 @@ describe('workerWireSchemas', () => {
       expect(isAllowedTag('resourceLoader', 'UnknownTag')).toBe(false);
       expect(isAllowedTag('compiler', 'UnknownTag')).toBe(false);
     });
+  });
+});
+
+describe('FindReferenceOccurrences incomplete reporting', () => {
+  const success = Schema.Struct(FindReferenceOccurrences.success.fields);
+  const base = {
+    occurrences: [],
+    documentCount: 0,
+    scannedTableCount: 0,
+    degradedTableCount: 0,
+    workspaceLoadActive: false,
+  };
+
+  it('accepts a count with a sample and rejects the retired incompleteUris shape', () => {
+    const ok = Schema.decodeUnknownSync(success)({
+      ...base,
+      incompleteCount: 40,
+      incompleteSampleUris: ['file:///a.cls'],
+    });
+    expect(ok.incompleteCount).toBe(40);
+    expect(() =>
+      Schema.decodeUnknownSync(success)({ ...base, incompleteUris: [] }),
+    ).toThrow();
+  });
+
+  it('caps the sample at INCOMPLETE_URI_SAMPLE_LIMIT', () => {
+    const uris = Array.from({ length: 25 }, (_, i) => `file:///c${i}.cls`);
+    expect(sampleIncompleteUris(uris)).toHaveLength(
+      INCOMPLETE_URI_SAMPLE_LIMIT,
+    );
+    expect(sampleIncompleteUris(uris.slice(0, 3))).toEqual(uris.slice(0, 3));
   });
 });

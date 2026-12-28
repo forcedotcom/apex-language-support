@@ -20,7 +20,10 @@
 
 import { Effect, Queue, Deferred, Option } from 'effect';
 import type * as Tracer from 'effect/Tracer';
-import { getDocumentStateCache } from '@salesforce/apex-lsp-compliant-services';
+import {
+  getDocumentStateCache,
+  type ReferenceReadiness,
+} from '@salesforce/apex-lsp-compliant-services';
 import { workerTracingHooks } from './runtimeContext.ts';
 
 // ---------------------------------------------------------------------------
@@ -271,3 +274,113 @@ export function symbolsAreCurrent(
     reqVersion < 0 ? latch.version : Math.max(reqVersion, latch.version);
   return mergedVersion >= requiredVersion;
 }
+
+// ---------------------------------------------------------------------------
+// Ingest-pending markers (data-owner role)
+//
+// Workspace ingest stores a document's text on the data owner BEFORE its
+// compile commits the matching symbol table, and the client stamps that text
+// version 1 on every (re)load. Readiness latches only cover editor events, so
+// without a marker the table from an earlier load would look current. A marker
+// records "text stored by `sessionId`, table not yet committed for it".
+//
+// Same discipline as the latches: markers change only inside dataOwnerWrite
+// and are read inside dataOwnerRead; their Deferreds are awaited off the lane.
+// ---------------------------------------------------------------------------
+
+export interface IngestPending {
+  /** Stored text version the commit must match. */
+  version: number;
+  /** Workspace batch session that stored the text. */
+  sessionId: string;
+  /** Resolves when the commit lands or the session ends. */
+  deferred: Deferred.Deferred<void, never>;
+  /** Whether the Deferred has been resolved (the entry may outlive it). */
+  settled: boolean;
+}
+
+export const ingestPending = new Map<string, IngestPending>();
+
+const releaseIngest = (entry: IngestPending): void => {
+  if (!entry.settled) {
+    entry.settled = true;
+    Effect.runSync(Deferred.succeed(entry.deferred, undefined));
+  }
+};
+
+/**
+ * Record that `sessionId` stored new text for `uri` whose table is not yet
+ * committed. A still-unsettled marker keeps its Deferred so existing waiters
+ * are not released early; the newer session takes ownership of the entry.
+ */
+export function markIngestPending(
+  uri: string,
+  version: number,
+  sessionId: string,
+): void {
+  const existing = ingestPending.get(uri);
+  if (existing && !existing.settled) {
+    existing.version = version;
+    existing.sessionId = sessionId;
+    return;
+  }
+  ingestPending.set(uri, {
+    version,
+    sessionId,
+    deferred: Effect.runSync(Deferred.make<void, never>()),
+    settled: false,
+  });
+}
+
+/** The session that owns the pending marker for `uri`, if any. */
+export const ingestPendingSession = (uri: string): string | undefined =>
+  ingestPending.get(uri)?.sessionId;
+
+/** A trusted commit landed for `uri`: forget the marker if `sessionId` owns it. */
+export function settleIngest(uri: string, sessionId: string): void {
+  const entry = ingestPending.get(uri);
+  if (entry && entry.sessionId === sessionId) {
+    releaseIngest(entry);
+    ingestPending.delete(uri);
+  }
+}
+
+/**
+ * The session ended without committing some of its files. Release their
+ * waiters but KEEP the entries, so those files stay unproven (incomplete)
+ * until a later commit replaces their tables. With `uri`, only that file.
+ */
+export function failIngestSession(sessionId: string, uri?: string): void {
+  for (const [entryUri, entry] of ingestPending) {
+    if (
+      entry.sessionId === sessionId &&
+      (uri === undefined || entryUri === uri)
+    )
+      releaseIngest(entry);
+  }
+}
+
+/** Forget any marker for `uri` (accepted open compile, eviction). */
+export function clearIngestPending(uri: string): void {
+  const entry = ingestPending.get(uri);
+  if (entry) {
+    releaseIngest(entry);
+    ingestPending.delete(uri);
+  }
+}
+
+/**
+ * Readiness the find-references scan consults on the data owner: current only
+ * when the symbol table is current for any armed latch AND no ingest marker is
+ * outstanding for the document.
+ */
+export const dataOwnerReferenceReadiness: ReferenceReadiness = {
+  isCurrent: (uri, hasTable) =>
+    symbolsAreCurrent(uri, -1, hasTable) && !ingestPending.has(uri),
+  pendingLatch: (uri) => {
+    const latch = readinessLatches.get(uri);
+    if (latch && !latch.settled) return latch.deferred;
+    const marker = ingestPending.get(uri);
+    return marker && !marker.settled ? marker.deferred : undefined;
+  },
+};

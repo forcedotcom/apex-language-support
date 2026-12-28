@@ -28,6 +28,11 @@ import {
   shutdown as schedulerShutdown,
   reset as schedulerReset,
 } from '@salesforce/apex-lsp-parser-ast';
+import {
+  beginWorkspaceIngestion,
+  endWorkspaceIngestion,
+  recordWorkspaceIngestionFailed,
+} from '@salesforce/apex-lsp-compliant-services';
 
 // Mock dependencies
 const mockGetSettings = vi.fn(() => ({
@@ -84,6 +89,9 @@ vi.mock('@salesforce/apex-lsp-parser-ast', () => ({
 }));
 
 vi.mock('@salesforce/apex-lsp-compliant-services', () => ({
+  beginWorkspaceIngestion: vi.fn(),
+  endWorkspaceIngestion: vi.fn(),
+  recordWorkspaceIngestionFailed: vi.fn(),
   DocumentProcessingService: vi.fn().mockImplementation(() => ({
     processDocumentOpenBatch: vi.fn().mockResolvedValue([]),
   })),
@@ -608,6 +616,92 @@ describe('WorkspaceBatchHandler', () => {
       expect(
         sessionDispatcher.mock.calls.map(([request]) => request._tag),
       ).toEqual(['BeginWorkspaceLoadSession', 'DrainDeferredReferences']);
+    });
+
+    // The client reports the load complete as soon as this request returns,
+    // so the pending session must already be visible to workspace-wide reads
+    // and stay visible until background processing finishes.
+    it('marks ingestion pending before returning and ends it after processing', async () => {
+      let release: (() => void) | undefined;
+      setBatchIngestionDispatcher(
+        vi.fn(
+          () =>
+            new Promise((resolve) => {
+              release = () => resolve({ processedCount: 1 });
+            }),
+        ),
+      );
+      const files = [
+        { uri: 'file:///Pending.cls', version: 1, content: 'class Pending {}' },
+      ];
+      await handleWorkspaceBatchRequest({
+        sessionId: TEST_SESSION_ID,
+        batchIndex: 0,
+        totalBatches: 1,
+        isLastBatch: true,
+        compressedData: makeCompressedBatch(files),
+        fileMetadata: files.map(({ uri, version }) => ({ uri, version })),
+      });
+
+      const result = await handleProcessWorkspaceBatchesRequest({
+        sessionId: TEST_SESSION_ID,
+        totalBatches: 1,
+      });
+      expect(result.success).toBe(true);
+      expect(beginWorkspaceIngestion).toHaveBeenCalledTimes(1);
+      expect(endWorkspaceIngestion).not.toHaveBeenCalled();
+
+      await vi.waitFor(() => expect(release).toBeDefined());
+      expect(endWorkspaceIngestion).not.toHaveBeenCalled();
+      release?.();
+      await vi.waitFor(() =>
+        expect(endWorkspaceIngestion).toHaveBeenCalledTimes(1),
+      );
+      expect(recordWorkspaceIngestionFailed).not.toHaveBeenCalled();
+    });
+
+    it('ends pending ingestion when processing fails', async () => {
+      setBatchIngestionDispatcher(
+        vi.fn().mockRejectedValue(new Error('Worker died')),
+      );
+      const files = [
+        { uri: 'file:///Fails.cls', version: 1, content: 'class Fails {}' },
+      ];
+      await handleWorkspaceBatchRequest({
+        sessionId: TEST_SESSION_ID,
+        batchIndex: 0,
+        totalBatches: 1,
+        isLastBatch: true,
+        compressedData: makeCompressedBatch(files),
+        fileMetadata: files.map(({ uri, version }) => ({ uri, version })),
+      });
+      await handleProcessWorkspaceBatchesRequest({
+        sessionId: TEST_SESSION_ID,
+        totalBatches: 1,
+      });
+
+      expect(beginWorkspaceIngestion).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() =>
+        expect(endWorkspaceIngestion).toHaveBeenCalledTimes(1),
+      );
+      // The failure is recorded (before the session ends) so find-references
+      // does not read the post-failure state as a loaded workspace.
+      expect(recordWorkspaceIngestionFailed).toHaveBeenCalledTimes(1);
+      expect(
+        vi.mocked(recordWorkspaceIngestionFailed).mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        vi.mocked(endWorkspaceIngestion).mock.invocationCallOrder[0],
+      );
+    });
+
+    it('does not mark ingestion pending for an incomplete session', async () => {
+      await handleWorkspaceBatchRequest(createMockBatchParams(0, 2, 1));
+      const result = await handleProcessWorkspaceBatchesRequest({
+        sessionId: TEST_SESSION_ID,
+        totalBatches: 2,
+      });
+      expect(result.success).toBe(false);
+      expect(beginWorkspaceIngestion).not.toHaveBeenCalled();
     });
 
     it('waits for a dispatcher wired after batches start processing', async () => {

@@ -99,7 +99,7 @@ export class FileLifecycleService {
     const evicted = new Set<string>(targets);
     if (storage) {
       try {
-        const stored = await storage.getAllDocumentContents();
+        const stored = await storage.getAllDocumentVersions();
         for (const { uri } of stored) {
           if (targets.some((target) => uriIsWithin(uri, target))) {
             evicted.add(uri);
@@ -157,7 +157,7 @@ export class FileLifecycleService {
     }
 
     const storedUris = storage
-      ? (await storage.getAllDocumentContents()).map(({ uri }) => uri)
+      ? (await storage.getAllDocumentVersions()).map(({ uri }) => uri)
       : [];
     const candidates = new Set([...graphUris, ...storedUris]);
     const evictedUris = await Promise.all(
@@ -285,7 +285,7 @@ export async function evictFilesFromRequestWorker(
   }
   const storage = svc.storageManager.getStorage();
   const evicted = new Set(uris);
-  for (const { uri } of await storage.getAllDocumentContents()) {
+  for (const { uri } of await storage.getAllDocumentVersions()) {
     if (uris.some((target) => uriIsWithin(uri, target))) {
       evicted.add(uri);
     }

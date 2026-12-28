@@ -284,6 +284,97 @@ describe('OrgMetadataCatalogAdapter', () => {
     expect(find).toHaveBeenCalledOnce();
   });
 
+  it('returns a describe-only standard sObject when no CustomObject component exists', async () => {
+    const find = vi.fn(() =>
+      Effect.succeed([
+        {
+          _tag: 'not-found' as const,
+          reference: {
+            type: 'CustomObject',
+            fullName: 'ContentDocumentLink',
+          },
+          resultKind: 'component' as const,
+        },
+        {
+          _tag: 'sobject' as const,
+          reference: {
+            type: 'CustomObject',
+            fullName: 'ContentDocumentLink',
+          },
+          description: {
+            name: 'ContentDocumentLink',
+            label: 'Content Document Link',
+            custom: false,
+            queryable: true,
+            fields: [],
+            orgId: '00D000000000001',
+            observedAt: '2026-12-16T00:00:00.000Z',
+            provenance: 'rest-api' as const,
+          },
+        },
+      ]),
+    );
+    const api = {
+      v2: {
+        services: {
+          prebuiltServicesDependencies: Context.make(OrgMetadataCatalog, {
+            find,
+            getChildren: () => Effect.succeed([]),
+          }),
+          OrgMetadataCatalog,
+        },
+      },
+    };
+    const adapter = new OrgMetadataCatalogAdapter({
+      getServicesApi: () => Effect.succeed(api),
+    });
+
+    await expect(
+      Effect.runPromise(
+        adapter.search({ kind: 'sobject', name: 'ContentDocumentLink' }),
+      ),
+    ).resolves.toEqual({
+      kind: 'sobject-describe',
+      artifact: {
+        identifierType: 'sobject',
+        name: 'ContentDocumentLink',
+        describe: {
+          name: 'ContentDocumentLink',
+          label: 'Content Document Link',
+          labelPlural: 'Content Document Link',
+          custom: false,
+          queryable: true,
+          definitionTarget: {
+            uri: 'apex-org-artifact:/sobject/contentdocumentlink.sobject.json',
+            range: {
+              start: { line: 2, character: 11 },
+              end: { line: 2, character: 30 },
+            },
+          },
+          fields: [],
+        },
+      },
+    });
+    await expect(
+      adapter.resolveWorkspace([
+        { name: 'ContentDocumentLink', identifierType: 'sobject' },
+      ]),
+    ).resolves.toEqual(
+      new Map([
+        [
+          'sobject:contentdocumentlink',
+          {
+            kind: 'sobject',
+            artifact: expect.objectContaining({
+              identifierType: 'sobject',
+              name: 'ContentDocumentLink',
+            }),
+          },
+        ],
+      ]),
+    );
+  });
+
   it('coalesces concurrent catalog reads for the same sObject', async () => {
     let resolveFind: (
       results: readonly {

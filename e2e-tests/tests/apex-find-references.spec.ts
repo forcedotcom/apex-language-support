@@ -79,6 +79,77 @@ test.describe('Apex Find All References', () => {
     });
   });
 
+  test('finds call sites in an unopened workspace file', async ({
+    apexEditor,
+  }) => {
+    await test.step('Open only the declaring file and load the workspace', async () => {
+      // FindRefsCaller.cls is never opened: its call sites (in a public
+      // method and a private helper) must come from the workspace index.
+      await apexEditor.openFile('FindRefsTarget.cls');
+      await apexEditor.waitForLanguageServerReady();
+      await apexEditor.waitForLanguageClientStarted();
+      // Ready alone does not mean a load ran (on-demand loading). Prime from
+      // the class name and wait for the observed load cycle, so the request
+      // below is genuinely warm.
+      await apexEditor.goToPosition(5, 14);
+      await apexEditor.primeWorkspaceLoad();
+    });
+
+    await test.step('Find references from the method declaration', async () => {
+      // Inside `findRefsCompute` on line 6 (1-based).
+      await apexEditor.goToPosition(6, 30);
+      const count = await apexEditor.findReferences();
+      // The declaration plus the two real call sites; the comment and string
+      // literal mentioning the name are not references.
+      expect(count).toBe(3);
+      await apexEditor.closePeek();
+    });
+  });
+
+  test('finds call sites in an unopened file on the first request, without waiting for workspace load', async ({
+    apexEditor,
+  }) => {
+    await test.step('Open only the declaring file and wait for the language server', async () => {
+      // The request itself triggers the workspace load (or joins the one in
+      // flight) and waits for it, bounded, so one request is deterministic
+      // whether the load is still running or already finished. Wait only for
+      // the client to start: a Shift+F12 before its providers are registered
+      // sends no request at all.
+      await apexEditor.openFile('FindRefsTarget.cls');
+      await apexEditor.waitForLanguageServerReady();
+      await apexEditor.waitForLanguageClientStarted();
+    });
+
+    await test.step('Find references once, from the method declaration', async () => {
+      await apexEditor.goToPosition(6, 30);
+      const count = await apexEditor.findReferences();
+      expect(count).toBe(3);
+      await apexEditor.closePeek();
+    });
+  });
+
+  test('finds every cross-file usage without a hover warm-up', async ({
+    apexEditor,
+  }) => {
+    await test.step('Open only the declaring file and load the workspace', async () => {
+      await apexEditor.openFile('CrossFileUtility.cls');
+      await apexEditor.waitForLanguageServerReady();
+      await apexEditor.waitForLanguageClientStarted();
+      // Load via the workspace (not a hover), so the single request below is
+      // warm. Prime from the class declaration line (line 6).
+      await apexEditor.goToPosition(6, 20);
+      await apexEditor.primeWorkspaceLoad();
+    });
+
+    await test.step('Find references to the utility class', async () => {
+      await apexEditor.goToPosition(6, 20);
+      const count = await apexEditor.findReferences();
+      // The declaration plus the four usages in CrossFileCaller.
+      expect(count).toBe(5);
+      await apexEditor.closePeek();
+    });
+  });
+
   test('does not crash when no references exist', async ({ apexEditor }) => {
     await test.step('Open a file and add an unreferenced symbol', async () => {
       await apexEditor.openFile('ApexClassExample.cls');
@@ -100,8 +171,13 @@ test.describe('Apex Find All References', () => {
   test('find-references is responsive', async ({ apexEditor }) => {
     await apexEditor.openFile('ApexClassExample.cls');
     await apexEditor.waitForLanguageServerReady();
+    await apexEditor.waitForLanguageClientStarted();
     await apexEditor.positionCursorOnWord('accounts');
+    // The first request triggers the workspace load and waits for it; its
+    // latency is not what this test measures.
+    await apexEditor.primeWorkspaceLoad();
 
+    // Time only a second request, against the loaded workspace.
     const startTime = Date.now();
     await apexEditor.findReferences();
     const elapsedTime = Date.now() - startTime;

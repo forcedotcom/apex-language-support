@@ -22,13 +22,37 @@ import type { AssistanceProxy } from '../WorkspaceLoadCoordinator';
  * `?.` / `?? []` handling is unchanged. Every call is blocking and rejects when
  * the assistance bus fails; callers own the fallback/decline policy.
  */
-export interface FindOccurrenceCandidatesParams {
-  readonly symbolName: string;
-  readonly skipTextFilter?: boolean;
-}
-
 export interface FindOccurrenceCandidatesResult {
   readonly candidates?: Array<{ uri: string; content: string }>;
+}
+
+export interface FindReferenceOccurrencesParams {
+  readonly symbolName: string;
+  readonly symbolKind?: string;
+  /** Documents the caller already scanned locally (e.g. the cursor file). */
+  readonly excludeUris: string[];
+  /** Max time the data owner waits for stale/missing tables to land. */
+  readonly readinessBudgetMs?: number;
+}
+
+export interface FindReferenceOccurrencesResult {
+  readonly occurrences?: Array<{
+    uri: string;
+    identifierRange: {
+      startLine: number;
+      startColumn: number;
+      endLine: number;
+      endColumn: number;
+    };
+  }>;
+  /** Number of documents whose table was not current when the budget ran out. */
+  readonly incompleteCount?: number;
+  /** A capped sample of those URIs, for diagnostics only. */
+  readonly incompleteSampleUris?: string[];
+  readonly documentCount?: number;
+  readonly scannedTableCount?: number;
+  readonly degradedTableCount?: number;
+  readonly workspaceLoadActive?: boolean;
 }
 
 export interface CheckMemberConflictsParams {
@@ -73,9 +97,12 @@ export interface ResolveMethodRenameFamilyResult {
 export interface WorkerAssistancePort {
   /** Raw bus call, for cross-file substrate queries (`QuerySymbolByName`). */
   readonly transport: AssistanceProxy;
-  findOccurrenceCandidates(
-    params: FindOccurrenceCandidatesParams,
-  ): Promise<FindOccurrenceCandidatesResult | null | undefined>;
+  findOccurrenceCandidates(): Promise<
+    FindOccurrenceCandidatesResult | null | undefined
+  >;
+  findReferenceOccurrences(
+    params: FindReferenceOccurrencesParams,
+  ): Promise<FindReferenceOccurrencesResult | null | undefined>;
   checkMemberConflicts(
     params: CheckMemberConflictsParams,
   ): Promise<CheckMemberConflictsResult | null>;
@@ -89,9 +116,13 @@ export const createWorkerAssistancePort = (
   transport: AssistanceProxy,
 ): WorkerAssistancePort => ({
   transport,
-  findOccurrenceCandidates: (params) =>
-    transport('dataOwner:FindOccurrenceCandidates', params, true) as Promise<
+  findOccurrenceCandidates: () =>
+    transport('dataOwner:FindOccurrenceCandidates', {}, true) as Promise<
       FindOccurrenceCandidatesResult | null | undefined
+    >,
+  findReferenceOccurrences: (params) =>
+    transport('dataOwner:FindReferenceOccurrences', params, true) as Promise<
+      FindReferenceOccurrencesResult | null | undefined
     >,
   checkMemberConflicts: (params) =>
     transport(

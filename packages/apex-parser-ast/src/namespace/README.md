@@ -32,24 +32,24 @@ Named rule objects applied in priority order. Two rule sets selected by `getReso
 
 **One-part rules** (unqualified names):
 
-| Rule | Priority | Resolves |
-|------|----------|----------|
-| NamedScalarOrVoid | 1 | Scalar keywords (void, null) |
-| TopLevelTypeInSameNamespace | 6 | Types in current namespace |
-| BuiltInSystemSchema | 7 | System/Schema via default namespace order |
-| SObject | 8 | SObject types |
-| FileBaseSystemNamespace | 9 | Implicit System namespace (slot 0) |
-| FileBaseSchemaNamespace | 10 | Implicit Schema namespace (slot 1) |
-| BuiltInMethodNamespace | 11 | Other built-in namespaces; METHOD context only |
-| WorkspaceType | 12 | User classes (fallback) |
+| Rule                        | Priority | Resolves                                       |
+| --------------------------- | -------- | ---------------------------------------------- |
+| NamedScalarOrVoid           | 1        | Scalar keywords (void, null)                   |
+| TopLevelTypeInSameNamespace | 6        | Types in current namespace                     |
+| BuiltInSystemSchema         | 7        | System/Schema via default namespace order      |
+| SObject                     | 8        | SObject types                                  |
+| FileBaseSystemNamespace     | 9        | Implicit System namespace (slot 0)             |
+| FileBaseSchemaNamespace     | 10       | Implicit Schema namespace (slot 1)             |
+| BuiltInMethodNamespace      | 11       | Other built-in namespaces; METHOD context only |
+| WorkspaceType               | 12       | User classes (fallback)                        |
 
 **Two-part rules** (qualified names):
 
-| Rule | Priority | Resolves |
-|------|----------|----------|
-| NamespaceAndTopLevelType | 4 | Explicit namespace + type |
-| BuiltInNamespace | 5 | Built-in namespace types |
-| SchemaSObject | 6 | Schema.SObjectName |
+| Rule                     | Priority | Resolves                  |
+| ------------------------ | -------- | ------------------------- |
+| NamespaceAndTopLevelType | 4        | Explicit namespace + type |
+| BuiltInNamespace         | 5        | Built-in namespace types  |
+| SchemaSObject            | 6        | Schema.SObjectName        |
 
 Rule order differs for `METHOD` vs default contexts (see `METHOD_ONE_PART_ORDER` / `DEFAULT_ONE_PART_ORDER`).
 

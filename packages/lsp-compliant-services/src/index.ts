@@ -88,8 +88,9 @@ export * from './services/WorkspaceLoadCoordinator';
 export {
   createWorkerAssistancePort,
   type WorkerAssistancePort,
-  type FindOccurrenceCandidatesParams,
   type FindOccurrenceCandidatesResult,
+  type FindReferenceOccurrencesParams,
+  type FindReferenceOccurrencesResult,
   type CheckMemberConflictsParams,
   type CheckMemberConflictsResult,
   type ResolveMethodRenameFamilyParams,
@@ -100,7 +101,6 @@ export {
   exactCursorReference,
   resolveCursorSymbol,
   declaringFileForCursorSymbol,
-  scanCandidatesForOccurrences,
   targetSymbolForCursor,
   declarationLocationForCursor,
   fieldDeclarationRangeFromParse,
@@ -125,6 +125,7 @@ export {
 export {
   resolveOccurrencesForCursor,
   resolveOccurrencesForCursorEffect,
+  classifyReferencesOutcome,
   type CursorOccurrenceResolution,
 } from './services/references/occurrenceResolution';
 export {
@@ -136,6 +137,11 @@ export {
 } from './services/rename/renameFileCapability';
 export { RenameAssistService } from './services/dataOwner/RenameAssistService';
 export { OccurrenceCandidateService } from './services/dataOwner/OccurrenceCandidateService';
+export {
+  ReferenceOccurrenceService,
+  type ReferenceOccurrenceScan,
+  type ReferenceReadiness,
+} from './services/dataOwner/ReferenceOccurrenceService';
 export type {
   PositionReq,
   RefsReq,

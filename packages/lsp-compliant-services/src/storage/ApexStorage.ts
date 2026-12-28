@@ -117,6 +117,16 @@ export class ApexStorage extends ApexStorageBase {
     return out;
   }
 
+  async getAllDocumentVersions(): Promise<
+    Array<{ uri: string; version: number }>
+  > {
+    const out: Array<{ uri: string; version: number }> = [];
+    for (const [uri, doc] of this.documents) {
+      out.push({ uri, version: doc.version });
+    }
+    return out;
+  }
+
   // Hover getters and setters
   public async getHover(symbolName: string): Promise<string | undefined> {
     return this.hoverMap.get(symbolName);

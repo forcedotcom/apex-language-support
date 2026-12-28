@@ -65,12 +65,21 @@ const CONTEXTS_FOR_KIND: Record<string, ReferenceContext[]> = {
     ReferenceContext.RETURN_TYPE,
     ReferenceContext.INTERFACE_IMPLEMENTATION,
     ReferenceContext.GENERIC_PARAMETER_TYPE,
+    // `(IFoo) o`, `x instanceof IFoo`, and `interface A extends IFoo` are
+    // type positions for an interface just as for a class (W-25371142).
+    ReferenceContext.CAST_TYPE_REFERENCE,
+    ReferenceContext.INSTANCEOF_TYPE_REFERENCE,
+    ReferenceContext.INHERITANCE,
   ],
   enum: [
     ReferenceContext.CLASS_REFERENCE,
     ReferenceContext.TYPE_DECLARATION,
     ReferenceContext.PARAMETER_TYPE,
     ReferenceContext.RETURN_TYPE,
+    // `List<Color>`, `(Color) o`, `x instanceof Color` (W-25371142).
+    ReferenceContext.GENERIC_PARAMETER_TYPE,
+    ReferenceContext.CAST_TYPE_REFERENCE,
+    ReferenceContext.INSTANCEOF_TYPE_REFERENCE,
   ],
   field: [ReferenceContext.FIELD_ACCESS, ReferenceContext.VARIABLE_USAGE],
   property: [ReferenceContext.FIELD_ACCESS, ReferenceContext.VARIABLE_USAGE],
@@ -135,14 +144,15 @@ function* flattenReferences(
 }
 
 /**
- * Find genuine code references to a target symbol inside a SINGLE candidate
- * file that has already been parsed at full detail into its own SymbolTable.
+ * Find genuine code references to a target symbol inside a SINGLE file's
+ * parser-produced SymbolTable, at any detail level, provided it was compiled
+ * with references collected (public-api tables carry method-body call sites
+ * too; see CompilerService.compile).
  *
- * This is find-references phase-2 (W-23272674) after the pivot away from the
- * shared-graph `addSymbolTable` path (see memory
- * project-findreferences-standalone-pivot): rather than ingesting the candidate
- * into the shared ApexSymbolManager — whose per-add cost scales with total
- * loaded graph size and times out — we scan the candidate's OWN references.
+ * This is the occurrence read used by find-references: the data owner scans the
+ * tables it already holds, and the request-pool worker scans the cursor file's
+ * full-detail table. Nothing is parsed or ingested into the shared graph, and
+ * no source text is consulted.
  *
  * Matching is name + call-context:
  *  - the reference's leaf identifier must equal the target name (case-folded,
@@ -157,8 +167,8 @@ function* flattenReferences(
  * reference entries for one dotted call site (the qualified name, a chain-step
  * artifact, and the bare leaf), which collapse to the single call token here.
  *
- * @param table Candidate file's own parsed SymbolTable (full detail).
- * @param fileUri Candidate file URI (echoed onto every match).
+ * @param table The file's own parsed SymbolTable (references collected).
+ * @param fileUri File URI (echoed onto every match).
  * @param target Target symbol name and (optional) kind under the cursor.
  * @returns One match per genuine reference token, de-duplicated by position.
  */
@@ -172,8 +182,14 @@ export function findOccurrencesInFile(
   const allowedContexts = new Set(contextsForKind(target.kind));
 
   const byPosition = new Map<string, OccurrenceMatch>();
-  for (const ref of flattenReferences(table.getAllReferences())) {
+  for (const ref of flattenReferences([
+    ...table.getAllReferences(),
+    ...table.getOccurrenceReferences(),
+  ])) {
     if (!allowedContexts.has(ref.context)) continue;
+    // A legacy flat receiver stamped at the member token is not on the
+    // receiver's own token; the real receiver reference is reported instead.
+    if (ref.semanticContext?.coLocatedReceiver) continue;
     // Match the reference's OWN name against the target leaf, not its leaf-of.
     // A qualified call `Svc.DoThing()` produces both a top-level reference named
     // `Svc.DoThing` spanning the whole expression (identifierRange 35–46) AND a

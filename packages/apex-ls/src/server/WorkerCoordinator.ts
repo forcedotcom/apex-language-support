@@ -33,6 +33,7 @@ import {
   ResolveDependentUris,
   CheckMemberConflicts,
   FindOccurrenceCandidates,
+  FindReferenceOccurrences,
   ResolveMethodRenameFamily,
   WIRE_PROTOCOL_VERSION,
   WorkspaceBatchIngest,
@@ -73,6 +74,8 @@ import {
   type LspRequestMessage,
   type WorkerRole,
   type MissingArtifactPayload,
+  type WorkspaceIncompleteReason,
+  LSPConfigurationManager,
 } from '@salesforce/apex-lsp-shared';
 import {
   extractWorkspaceEditCapabilities,
@@ -86,7 +89,6 @@ import {
   type WorkerDispatchArgs,
   type WorkerDispatchResult,
 } from '@salesforce/apex-lsp-compliant-services';
-import { LSPConfigurationManager } from '@salesforce/apex-lsp-shared';
 import { injectTraceContextFromOtelSpan } from './traceContextInjection';
 import {
   DataOwnerWorkerRpcGroup,
@@ -1500,14 +1502,21 @@ function createDispatcher(
           );
         }
         case 'FindOccurrenceCandidates': {
-          const pfc = params as {
+          return sendTracedToDataOwner(new FindOccurrenceCandidates({}));
+        }
+        case 'FindReferenceOccurrences': {
+          const pfr = params as {
             symbolName: string;
-            skipTextFilter?: boolean;
+            symbolKind?: string;
+            excludeUris: string[];
+            readinessBudgetMs?: number;
           };
           return sendTracedToDataOwner(
-            new FindOccurrenceCandidates({
-              symbolName: pfc.symbolName,
-              skipTextFilter: pfc.skipTextFilter,
+            new FindReferenceOccurrences({
+              symbolName: pfr.symbolName,
+              symbolKind: pfr.symbolKind,
+              excludeUris: pfr.excludeUris,
+              readinessBudgetMs: pfr.readinessBudgetMs,
             }),
           );
         }
@@ -1639,6 +1648,7 @@ function executeDataOwnerRpc(
     DataOwnerQuerySymbolByName: client.DataOwnerQuerySymbolByName,
     CheckMemberConflicts: client.CheckMemberConflicts,
     FindOccurrenceCandidates: client.FindOccurrenceCandidates,
+    FindReferenceOccurrences: client.FindReferenceOccurrences,
     ResolveMethodRenameFamily: client.ResolveMethodRenameFamily,
     CompileDocument: client.CompileDocument,
     DispatchDocumentOpen: client.DispatchDocumentOpen,
@@ -1750,6 +1760,7 @@ interface PositionBasedParams {
   readonly position: { readonly line: number; readonly character: number };
   readonly context?: { readonly includeDeclaration: boolean };
   readonly content?: string;
+  readonly workspaceIncompleteReasons?: readonly WorkspaceIncompleteReason[];
 }
 
 /** Params shape for document-only enrichment dispatches (symbols, lenses). */
@@ -1783,9 +1794,8 @@ function buildDataOwnerMessage(
         version: p.document?.version ?? 0,
         // Full-text sync: the change event carries the entire updated document,
         // so document.getText() is the authoritative post-change content. The
-        // data-owner stores this as the file's text (used by text-based scans
-        // like find-references' lexical prefilter) rather than a blank
-        // placeholder (W-23272674).
+        // data-owner stores this as the file's text (served to rename
+        // candidate discovery) rather than a blank placeholder (W-23272674).
         content: p.document?.getText?.() ?? p.text ?? '',
         sessionEpoch: p.sessionEpoch,
       });
@@ -1914,6 +1924,9 @@ function buildLspRequestMessage(
         // isn't empty (same as documentSymbol). Without it find-references
         // returns [] on the pool.
         content: getDocumentContent?.(r.textDocument.uri),
+        ...(r.workspaceIncompleteReasons !== undefined
+          ? { workspaceIncompleteReasons: r.workspaceIncompleteReasons }
+          : {}),
       });
     }
     case 'rename': {

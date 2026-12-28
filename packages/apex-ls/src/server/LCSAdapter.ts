@@ -102,6 +102,12 @@ import {
   ensureWorkspaceLoaded,
   isWorkspaceLoaded,
   isWorkspaceLoading,
+  isWorkspaceIngestionPending,
+  workspaceIncompleteReasons,
+  awaitWorkspaceLoadSettled,
+  type WorkspaceLoadTriggerOutcome,
+  type WorkspaceLoadWaitOutcome,
+  REFERENCES_WORKSPACE_LOAD_WAIT_MS,
   getDiagnosticRefreshService,
   decodeFindMissingArtifactResult,
   SEMANTIC_TOKEN_LEGEND,
@@ -597,6 +603,9 @@ export class LCSAdapter {
     }
   }
 
+  /** Budget for the cold-load wait; a field so tests can shorten it. */
+  private referencesWorkspaceLoadWaitMs = REFERENCES_WORKSPACE_LOAD_WAIT_MS;
+
   private async handleLspRequest<
     P extends { textDocument: { uri: string } },
     R,
@@ -644,12 +653,11 @@ export class LCSAdapter {
    */
   private async triggerWorkspaceLoadIfNeeded(
     reason?: WorkspaceLoadReason,
-  ): Promise<void> {
-    if (isWorkspaceLoaded() || isWorkspaceLoading()) {
-      return;
-    }
+  ): Promise<WorkspaceLoadTriggerOutcome> {
+    if (isWorkspaceLoaded()) return 'already-loaded';
+    if (isWorkspaceLoading()) return 'in-flight';
     try {
-      await Effect.runPromise(
+      return await Effect.runPromise(
         ensureWorkspaceLoaded(this.connection, this.logger, undefined, reason),
       );
     } catch (error) {
@@ -657,6 +665,39 @@ export class LCSAdapter {
         () =>
           `Workspace load trigger failed (non-fatal): ${formattedError(error)}`,
       );
+      return 'send-failed';
+    }
+  }
+
+  /**
+   * Wait (bounded, cancellable) for an in-flight workspace load before a
+   * workspace-wide read. A timeout or cancellation is non-fatal: the request
+   * proceeds and the data owner reports whatever it could not cover as
+   * incomplete.
+   */
+  private async awaitReferencesWorkspaceLoad(
+    token: CancellationToken,
+  ): Promise<WorkspaceLoadWaitOutcome | 'cancelled'> {
+    const controller = new AbortController();
+    const sub = token.onCancellationRequested(() => controller.abort());
+    try {
+      const outcome = await Effect.runPromise(
+        awaitWorkspaceLoadSettled(this.referencesWorkspaceLoadWaitMs),
+        { signal: controller.signal },
+      );
+      if (outcome === 'timeout') {
+        this.logger.debug(
+          () =>
+            'Workspace load still running after references wait budget; ' +
+            'returning partial result',
+        );
+      }
+      return outcome;
+    } catch {
+      // Cancelled: the queued request observes the same token.
+      return 'cancelled';
+    } finally {
+      sub.dispose();
     }
   }
 
@@ -861,18 +902,48 @@ export class LCSAdapter {
         async (
           params: ReferenceParams,
           token: CancellationToken,
-        ): Promise<Location[] | null> =>
-          this.handleLspRequest(
+        ): Promise<Location[] | null> => {
+          // References are read from the data owner's symbol tables, which hold
+          // every workspace class only once the workspace is loaded. Trigger a
+          // load here (coordinator owns the connection), then wait, bounded,
+          // for it to finish so the first cold request returns the full result.
+          // The coordinator marks the load in flight synchronously in the
+          // trigger, so this cannot race the data owner's session start. If
+          // the budget elapses the request proceeds and the result is partial.
+          // Only wait when a completion can still arrive: a suppressed or
+          // failed trigger never sets a load in flight. A load the client has
+          // reported complete may still be ingesting on the server, so wait
+          // for that too.
+          const trigger = await this.triggerWorkspaceLoadIfNeeded('references');
+          const wait =
+            trigger === 'requested' ||
+            trigger === 'in-flight' ||
+            isWorkspaceIngestionPending()
+              ? await this.awaitReferencesWorkspaceLoad(token)
+              : 'not-needed';
+          // Snapshot after the wait, before queueing: the data owner cannot
+          // see coordinator-side load state or how the wait ended, so it
+          // rides the request and the pool classifies the result with it.
+          const reasons = workspaceIncompleteReasons(wait);
+          return this.handleLspRequest(
             LSP_SPAN_NAMES.REFERENCES,
             'textDocument/references',
             params,
             (p) =>
-              LSPQueueManager.getInstance().submitReferencesRequest(p, token),
+              LSPQueueManager.getInstance().submitReferencesRequest(
+                { ...p, workspaceIncompleteReasons: reasons },
+                token,
+              ),
             null,
             {
               'document.position': `${params.position.line}:${params.position.character}`,
+              'references.workspace_load_trigger': trigger,
+              'references.workspace_load_wait': wait,
+              'references.workspace_incomplete_reasons':
+                reasons.join(',') || 'none',
             },
-          ),
+          );
+        },
       );
       this.logger.debug('✅ References handler registered');
     } else {

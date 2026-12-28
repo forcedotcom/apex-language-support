@@ -13,6 +13,10 @@ import {
   SymbolLocation,
   SymbolFactory,
 } from '../../src/types/symbol';
+import {
+  SymbolReferenceFactory,
+  type SymbolReference,
+} from '../../src/types/symbolReference';
 
 describe('ApexSymbolRefManager Version-Aware Replace Semantics', () => {
   let symbolRefManager: ApexSymbolRefManager;
@@ -283,6 +287,110 @@ describe('ApexSymbolRefManager Version-Aware Replace Semantics', () => {
       // v2 rejected, canonical table remains v3.
       expect(names).toContain('SymbolB');
       expect(names).not.toContain('SymbolC');
+    });
+  });
+  describe('supersede option (trusted commit replaces the table)', () => {
+    const callSite = (line: number): SymbolReference =>
+      SymbolReferenceFactory.createMethodCallReference(
+        'doWork',
+        createLocation(line, 4, line, 10),
+        'Target',
+        'caller',
+      );
+
+    const tableWithCallSite = (version: number, line: number): SymbolTable => {
+      const table = createTableWithSymbols(
+        { version },
+        { name: `Sym${version}x${line}`, kind: SymbolKind.Class, line: 1 },
+      );
+      for (const symbol of table.getAllSymbols()) {
+        symbol._detailLevel = 'public-api';
+      }
+      table.setOccurrenceReferences([callSite(line)]);
+      return table;
+    };
+
+    it('replaces a newer-versioned table instead of rejecting it as stale', () => {
+      symbolRefManager.registerSymbolTable(
+        tableWithCallSite(5, 20),
+        testFileUri,
+      );
+      const incoming = tableWithCallSite(1, 3);
+      const result = symbolRefManager.registerSymbolTable(
+        incoming,
+        testFileUri,
+        { supersede: true },
+      );
+      expect(result.decision).toBe('accepted-replace');
+      const registered = symbolRefManager.getSymbolTableForFile(testFileUri)!;
+      expect(registered.getMetadata().documentVersion).toBe(1);
+      expect(registered.getAllSymbols().map((s) => s.name)).toEqual(['Sym1x3']);
+      expect(
+        registered
+          .getOccurrenceReferences()
+          .map((r) => r.location.identifierRange.startLine),
+      ).toEqual([3]);
+    });
+
+    it('does not union old occurrences when the version is unchanged', () => {
+      symbolRefManager.registerSymbolTable(
+        tableWithCallSite(1, 20),
+        testFileUri,
+      );
+      symbolRefManager.registerSymbolTable(
+        tableWithCallSite(1, 3),
+        testFileUri,
+        { supersede: true },
+      );
+      const registered = symbolRefManager.getSymbolTableForFile(testFileUri)!;
+      expect(
+        registered
+          .getOccurrenceReferences()
+          .map((r) => r.location.identifierRange.startLine),
+      ).toEqual([3]);
+      expect(registered.getAllSymbols().map((s) => s.name)).toEqual(['Sym1x3']);
+    });
+
+    it('keeps the existing table when a superseding parse is incomplete', () => {
+      symbolRefManager.registerSymbolTable(
+        tableWithCallSite(1, 20),
+        testFileUri,
+      );
+      const broken = createTableWithSymbols({ version: 1, hasErrors: true });
+      broken.setMetadata({ parseCompleteness: 'incomplete' });
+      const result = symbolRefManager.registerSymbolTable(broken, testFileUri, {
+        supersede: true,
+      });
+      expect(result.decision).toBe('accepted-fallback-merge');
+      expect(
+        symbolRefManager
+          .getSymbolTableForFile(testFileUri)!
+          .getAllSymbols()
+          .map((s) => s.name),
+      ).toContain('Sym1x20');
+    });
+
+    it('without the option behaviour is unchanged (stale rejected, same version merges)', () => {
+      symbolRefManager.registerSymbolTable(
+        tableWithCallSite(5, 20),
+        testFileUri,
+      );
+      const stale = symbolRefManager.registerSymbolTable(
+        tableWithCallSite(1, 3),
+        testFileUri,
+      );
+      expect(stale.decision).toBe('rejected-stale');
+
+      symbolRefManager.registerSymbolTable(
+        tableWithCallSite(5, 3),
+        testFileUri,
+      );
+      const lines = symbolRefManager
+        .getSymbolTableForFile(testFileUri)!
+        .getOccurrenceReferences()
+        .map((r) => r.location.identifierRange.startLine)
+        .sort((a, b) => a - b);
+      expect(lines).toEqual([3, 20]);
     });
   });
 });

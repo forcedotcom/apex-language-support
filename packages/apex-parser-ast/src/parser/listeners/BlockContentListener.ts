@@ -83,6 +83,8 @@ import {
   isDotExpressionContext,
   isContextType,
 } from '../../utils/contextTypeGuards';
+import { collectReceiverMemberAccesses } from '../utils/collectReceiverMemberAccesses';
+import { extractHeadIdentifierUsages } from '../utils/extractHeadIdentifierUsages';
 import { HierarchicalReferenceResolver } from '../../types/hierarchicalReference';
 import { inTypeSymbolGroup, isBlockSymbol } from '../../utils/symbolNarrowing';
 import { TypeInfo } from '../../types/typeInfo';
@@ -138,10 +140,23 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
   private scopeStack: Stack<ApexSymbol> = new Stack<ApexSymbol>();
   private blockCounter: number = 0;
 
-  constructor(symbolTable: SymbolTable) {
+  /**
+   * @param symbolTable Table to populate.
+   * @param options.referencesOnly Collect only method-body references. No
+   *   local-variable symbols or block scopes are added, so a public-api table
+   *   keeps its declaration-only symbol set while still carrying every
+   *   parser-collected call site (find-references reads these).
+   */
+  constructor(
+    symbolTable: SymbolTable,
+    options: { referencesOnly?: boolean } = {},
+  ) {
     super();
     this.symbolTable = symbolTable;
+    this.referencesOnly = options.referencesOnly === true;
   }
+
+  private readonly referencesOnly: boolean;
 
   visitErrorNode(node: ApexErrorNode): void {
     this.observeIncompleteMemberAccessToken(node.symbol);
@@ -781,16 +796,36 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
             if (objectExpr) {
               const objectIdentifiers =
                 this.extractIdentifiersFromExpression(objectExpr);
-              const objLocation = lhsLoc;
-              for (const objectName of objectIdentifiers) {
+              for (const {
+                name: headName,
+                location: headLocation,
+              } of extractHeadIdentifierUsages(objectExpr, (c) =>
+                this.getLocationForReference(c),
+              )) {
                 const objRef =
                   SymbolReferenceFactory.createVariableUsageReference(
-                    objectName,
-                    objLocation,
+                    headName,
+                    headLocation,
                     parentContext,
                     'read',
                   );
                 this.symbolTable.addTypeReference(objRef);
+              }
+              // Members nested in a non-id-chain receiver (cast / parens /
+              // index) each get a reference at their own token (PR #915
+              // review C1).
+              for (const nested of collectReceiverMemberAccesses(
+                objectExpr,
+                (c) => this.getLocationForReference(c),
+              )) {
+                this.symbolTable.addTypeReference(
+                  SymbolReferenceFactory.createFieldAccessReference(
+                    nested.name,
+                    nested.location,
+                    nested.headName,
+                    parentContext,
+                  ),
+                );
               }
               const objectName = objectIdentifiers[0];
               if (!objectName) return;
@@ -818,12 +853,14 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
               : (expressions ?? null);
 
           if (arrayBaseExpression) {
-            const arrayBaseIdentifiers =
-              this.extractIdentifiersFromExpression(arrayBaseExpression);
-            const arrayBaseLocation = this.getLocation(
-              arrayBaseExpression as unknown as ParserRuleContext,
+            const arrayBaseIdentifiers = extractHeadIdentifierUsages(
+              arrayBaseExpression,
+              (c) => this.getLocationForReference(c),
             );
-            for (const identifier of arrayBaseIdentifiers) {
+            for (const {
+              name: identifier,
+              location: arrayBaseLocation,
+            } of arrayBaseIdentifiers) {
               const arrayRef =
                 SymbolReferenceFactory.createVariableUsageReference(
                   identifier,
@@ -837,12 +874,14 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
 
           const indexExpression = (arrayExpr as any).expression?.(1);
           if (indexExpression) {
-            const indexIdentifiers =
-              this.extractIdentifiersFromExpression(indexExpression);
-            const indexLocation = this.getLocation(
-              indexExpression as unknown as ParserRuleContext,
+            const indexIdentifiers = extractHeadIdentifierUsages(
+              indexExpression,
+              (c) => this.getLocationForReference(c),
             );
-            for (const identifier of indexIdentifiers) {
+            for (const {
+              name: identifier,
+              location: indexLocation,
+            } of indexIdentifiers) {
               const indexRef =
                 SymbolReferenceFactory.createVariableUsageReference(
                   identifier,
@@ -878,12 +917,12 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
           : (expressions ?? null);
 
       if (arrayExpression && !this.shouldSuppress(ctx)) {
-        const identifiers =
-          this.extractIdentifiersFromExpression(arrayExpression);
-        const location = this.getLocation(ctx);
+        const identifiers = extractHeadIdentifierUsages(arrayExpression, (c) =>
+          this.getLocationForReference(c),
+        );
         const parentContext = this.getCurrentMethodName(ctx);
 
-        for (const identifier of identifiers) {
+        for (const { name: identifier, location } of identifiers) {
           const varRef = SymbolReferenceFactory.createVariableUsageReference(
             identifier,
             location,
@@ -924,7 +963,7 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
     try {
       const typeRef = ctx.typeRef();
       const idNode = ctx.id();
-      if (typeRef && idNode) {
+      if (typeRef && idNode && !this.referencesOnly) {
         const variableName = idNode.getText();
         if (variableName) {
           const currentScope = this.getCurrentScopeSymbol(ctx);
@@ -1076,8 +1115,25 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
     if (objectExpr) {
       const objectIdentifiers =
         this.extractIdentifiersFromExpression(objectExpr);
-      // Do not create VARIABLE_USAGE for the base - it may be a class (SomeClass.STATIC_FIELD)
-      // or variable (obj.field). Field access resolution handles both via the object name
+      // The receiver head may be a class (SomeClass.STATIC_FIELD) or a variable
+      // (obj.field), so it is not a VARIABLE_USAGE. Emit it as a qualifier
+      // reference at its OWN token — the same shape processStandaloneMethodCall
+      // uses for call qualifiers — so declaration-level (public-api) tables
+      // report the head of a field read (W-25371142).
+      if (isContextType(objectExpr, PrimaryExpressionContext)) {
+        const head = extractHeadIdentifierUsages(objectExpr, (c) =>
+          this.getLocationForReference(c),
+        )[0];
+        if (head && head.name !== 'this') {
+          this.symbolTable.addTypeReference(
+            SymbolReferenceFactory.createClassReference(
+              head.name,
+              head.location,
+              parentContext,
+            ),
+          );
+        }
+      }
 
       const objectName = objectIdentifiers[0];
       if (!objectName) return;
@@ -1323,7 +1379,7 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
       const declarators =
         ctx.variableDeclarators()?.variableDeclarator_list() || [];
 
-      for (const declarator of declarators) {
+      for (const declarator of this.referencesOnly ? [] : declarators) {
         const name = declarator.id()?.getText();
         if (!name) {
           continue;
@@ -1403,6 +1459,7 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
    * create their own specific scope types via their respective enter handlers.
    */
   enterBlock(ctx: BlockContext): void {
+    if (this.referencesOnly) return;
     try {
       // Check if we're already inside a control structure scope
       // If so, this block is part of that control structure and should be a child block
@@ -1573,6 +1630,7 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
    * @param ctx The parser context
    */
   private enterScope(scopeType: ScopeType, ctx: ParserRuleContext): void {
+    if (this.referencesOnly) return;
     try {
       const name = this.generateBlockName(scopeType);
       const location = this.getLocation(ctx);
@@ -1613,6 +1671,7 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
 
   // Control structure scope handlers
   enterMethodDeclaration(ctx: MethodDeclarationContext): void {
+    if (this.referencesOnly) return;
     // Find the method symbol to reuse existing method block created by ApexSymbolCollectorListener
     const methodId = ctx.id();
     const methodName = methodId?.getText();

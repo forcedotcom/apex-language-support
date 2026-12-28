@@ -72,8 +72,10 @@ import {
   DataOwnerQuerySymbolByName,
   CheckMemberConflicts,
   FindOccurrenceCandidates,
+  FindReferenceOccurrences,
   ResolveMethodRenameFamily,
   WIRE_PROTOCOL_VERSION,
+  sampleIncompleteUris,
   ApexCapabilitiesManager,
   ApexSettingsManager,
   getLogger,
@@ -99,12 +101,12 @@ import {
   exactCursorReference,
   resolveCursorSymbol,
   declaringFileForCursorSymbol,
-  scanCandidatesForOccurrences,
   targetSymbolForCursor,
   declarationLocationForCursor,
   fieldDeclarationRangeFromParse,
   fieldRenameDeclarationDecision,
   methodDeclarationRangeFromParse,
+  classifyReferencesOutcome,
   type OccurrenceRange,
   type CursorOccurrence,
 } from '@salesforce/apex-lsp-compliant-services';
@@ -163,11 +165,18 @@ import {
   resolveReadiness,
   clearReadiness,
   symbolsAreCurrent,
+  markIngestPending,
+  ingestPendingSession,
+  settleIngest,
+  failIngestSession,
+  clearIngestPending,
+  dataOwnerReferenceReadiness,
   type DOQueueItem,
   type DOQueues,
   type ReadinessLatch,
 } from './worker/dataOwnerQueue.ts';
 import { documentSemanticLifecycleStage } from './worker/documentSemanticState.ts';
+import { collectOccurrencesWithReadiness } from './worker/referenceOccurrenceReadiness.ts';
 import {
   completionResultForWire,
   type PositionReq,
@@ -203,7 +212,6 @@ export {
   exactCursorReference,
   resolveCursorSymbol,
   declaringFileForCursorSymbol,
-  scanCandidatesForOccurrences,
   targetSymbolForCursor,
   declarationLocationForCursor,
   fieldDeclarationRangeFromParse,
@@ -237,6 +245,7 @@ export const AllWorkerRequests = Schema.Union([
   DataOwnerQuerySymbolByName,
   CheckMemberConflicts,
   FindOccurrenceCandidates,
+  FindReferenceOccurrences,
   ResolveMethodRenameFamily,
   CompileDocument,
   ResourceLoaderGetSymbolTable,
@@ -702,6 +711,7 @@ function dataOwnerFileLifecycle(svc: DataOwnerServices): FileLifecycleService {
     storageManager: svc.storageManager,
     onEvicted: (uri) => {
       clearReadiness(uri);
+      clearIngestPending(uri);
       clearSymbolStateForUri(uri);
     },
   });
@@ -2299,7 +2309,7 @@ function loadCursorTargetDependencies(
  *   Defaults to {@link requestCoordinatorAssistancePromise}.
  * @returns Count of dependent files ingested (0 on failure or no dependents).
  */
-export async function loadDependentsForReferences(
+async function loadDependentsForReferencesImpl(
   svc: RequestServices,
   uri: string,
   symbolName?: string,
@@ -2308,7 +2318,8 @@ export async function loadDependentsForReferences(
     params: unknown,
     blocking: boolean,
   ) => Promise<unknown> = requestCoordinatorAssistancePromiseShared,
-): Promise<number> {
+): Promise<DependentLoadStats> {
+  const empty: DependentLoadStats = { ingested: 0, references: 0, bytes: 0 };
   try {
     const response = (await fetchDependents(
       'dataOwner:ResolveDependentUris',
@@ -2316,10 +2327,11 @@ export async function loadDependentsForReferences(
       true,
     )) as { entries: Record<string, unknown> };
 
-    if (!response?.entries) return 0;
+    if (!response?.entries) return empty;
 
     const { SymbolTable } = await import('@salesforce/apex-lsp-parser-ast');
     let ingested = 0;
+    let references = 0;
     const ingestedUris: string[] = [];
     for (const [fileUri, stData] of Object.entries(response.entries)) {
       if (!stData) continue;
@@ -2328,6 +2340,7 @@ export async function loadDependentsForReferences(
       );
       await Effect.runPromise(svc.symbolManager.addSymbolTable(st, fileUri));
       ingested++;
+      references += st.getAllReferences().length;
       ingestedUris.push(fileUri);
     }
 
@@ -2353,7 +2366,11 @@ export async function loadDependentsForReferences(
         `[REFERENCES] Loaded ${ingested} dependent table(s) for ${uri}` +
         (symbolName ? ` (symbol: ${symbolName})` : ''),
     );
-    return ingested;
+    return {
+      ingested,
+      references,
+      bytes: JSON.stringify(response.entries).length,
+    };
   } catch (err) {
     // Dependent pre-fetch is best-effort; reference search can still run on
     // the tables already loaded (e.g. same-file references). But reaching this
@@ -2363,9 +2380,41 @@ export async function loadDependentsForReferences(
     getLogger().warn(
       () => `[REFERENCES] Dependent pre-fetch failed for ${uri}: ${err}`,
     );
-    return 0;
+    return empty;
   }
 }
+
+interface DependentLoadStats {
+  ingested: number;
+  references: number;
+  bytes: number;
+}
+
+export const loadDependentsForReferences = (
+  svc: RequestServices,
+  uri: string,
+  symbolName?: string,
+  fetchDependents?: (
+    method: string,
+    params: unknown,
+    blocking: boolean,
+  ) => Promise<unknown>,
+): Promise<number> =>
+  Effect.runPromise(
+    Effect.promise(() =>
+      loadDependentsForReferencesImpl(svc, uri, symbolName, fetchDependents),
+    ).pipe(
+      Effect.tap((stats) =>
+        Effect.annotateCurrentSpan({
+          'implementation.dependent_count': stats.ingested,
+          'implementation.dependent_reference_count': stats.references,
+          'implementation.dependent_payload_bytes': stats.bytes,
+        }),
+      ),
+      Effect.map((stats) => stats.ingested),
+      Effect.withSpan('worker.implementation.loadDependents'),
+    ),
+  );
 
 export interface PreparedLspRequestContext {
   readonly requestType: LSPRequestType;
@@ -2655,7 +2704,10 @@ export const ensureDataOwnerServices: Effect.Effect<DataOwnerServices> =
           import('@salesforce/apex-lsp-parser-ast').ResourceLoaderService
         >;
         const svc = yield* Effect.promise(() =>
-          bootstrapDataOwnerServices(resourceLoaderLayer),
+          bootstrapDataOwnerServices(
+            resourceLoaderLayer,
+            dataOwnerReferenceReadiness,
+          ),
         );
         yield* Effect.logInfo('[DATA-OWNER] services bootstrapped');
         return svc;
@@ -2830,6 +2882,7 @@ export function writeBackEnrichedSymbols(
           symbols: symbolTable.getAllSymbols(),
           references: symbolTable.getAllReferences(),
           hierarchicalReferences: symbolTable.getAllHierarchicalReferences(),
+          occurrenceReferences: symbolTable.getOccurrenceReferences(),
           metadata: symbolTable.getMetadata(),
           fileUri: symbolTable.getFileUri(),
         });
@@ -3929,6 +3982,13 @@ export const workerHandlers = {
             const graphRevisions: Record<string, number> = {};
             const includeEntries = req.includeEntries !== false;
 
+            // `occurrenceReferences` must stay in this payload (unlike
+            // ResolveDependentUris): the pool holds the fetched copy of the
+            // cursor file's table and writeBackEnrichedSymbols re-serializes it
+            // to the data owner (DispatchCrossFileEnrichment, diagnostic
+            // prerequisite enrichment). Dropping the field here would make that
+            // write-back erase the file's body occurrences, which
+            // find-references reads from the data owner's tables.
             const serializeSt = (
               st: Awaited<ReturnType<typeof sm.getSymbolTableForFile>> & object,
             ) =>
@@ -3936,6 +3996,7 @@ export const workerHandlers = {
                 symbols: st.getAllSymbols(),
                 references: st.getAllReferences(),
                 hierarchicalReferences: st.getAllHierarchicalReferences(),
+                occurrenceReferences: st.getOccurrenceReferences(),
                 metadata: st.getMetadata(),
                 fileUri: st.getFileUri(),
               });
@@ -4339,8 +4400,97 @@ export const workerHandlers = {
               req,
             );
           }),
-          { spanName: 'dataOwner.references.discovery' },
+          { spanName: 'dataOwner.rename.candidates' },
         ),
+      ),
+    ),
+
+  // Find-references workspace query: reads occurrences from the parser-built
+  // symbol tables this worker already holds, never from document text. Tables
+  // that are stale (an open/change compile is in flight) are awaited off the
+  // serial fiber, bounded by `readinessBudgetMs`, then rescanned; whatever is
+  // still not current is counted in `incompleteCount` (plus a capped URI
+  // sample) so the caller marks the result partial. Same peek-then-wait
+  // discipline as AwaitSymbolReadiness.
+  //
+  // Serial-fiber note: the whole sweep is ONE dataOwnerRead item. Effect.yieldNow
+  // inside the scan does not free the data-owner lane, so edit merges queue
+  // behind the entire sweep (under ~250ms at 2000 tables). Chunking the sweep
+  // across lane items is deferred: a document added between chunks could be
+  // missed without being reported.
+  FindReferenceOccurrences: (req) =>
+    guardRole('FindReferenceOccurrences').pipe(
+      Effect.flatMap(() =>
+        Effect.gen(function* () {
+          const startedAt = Date.now();
+          const budgetMs = req.readinessBudgetMs ?? 2000;
+          const scanAll = dataOwnerRead(
+            Effect.gen(function* () {
+              const svc = yield* ensureDataOwnerServices;
+              const scanStartedAt = Date.now();
+              const scan = yield* svc.referenceOccurrenceService.scan(req);
+              yield* Effect.annotateCurrentSpan({
+                'references.document_count': scan.documentCount,
+                'references.scanned_table_count': scan.scannedTableCount,
+                'references.occurrence_count': scan.occurrences.length,
+                'references.pending_count': scan.pending.length,
+                'references.degraded_count': scan.degradedTableCount,
+                'references.scan_ms': Date.now() - scanStartedAt,
+              });
+              return {
+                scan,
+                workspaceLoadActive:
+                  svc.symbolManager.isWorkspaceLoadSessionActive(),
+              };
+            }),
+            { spanName: 'dataOwner.references.occurrences' },
+          );
+          const {
+            first,
+            occurrences,
+            scannedTableCount,
+            degradedTableCount,
+            staleTableCount,
+            incompleteUris,
+            waitedMs,
+          } = yield* collectOccurrencesWithReadiness({
+            firstPass: scanAll,
+            rescan: (uris) =>
+              dataOwnerRead(
+                Effect.gen(function* () {
+                  const svc = yield* ensureDataOwnerServices;
+                  return yield* svc.referenceOccurrenceService.scan(req, uris);
+                }),
+                { spanName: 'dataOwner.references.occurrences.retry' },
+              ),
+            budgetMs,
+          });
+
+          yield* Effect.annotateCurrentSpan({
+            'references.document_count': first.scan.documentCount,
+            'references.scanned_table_count': scannedTableCount,
+            'references.occurrence_count': occurrences.length,
+            'references.incomplete_count': incompleteUris.length,
+            'references.degraded_count': degradedTableCount,
+            'references.stale_table_count': staleTableCount,
+            'references.readiness_wait_ms': waitedMs,
+            'references.total_ms': Date.now() - startedAt,
+            'references.outcome': classifyReferencesOutcome({
+              incompleteCount: incompleteUris.length,
+              degradedTableCount,
+              workspaceLoadActive: first.workspaceLoadActive,
+            }),
+          });
+          return {
+            occurrences,
+            incompleteCount: incompleteUris.length,
+            incompleteSampleUris: sampleIncompleteUris(incompleteUris),
+            documentCount: first.scan.documentCount,
+            scannedTableCount,
+            degradedTableCount,
+            workspaceLoadActive: first.workspaceLoadActive,
+          };
+        }),
       ),
     ),
 
@@ -4394,6 +4544,11 @@ export const workerHandlers = {
                   `resolved=${processedCount} deferred files`,
               );
             }
+
+            // Files this session stored but never committed (a failed compile
+            // or a whole-call failure) stay unproven; only their waiters are
+            // released. The batch handler runs this after every commit.
+            if (req.sessionId) failIngestSession(req.sessionId);
 
             // Drain remaining deferred references (legacy behavior)
             const resolved =
@@ -4492,6 +4647,9 @@ export const workerHandlers = {
                 // cross-file edges then fail to bind and find-references on a
                 // usage of this type returns []. getFileUri() preserves scheme.
                 const canonicalUri = st.getFileUri();
+                // Ingest-only: the pool adds this table for cross-file edges and
+                // never scans or writes it back, so `occurrenceReferences` is
+                // omitted (see resolveDependentUris.serializeSymbolTable).
                 entries[canonicalUri] = cloneForWire({
                   symbols: st.getAllSymbols(),
                   references: st.getAllReferences(),
@@ -4586,6 +4744,7 @@ export const workerHandlers = {
                 sm.getSymbolTableForFile(uri),
               );
               if (st) {
+                // Ingest-only (same as ResolveDepUris): no occurrenceReferences.
                 entries[uri] = cloneForWire({
                   symbols: st.getAllSymbols(),
                   references: st.getAllReferences(),
@@ -4720,17 +4879,28 @@ export const workerHandlers = {
                       entry.uri,
                       entry.sessionEpoch,
                     );
+                  // A newer ingest (another session) re-stored this file's
+                  // text after our entry was read: our compiled table is for
+                  // text that is no longer stored, and the newer session's own
+                  // commit will settle the marker.
+                  const markerSession = ingestPendingSession(entry.uri);
+                  const supersededByNewerIngest =
+                    markerSession !== undefined &&
+                    markerSession !== req.sessionId;
                   if (
                     !currentDocument ||
                     currentDocument.version !== entry.version ||
-                    openDocumentWins
+                    openDocumentWins ||
+                    supersededByNewerIngest
                   ) {
                     yield* Effect.annotateCurrentSpan({
                       'workspace.merge_outcome': !currentDocument
                         ? 'rejected-document-missing'
                         : openDocumentWins
                           ? 'rejected-open-document'
-                          : 'rejected-version-mismatch',
+                          : supersededByNewerIngest
+                            ? 'rejected-superseded-ingest'
+                            : 'rejected-version-mismatch',
                       'document.current_version':
                         currentDocument?.version ?? -1,
                     });
@@ -4739,8 +4909,24 @@ export const workerHandlers = {
                     if (!openDocumentWins) {
                       resolveReadiness(entry.uri, entry.version);
                     }
+                    // Our own marker for a file that can no longer commit
+                    // (deleted, edited past it, opened): release it.
+                    settleIngest(entry.uri, req.sessionId);
                     return { outcome: 'rejected' as const };
                   }
+
+                  // The stored text is exactly what this entry compiled, so
+                  // its table must win even over a higher-versioned leftover
+                  // (client versions reset to 1 across close/re-push).
+                  const existingTable = yield* Effect.promise(() =>
+                    svc.symbolManager.getSymbolTableForFile(entry.uri),
+                  );
+                  const existingTableVersion =
+                    existingTable?.getMetadata().documentVersion;
+                  const supersede =
+                    markerSession === req.sessionId ||
+                    (existingTableVersion !== undefined &&
+                      existingTableVersion > entry.version);
 
                   const deserializeStart = Date.now();
                   const symbolTable = reconstructCompiledSymbolTable(compiled);
@@ -4752,6 +4938,7 @@ export const workerHandlers = {
                     entry.uri,
                     entry.version,
                     compiled.parserDiagnostics.length > 0,
+                    { supersede },
                   );
                   const mergeMs = Date.now() - mergeStart;
                   getDocumentStateCache().merge(entry.uri, {
@@ -4760,6 +4947,7 @@ export const workerHandlers = {
                     timestamp: Date.now(),
                   });
                   resolveReadiness(entry.uri, entry.version);
+                  settleIngest(entry.uri, req.sessionId);
 
                   yield* Effect.annotateCurrentSpan({
                     'workspace.compile_ms': compiled.metrics.compileMs,
@@ -4789,6 +4977,9 @@ export const workerHandlers = {
 
           for (const failure of pipeline.failures) {
             resolveReadiness(failure.entry.uri, failure.entry.version);
+            // Not committed: the file stays unproven (marker kept) but its
+            // waiters are released now rather than at session close.
+            failIngestSession(req.sessionId, failure.entry.uri);
             yield* Effect.logWarning(
               `[DATA-OWNER] Workspace compilation failed for ${failure.entry.uri}: ` +
                 Cause.pretty(failure.cause),
@@ -4898,6 +5089,9 @@ export const workerHandlers = {
               DocumentLifecycleState.getInstance().markWorkspaceDocument(
                 entry.uri,
               );
+              // The table (if any) predates this text: unproven until the
+              // compile commit for this session lands.
+              markIngestPending(entry.uri, entry.version, req.sessionId);
             }
             const elapsed = Date.now() - startTime;
             yield* Effect.annotateCurrentSpan({
@@ -5318,6 +5512,19 @@ export const workerHandlers = {
                 return 0;
               }
 
+              // The open/changed text is authoritative. Replace (rather than
+              // merge into) a table that is newer by version or that predates
+              // workspace text still waiting for its commit.
+              const existingTable = yield* Effect.promise(() =>
+                svc.symbolManager.getSymbolTableForFile(req.uri),
+              );
+              const existingTableVersion =
+                existingTable?.getMetadata().documentVersion;
+              const supersede =
+                ingestPendingSession(req.uri) !== undefined ||
+                (existingTableVersion !== undefined &&
+                  existingTableVersion > req.version);
+
               const symbolTable = yield* Effect.withSpan(
                 'interactive.compile.deserialize',
                 { attributes: { 'document.uri': req.uri } },
@@ -5335,8 +5542,10 @@ export const workerHandlers = {
                   req.uri,
                   req.version,
                   compiled.parserDiagnostics.length > 0,
+                  { supersede },
                 ),
               );
+              clearIngestPending(req.uri);
 
               const workspaceLoadSessionActive =
                 svc.symbolManager.isWorkspaceLoadSessionActive();
@@ -5590,6 +5799,7 @@ export const dataOwnerWorkerHandlers = {
   DataOwnerQuerySymbolByName: workerHandlers.DataOwnerQuerySymbolByName,
   CheckMemberConflicts: workerHandlers.CheckMemberConflicts,
   FindOccurrenceCandidates: workerHandlers.FindOccurrenceCandidates,
+  FindReferenceOccurrences: workerHandlers.FindReferenceOccurrences,
   ResolveMethodRenameFamily: workerHandlers.ResolveMethodRenameFamily,
   CompileDocument: workerHandlers.CompileDocument,
   DispatchDocumentOpen: workerHandlers.DispatchDocumentOpen,

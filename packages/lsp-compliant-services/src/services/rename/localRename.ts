@@ -14,12 +14,14 @@
 import { getLogger } from '@salesforce/apex-lsp-shared';
 import {
   CompilerService,
+  ErrorType,
   FullSymbolCollectorListener,
   SymbolTable,
   findLocalOccurrences,
   validateRenameName,
 } from '@salesforce/apex-lsp-parser-ast';
 import type { PositionReq, RenameReq } from '../cursor/requestTypes';
+import { offTokenRanges } from './renameTokenOracle';
 import {
   canBeRenamed,
   type WorkspaceEditResult,
@@ -30,9 +32,8 @@ import {
  * Build a rename `WorkspaceEdit` for a LOCAL variable or parameter under the
  * cursor (W-23631077, W-23631080). Unlike find-references / renameField, a local
  * is single-file and lexically scoped, so this does NOT run the workspace-wide
- * two-phase scan (which would surface same-named locals in OTHER files). It
- * parses the cursor file STANDALONE — the same throwaway-SymbolTable parse
- * `scanCandidatesForOccurrences` uses — and delegates the scope-aware,
+ * scan (which would surface same-named locals in OTHER files). It
+ * parses the cursor file STANDALONE into a throwaway SymbolTable and delegates the scope-aware,
  * shadowing-safe occurrence binding to `findLocalOccurrences`.
  *
  * W-23631080 adds validation: after resolving the local, the newName is checked
@@ -67,6 +68,7 @@ export async function resolveLocalRename(
     const compiled = new CompilerService().compile(req.content, uri, listener, {
       collectReferences: true,
       resolveReferences: true,
+      collectTokens: true,
     });
     const table: InstanceType<typeof SymbolTable> =
       compiled?.result instanceof SymbolTable ? compiled.result : t;
@@ -107,6 +109,52 @@ export async function resolveLocalRename(
         error: {
           code: -32602, // InvalidParams
           message: validation.message,
+        },
+      };
+    }
+
+    // W-25371142: a recovered parse can drop usages, producing a partial edit.
+    // Only syntax errors count: a standalone parse routinely carries benign
+    // semantic (unresolved cross-file reference) entries.
+    const syntaxErrors = (compiled?.errors ?? []).filter(
+      (e) => e.type === ErrorType.Syntax,
+    ).length;
+    if (syntaxErrors > 0) {
+      return {
+        error: {
+          code: -32600,
+          message:
+            `Cannot safely rename '${local.declaration.name}': the file has ` +
+            `${syntaxErrors} syntax error(s), so a usage could be missed ` +
+            'and the edit would be partial. Fix the syntax errors and retry.',
+        },
+      };
+    }
+
+    // W-25371142: every edit must land exactly on an identifier token spelling
+    // the name. A reference range that does not (a mis-ranged parser reference)
+    // would overwrite unrelated text, so decline instead.
+    const offToken = offTokenRanges(
+      local.identifierRanges,
+      compiled?.tokens,
+      local.declaration.name,
+    );
+    if (offToken.length > 0) {
+      const at = offToken[0];
+      getLogger().warn(
+        () =>
+          `[RENAME] local '${local.declaration.name}': ${offToken.length} ` +
+          'reference range(s) are not on the identifier token (first at ' +
+          `${at.startLine}:${at.startColumn}); declining`,
+      );
+      return {
+        error: {
+          code: -32600,
+          message:
+            `Cannot safely rename '${local.declaration.name}': a reference at ` +
+            `line ${at.startLine}, column ${at.startColumn + 1} could not be ` +
+            'matched to its identifier token, so renaming could corrupt the ' +
+            'source.',
         },
       };
     }

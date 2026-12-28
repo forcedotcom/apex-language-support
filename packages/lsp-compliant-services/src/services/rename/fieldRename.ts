@@ -43,6 +43,7 @@ import {
   loadReferencedTypesForFile,
 } from '../cursor/crossFileResolution';
 import type { PositionReq, RenameReq } from '../cursor/requestTypes';
+import { offTokenRanges } from './renameTokenOracle';
 import {
   isUserOwnedApexUri,
   type WorkspaceEditResult,
@@ -177,7 +178,11 @@ async function resolveFieldContextForCursor(
   svc: SymbolManagerHost,
   uri: string,
   position: { line: number; character: number },
-): Promise<{ declaringTypeFqn: string; isPrivate: boolean } | null> {
+): Promise<{
+  declaringTypeFqn: string;
+  isPrivate: boolean;
+  declaringTypeExtendable: boolean;
+} | null> {
   try {
     const parserPosition = {
       line: position.line + 1,
@@ -204,7 +209,13 @@ async function resolveFieldContextForCursor(
     const isPrivate =
       visibility === SymbolVisibility.Private ||
       visibility === SymbolVisibility.Default;
-    return { declaringTypeFqn, isPrivate };
+    // Only `virtual`/`abstract` classes (and interfaces) can be extended or
+    // implemented, so only they can have inheritors (W-25371142).
+    const declaringTypeExtendable =
+      !!containingType.modifiers?.isVirtual ||
+      !!containingType.modifiers?.isAbstract ||
+      containingType.kind === SymbolKind.Interface;
+    return { declaringTypeFqn, isPrivate, declaringTypeExtendable };
   } catch {
     return null;
   }
@@ -373,7 +384,7 @@ async function verifyFieldRenameLocally(
  * Build a rename `WorkspaceEdit` for a FIELD or PROPERTY under the cursor
  * (W-23631084). Unlike renameLocal (single-file, lexically scoped), a field is
  * class-scoped and cross-file addressable, so this runs the workspace-wide
- * two-phase scan (coordinator lexical prefilter → per-file standalone parse),
+ * scan (all stored workspace documents → per-file standalone parse),
  * then disambiguates each candidate occurrence by its receiver's declared type
  * so `Acct.total` is renamed while an unrelated `Other.total` is not.
  *
@@ -429,7 +440,11 @@ export async function resolveFieldRename(
       );
       return null;
     }
-    const { declaringTypeFqn: declaringType, isPrivate } = fieldContext;
+    const {
+      declaringTypeFqn: declaringType,
+      isPrivate,
+      declaringTypeExtendable,
+    } = fieldContext;
 
     // Stage 4: validate the newName (same rules as renameLocal). An invalid
     // name is a RenameErrorResult (→ LSP ResponseError), not null. target.kind
@@ -535,26 +550,19 @@ export async function resolveFieldRename(
     }
 
     // Stage 5: obtain the FULL set of stored workspace documents from the data
-    // owner, WITHOUT the raw-text word-boundary prefilter (skipTextFilter: true).
-    // Rename candidate discovery no longer depends on a raw-text regex prefilter
-    // (W-23631084 review, blocking design violation): a `\b<name>\b` false
-    // negative would silently drop a file and dangle a reference after the
-    // declaration renames. Instead we conservatively parse every stored doc —
-    // phase-2 (below) does a standalone parse + parser-owned occurrence
+    // owner. Rename candidate discovery does not depend on any prefilter: a
+    // false negative would silently drop a file and dangle a reference after
+    // the declaration renames. Instead we conservatively parse every stored doc —
+    // the per-candidate stage (below) does a standalone parse + parser-owned occurrence
     // classification per candidate and declines on any unsafe/unprovable
     // reference, so widening the candidate set to "all stored docs" is
-    // correct-by-construction (no regex can drop a file). find-references is
-    // untouched: it omits the flag and keeps its intentional textMentionsSymbol
-    // prefilter. RESIDUAL CAVEAT: only LOADED/stored docs are scanned — a
-    // workspace file the data owner never loaded is out of scope here (a
-    // workspace-load-completeness limit shared with find-references), not a regex
-    // gap. The cursor file is overridden with the live buffer for fidelity below.
+    // correct-by-construction. RESIDUAL CAVEAT: only LOADED/stored docs are
+    // scanned — a workspace file the data owner never loaded is out of scope
+    // here (a workspace-load-completeness limit), not a discovery gap. The
+    // cursor file is overridden with the live buffer for fidelity below.
     let scan: FindOccurrenceCandidatesResult | null | undefined;
     try {
-      scan = await port.findOccurrenceCandidates({
-        symbolName: target.name,
-        skipTextFilter: true,
-      });
+      scan = await port.findOccurrenceCandidates();
     } catch (err) {
       // The full stored-document set could not be obtained (query failure). We
       // cannot verify the workspace is free of references to the field, so we
@@ -567,7 +575,7 @@ export async function resolveFieldRename(
       getLogger().warn(() => `[RENAME] declined field rename — ${message}`);
       return { error: { code: -32600, message } }; // InvalidRequest
     }
-    // An EMPTY stored set is NOT a failure: with skipTextFilter the data owner
+    // An EMPTY stored set is NOT a failure: the data owner
     // returns every stored doc, so empty simply means the store holds no OTHER
     // files. The cursor file's live buffer is always available (req.content) and
     // is scanned unconditionally below (finding #5), so an unopened/unsaved
@@ -577,7 +585,7 @@ export async function resolveFieldRename(
     const rawCandidates = scan?.candidates ?? [];
     let candidates: Array<{ uri: string; content: string }> = rawCandidates;
     if (typeof req.content === 'string') {
-      // Override the cursor file with the live buffer when the prefilter already
+      // Override the cursor file with the live buffer when the data owner already
       // returned it, so we scan the unsaved edits rather than stored text.
       let cursorPresent = false;
       candidates = rawCandidates.map((c) => {
@@ -588,7 +596,7 @@ export async function resolveFieldRename(
         return c;
       });
       // Finding #5 (W-23631086 review): the data owner returns only STORED docs
-      // (now the FULL stored set, since rename skips the text prefilter), so the
+      // (the FULL stored set; rename does no candidate filtering), so the
       // cursor file can still be ABSENT — an unsaved/newly-modified buffer the
       // data owner has never stored. If we don't scan it, its occurrences are
       // silently missed while the declaration renames → a dangling partial edit.
@@ -600,7 +608,7 @@ export async function resolveFieldRename(
       }
     }
 
-    // Stage 6: phase-2 standalone parse + receiver-type disambiguation per
+    // Stage 6: per-candidate standalone parse + receiver-type disambiguation per
     // candidate file.
     // NOTE (Finding #6, W-23631086 review): the reviewer asked for cooperative
     // cancellation between candidate files. There is no CancellationToken in
@@ -634,7 +642,11 @@ export async function resolveFieldRename(
           candidate.content,
           candidate.uri,
           listener,
-          { collectReferences: true, resolveReferences: true },
+          {
+            collectReferences: true,
+            resolveReferences: true,
+            collectTokens: true,
+          },
         );
 
         // Finding #2 (W-23631086 re-review): CompilerService.compile RECOVERS
@@ -662,7 +674,7 @@ export async function resolveFieldRename(
         ) {
           // A broken parse only endangers THIS rename if the candidate could
           // actually reference the field. Since renameField now scans EVERY
-          // stored doc (no raw-text prefilter, W-23631084 review), an
+          // stored doc (no candidate filtering, W-23631084 review), an
           // unconditional decline here would let one unparseable file ANYWHERE
           // in the workspace block every field rename. A field reference always
           // emits an identifier token equal to the field name, so if the LEXER
@@ -698,8 +710,26 @@ export async function resolveFieldRename(
           candidate.uri,
           target,
           declaringType,
+          declaringTypeExtendable,
+        );
+        // W-25371142 defence in depth: an edit range that is not exactly a
+        // lexer token spelling the field would overwrite unrelated text (a
+        // mis-ranged parser reference). Decline rather than emit it.
+        const offToken = new Set(
+          offTokenRanges(
+            occurrences.map((o) => o.identifierRange),
+            compiled.tokens,
+            target.name,
+          ),
         );
         for (const occ of occurrences) {
+          if (offToken.has(occ.identifierRange)) {
+            unsafeOccurrences.push({
+              uri: candidate.uri,
+              reason: `edit-range-off-token:${occ.identifierRange.startLine}:${occ.identifierRange.startColumn}`,
+            });
+            continue;
+          }
           allOccurrences.push({ uri: occ.uri, range: occ.identifierRange });
         }
         totalSkipped += skipped.length;

@@ -67,6 +67,10 @@ import {
   shutdownExtensionTracing,
 } from './observability/extensionTracing';
 import { createVsCodeCodeLensCallbackRegistry } from './codeLensCommandHandlers';
+import {
+  getOrgSObjectDocumentStore,
+  registerOrgSObjectDocumentStore,
+} from './services/org-sobject-document-store';
 
 /**
  * Wrapper function for restart that matches the expected signature
@@ -119,6 +123,7 @@ async function activateExtension(
   const codeLens = createVsCodeCodeLensCallbackRegistry();
   // Initialize simple extension logging
   initializeExtensionLogging(context);
+  registerOrgSObjectDocumentStore(context);
 
   const extensionMode =
     context.extensionMode === vscode.ExtensionMode.Development
@@ -266,5 +271,6 @@ async function activateExtension(
 export async function deactivate(): Promise<void> {
   logToOutputChannel('Deactivating Apex Language Server extension', 'info');
   await stopLanguageServer();
+  getOrgSObjectDocumentStore().clear();
   await shutdownExtensionTracing();
 }

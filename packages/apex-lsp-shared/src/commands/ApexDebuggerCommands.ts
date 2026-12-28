@@ -18,7 +18,10 @@ export const APEX_LANGUAGE_SERVER_COMMANDS = {
 } as const;
 
 /** Registered schemes accepted by {@link APEX_LANGUAGE_SERVER_COMMANDS.evictUriScheme}. */
-export const EVICTABLE_URI_SCHEMES = ['sf-org-metadata'] as const;
+export const EVICTABLE_URI_SCHEMES = [
+  'sf-org-metadata',
+  'apex-org-artifact',
+] as const;
 
 export type EvictableUriScheme = (typeof EVICTABLE_URI_SCHEMES)[number];
 

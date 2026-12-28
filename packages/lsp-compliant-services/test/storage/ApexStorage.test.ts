@@ -60,3 +60,42 @@ describe('ApexStorage.getAllDocumentContents', () => {
     expect(await storage.getAllDocumentContents()).toEqual([]);
   });
 });
+
+describe('ApexStorage.getAllDocumentVersions', () => {
+  let storage: ApexStorage;
+
+  beforeEach(async () => {
+    storage = ApexStorage.getInstance();
+    for (const { uri } of await storage.getAllDocumentVersions()) {
+      await storage.deleteDocument(uri);
+    }
+  });
+
+  it('returns the uri and version of every stored document without content', async () => {
+    await storage.setDocument(
+      'file:///A.cls',
+      TextDocument.create('file:///A.cls', 'apex', 3, 'class A {}'),
+    );
+    await storage.setDocument(
+      'file:///B.cls',
+      TextDocument.create('file:///B.cls', 'apex', 7, 'class B {}'),
+    );
+
+    const all = await storage.getAllDocumentVersions();
+
+    expect(all.sort((a, b) => a.uri.localeCompare(b.uri))).toEqual([
+      { uri: 'file:///A.cls', version: 3 },
+      { uri: 'file:///B.cls', version: 7 },
+    ]);
+  });
+
+  it('omits deleted documents', async () => {
+    await storage.setDocument(
+      'file:///A.cls',
+      doc('file:///A.cls', 'class A {}'),
+    );
+    await storage.deleteDocument('file:///A.cls');
+
+    expect(await storage.getAllDocumentVersions()).toEqual([]);
+  });
+});

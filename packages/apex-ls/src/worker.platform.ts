@@ -543,7 +543,6 @@ export {
   recompileCursorFileAtFullDetail,
   loadDependentsForReferences,
   resolveMissingNamesViaDataOwner,
-  scanCandidatesForOccurrences,
   targetSymbolForCursor,
   declarationLocationForCursor,
   resolveOccurrencesForCursor,

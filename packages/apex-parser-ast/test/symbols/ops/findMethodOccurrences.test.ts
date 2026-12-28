@@ -681,4 +681,48 @@ describe('findMethodOccurrences', () => {
       ).toBe(true);
     });
   });
+
+  describe('isolated declaring type (W-25371142 gap #10)', () => {
+    // `Other` lives in another file; its `ping()` is a different method that
+    // shares the target's spelling.
+    const src = `public class Svc {
+    public void ping() {}
+    public void run() {
+        Other.Thing o = new Other.Thing();
+        o.ping();
+        ping();
+    }
+}`;
+    const uri = 'file:///t/Svc.cls';
+    const target = { name: 'ping', kind: 'method' as const, signature: [] };
+
+    it('skips a cross-file receiver when the declaring type is isolated', () => {
+      const result = findMethodOccurrences(
+        parseSource(src, uri),
+        uri,
+        target,
+        'Svc',
+        { declaringTypeIsolated: true },
+      );
+      expect(result.unsafe).toEqual([]);
+      expect(result.skipped.map((s) => s.reason)).toEqual([
+        expect.stringContaining(
+          'receiver-type-mismatch-isolated-declaring-type',
+        ),
+      ]);
+      // the bare `ping()` (implicit this) is still the target
+      expect(result.occurrences).toHaveLength(1);
+    });
+
+    it('declines the same receiver when the declaring type may have a family', () => {
+      const result = findMethodOccurrences(
+        parseSource(src, uri),
+        uri,
+        target,
+        'Svc',
+      );
+      expect(result.unsafe).toHaveLength(1);
+      expect(result.unsafe[0].reason).toContain('receiver-subtype-unprovable');
+    });
+  });
 });

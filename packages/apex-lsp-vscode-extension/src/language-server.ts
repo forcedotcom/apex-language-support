@@ -74,6 +74,7 @@ import {
   type WorkspaceFileSyncMiddleware,
 } from './workspaceFileSync';
 import { watchDefaultOrgChange } from './services/default-org-change-watcher';
+import { getOrgSObjectDocumentStore } from './services/org-sobject-document-store';
 
 export { detectEnvironment };
 
@@ -305,7 +306,11 @@ export const completeClientStart = async (
     if (state.workspaceLoadScope) {
       await Effect.runPromise(
         watchDefaultOrgChange(() =>
-          state.core.evictUriScheme('sf-org-metadata'),
+          Promise.all([
+            state.core.evictUriScheme('sf-org-metadata'),
+            state.core.evictUriScheme('apex-org-artifact'),
+            Promise.resolve(getOrgSObjectDocumentStore().clear()),
+          ]).then(() => undefined),
         ).pipe(Effect.forkIn(state.workspaceLoadScope)),
       );
     }

@@ -2069,6 +2069,7 @@ describe('worker.platform.shared', () => {
       getAllSymbols: () => [],
       getAllReferences: () => [],
       getAllHierarchicalReferences: () => [],
+      getOccurrenceReferences: () => [],
       getMetadata: () => ({}),
       getFileUri: () => 'file:///Broken.cls',
       getDetailLevel: () => 'full',
@@ -2086,6 +2087,47 @@ describe('worker.platform.shared', () => {
     ).resolves.toBe(false);
   });
 
+  it('carries occurrence references on a private-level write-back', async () => {
+    const uri = 'file:///Caller.cls';
+    const source = [
+      'public class Caller {',
+      '  public void run() {',
+      '    Target.compute(1);',
+      '  }',
+      '}',
+    ].join('\n');
+    const table = new CompilerService().compileLayered(
+      source,
+      uri,
+      ['public-api', 'protected', 'private'],
+      undefined,
+      { collectReferences: true, resolveReferences: true },
+    ).result as SymbolTable;
+    const expected = table.getOccurrenceReferences();
+    expect(expected.map((r) => r.name)).toContain('compute');
+
+    const assistance = vi.fn(async () => ({ accepted: true }));
+    setAssistanceTransport(assistance);
+    const svc = {
+      symbolManager: { getSymbolTableForFile: async () => table },
+    } as unknown as Parameters<typeof writeBackEnrichedSymbols>[0];
+
+    await Effect.runPromise(writeBackEnrichedSymbols(svc, uri, 1, 'private'));
+
+    const [method, params] = assistance.mock.calls[0] as unknown as [
+      string,
+      { enrichedSymbolTable: Record<string, unknown> },
+    ];
+    expect(method).toBe('dataOwner:UpdateSymbolSubset');
+    const restored = SymbolTable.fromSerializedData(
+      params.enrichedSymbolTable as never,
+    );
+    expect(restored.getOccurrenceReferences()).toHaveLength(expected.length);
+    expect(restored.getAllReferences()).toHaveLength(
+      table.getAllReferences().length,
+    );
+  });
+
   it('rejects write-back when the table did not achieve the claimed detail', async () => {
     const assistance = vi.fn(async () => ({ accepted: true }));
     setAssistanceTransport(assistance);
@@ -2093,6 +2135,7 @@ describe('worker.platform.shared', () => {
       getAllSymbols: () => [],
       getAllReferences: () => [],
       getAllHierarchicalReferences: () => [],
+      getOccurrenceReferences: () => [],
       getMetadata: () => ({}),
       getFileUri: () => 'file:///Partial.cls',
       getDetailLevel: () => 'public-api',

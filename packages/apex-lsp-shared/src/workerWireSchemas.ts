@@ -589,9 +589,8 @@ export class DispatchDocumentChange extends Schema.TaggedClass<DispatchDocumentC
     // Full document text after the change. The LS negotiates full-text sync
     // (TextDocumentSyncKind.Full), so each change carries the entire updated
     // document. The data-owner stores this as the file's authoritative text
-    // (used by e.g. the find-references lexical prefilter); storing a blank
-    // placeholder here silently drops the file out of any text-based scan
-    // until the next full workspace ingest (W-23272674).
+    // (served to rename candidate discovery); storing a blank
+    // placeholder here silently drops the file out of that scan until the next full workspace ingest (W-23272674).
     content: Schema.String,
     sessionEpoch: Schema.optional(Schema.Number),
     /** W3C traceparent for distributed tracing (optional) */
@@ -790,6 +789,26 @@ export class DispatchCodeAction extends Schema.TaggedClass<DispatchCodeAction>()
   static readonly failure = DispatchError;
 }
 
+/**
+ * Why the coordinator knew the workspace could be missing files when it
+ * dispatched find-references (its view of load, ingestion and the bounded
+ * wait). The data owner cannot see this, so a result that is otherwise clean
+ * is still classified partial when any reason is present.
+ */
+export const WORKSPACE_INCOMPLETE_REASONS = [
+  'not-loaded',
+  'load-in-flight',
+  'load-failed',
+  'ingestion-pending',
+  'ingestion-failed',
+  'wait-timeout',
+  'wait-skipped',
+  'wait-cancelled',
+] as const;
+
+export type WorkspaceIncompleteReason =
+  (typeof WORKSPACE_INCOMPLETE_REASONS)[number];
+
 export class DispatchReferences extends Schema.TaggedClass<DispatchReferences>()(
   'DispatchReferences',
   {
@@ -805,6 +824,13 @@ export class DispatchReferences extends Schema.TaggedClass<DispatchReferences>()
     // Without it the pool worker's storage misses and find-references returns
     // [] for every cursor — including cross-file usages.
     content: Schema.optional(Schema.String),
+    /**
+     * Coordinator snapshot taken after its bounded workspace-load wait and
+     * before queueing. Absent (direct dispatch) means no coordinator signal.
+     */
+    workspaceIncompleteReasons: Schema.optional(
+      Schema.Array(Schema.Literals(WORKSPACE_INCOMPLETE_REASONS)),
+    ),
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),
   },
@@ -1081,29 +1107,17 @@ export class ResolveDependentUris extends Schema.TaggedClass<ResolveDependentUri
 }
 
 // ---------------------------------------------------------------------------
-// FindOccurrenceCandidates — find-references rebuild asks the data-owner to
-// lexically scan all stored workspace documents for files whose text mentions
-// `symbolName` (matched on word boundaries), returning candidate
-// {uri, content} pairs. This is phase-1 of find-references: a cheap textual
-// pre-filter that narrows the set of files worth parsing before the precise
-// symbol-resolution pass runs.
-//
-// `skipTextFilter` OPTS OUT of that raw-text word-boundary prefilter and returns
-// ALL stored documents. renameField sets this true: for the correctness-critical
-// rename path, candidate discovery must NOT depend on a raw-text regex prefilter
-// (a false negative would silently drop a file and leave a dangling reference
-// after the declaration renames). Phase-2 parses every returned document and
-// declines on any unprovable reference, so widening to "all stored docs" is
-// correct-by-construction. Default (undefined/false) preserves the existing
-// filtered behavior for find-references, which intentionally keeps the prefilter.
+// FindOccurrenceCandidates — rename asks the data-owner for ALL stored
+// workspace documents as candidate {uri, content} pairs. Candidate discovery
+// for the correctness-critical rename path must not depend on any prefilter (a
+// false negative would silently drop a file and leave a dangling reference
+// after the declaration renames), so every stored document is returned and the
+// caller parses each one, declining on any unprovable reference.
 // ---------------------------------------------------------------------------
 
 export class FindOccurrenceCandidates extends Schema.TaggedClass<FindOccurrenceCandidates>()(
   'FindOccurrenceCandidates',
-  {
-    symbolName: Schema.String,
-    skipTextFilter: Schema.optional(Schema.Boolean),
-  },
+  {},
 ) {
   static readonly success = Schema.Struct({
     candidates: Schema.Array(
@@ -1112,6 +1126,65 @@ export class FindOccurrenceCandidates extends Schema.TaggedClass<FindOccurrenceC
   });
   static readonly failure = Schema.Struct({
     _tag: Schema.Literal('FindOccurrenceCandidatesError'),
+    message: Schema.String,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// FindReferenceOccurrences — find-references asks the data-owner for the
+// identifier ranges of genuine references to a target symbol in every stored
+// workspace document. The data owner already holds a parser-built symbol table
+// (with collected references) per document, so occurrences are read from those
+// tables: no source text crosses the wire and nothing is re-parsed. Documents
+// whose table is missing or stale (an edit not yet reflected) are awaited up to
+// `readinessBudgetMs`; any still unready are counted in `incompleteCount` (with a
+// capped sample of URIs) so the caller can mark the result partial rather than
+// invent state.
+// ---------------------------------------------------------------------------
+
+/** Max URIs of unready documents carried back as a diagnostic sample. */
+export const INCOMPLETE_URI_SAMPLE_LIMIT = 10;
+
+/** The capped diagnostic sample of unready document URIs sent on the wire. */
+export const sampleIncompleteUris = (uris: ReadonlyArray<string>): string[] =>
+  uris.slice(0, INCOMPLETE_URI_SAMPLE_LIMIT);
+
+export class FindReferenceOccurrences extends Schema.TaggedClass<FindReferenceOccurrences>()(
+  'FindReferenceOccurrences',
+  {
+    symbolName: Schema.String,
+    symbolKind: Schema.optional(Schema.String),
+    /** Documents the caller already scanned locally (e.g. the cursor file). */
+    excludeUris: Schema.Array(Schema.String),
+    /** Max time to wait for stale/missing tables to become current. */
+    readinessBudgetMs: Schema.optional(Schema.Number),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
+  },
+) {
+  static readonly success = Schema.Struct({
+    occurrences: Schema.Array(
+      Schema.Struct({
+        uri: Schema.String,
+        identifierRange: Schema.Struct({
+          startLine: Schema.Number,
+          startColumn: Schema.Number,
+          endLine: Schema.Number,
+          endColumn: Schema.Number,
+        }),
+      }),
+    ),
+    /** Documents whose table was not current when the budget ran out. */
+    incompleteCount: Schema.Number,
+    /** At most {@link INCOMPLETE_URI_SAMPLE_LIMIT} of those URIs, for logs. */
+    incompleteSampleUris: Schema.Array(Schema.String),
+    documentCount: Schema.Number,
+    scannedTableCount: Schema.Number,
+    degradedTableCount: Schema.Number,
+    workspaceLoadActive: Schema.Boolean,
+  });
+  static readonly failure = Schema.Struct({
+    _tag: Schema.Literal('FindReferenceOccurrencesError'),
     message: Schema.String,
   });
 }
@@ -1406,6 +1479,7 @@ export const DataOwnerTags = [
   'ResolveDependentUris',
   'CheckMemberConflicts',
   'FindOccurrenceCandidates',
+  'FindReferenceOccurrences',
   'ResolveMethodRenameFamily',
   'WorkspaceBatchIngest',
   'WorkspaceBatchCompileOnDataOwner',
@@ -1497,6 +1571,7 @@ export type DataOwnerRequest =
   | ResolveDependentUris
   | CheckMemberConflicts
   | FindOccurrenceCandidates
+  | FindReferenceOccurrences
   | ResolveMethodRenameFamily
   | WorkspaceBatchIngest
   | WorkspaceBatchCompileOnDataOwner
