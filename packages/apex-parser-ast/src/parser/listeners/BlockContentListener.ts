@@ -425,7 +425,11 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
       const receiver = this.createExpressionNode(
         receiverName,
         receiverLocation,
-        ReferenceContext.VARIABLE_USAGE,
+        // A direct receiver can be an identifier, a type, `this`, or `super`.
+        // Keep it ambiguous so normal type/class references at the same
+        // location remain available to the resolver rather than incorrectly
+        // asserting a lexical variable use.
+        ReferenceContext.CHAIN_STEP,
       );
       const member = this.createExpressionNode(
         memberName,

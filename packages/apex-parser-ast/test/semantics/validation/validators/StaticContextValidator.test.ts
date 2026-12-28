@@ -303,6 +303,46 @@ describe('StaticContextValidator', () => {
     expect(nonStaticVarErrors).toHaveLength(0);
   });
 
+  it('does not validate a chain and its compatibility field reference separately', async () => {
+    const sourceCode = `
+      public class TestClass {
+        Integer instanceValue;
+        static void readValue() {
+          Integer value = this.instanceValue;
+        }
+      }
+    `;
+    const { symbolTable, options } = await compileSourceLayeredWithOptions(
+      sourceCode,
+      'file:///test/TestClass.cls',
+      symbolManager,
+      compilerService,
+      {
+        tier: ValidationTier.THOROUGH,
+        allowArtifactLoading: false,
+      },
+    );
+
+    await Effect.runPromise(
+      symbolManager.resolveCrossFileReferencesForFile(
+        symbolTable.getFileUri() || '',
+      ),
+    );
+
+    const result = await runValidator(
+      StaticContextValidator.validate(symbolTable, options),
+      symbolManager,
+    );
+
+    expect(
+      result.errors.filter(
+        (error) =>
+          error.code === ErrorCodes.INVALID_NON_STATIC_VARIABLE_CONTEXT &&
+          error.message.includes('instanceValue'),
+      ),
+    ).toHaveLength(0);
+  });
+
   it('should NOT report INVALID_NON_STATIC_VARIABLE_CONTEXT for address.street', async () => {
     const testSource = loadFixture('geocoding', 'GeocodingServiceTest.cls');
 

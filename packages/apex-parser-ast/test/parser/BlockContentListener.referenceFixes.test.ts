@@ -7,7 +7,9 @@
  */
 
 import { CompilerService } from '../../src/parser/compilerService';
+import { BlockContentListener } from '../../src/parser/listeners/BlockContentListener';
 import { ReferenceContext } from '../../src/types/symbolReference';
+import { SymbolTable } from '../../src/types/symbol';
 import { enableConsoleLogging, setLogLevel } from '@salesforce/apex-lsp-shared';
 
 /**
@@ -130,6 +132,65 @@ describe('BlockContentListener reference fixes', () => {
       );
 
       expect(helperVarUsages).toHaveLength(0);
+    });
+
+    it('preserves direct-receiver chain contexts', () => {
+      const sourceCode = `
+        public class TestClass {
+          static Integer staticValue;
+          Integer value;
+          class Parent { Integer parentValue; }
+          class Child extends Parent {
+            Integer childValue;
+            void m(TestClass receiver) {
+              Integer a = TestClass.staticValue;
+              Integer b = receiver.value;
+              Integer c = this.childValue;
+              Integer d = super.parentValue;
+            }
+          }
+        }
+      `;
+
+      const symbolTable = new SymbolTable();
+      const result = compilerService.compile(
+        sourceCode,
+        'Test.cls',
+        new BlockContentListener(symbolTable),
+        { collectReferences: true, resolveReferences: true },
+      );
+      expect(result.errors).toEqual([]);
+      const references = symbolTable.getAllReferences();
+      const findChains = (name: string) =>
+        references.filter(
+          (reference) =>
+            reference.name === name && reference.chainNodes?.length === 2,
+        );
+
+      expect(
+        findChains('TestClass.staticValue').every(
+          (chain) =>
+            chain.chainNodes?.[0].context === ReferenceContext.CHAIN_STEP,
+        ),
+      ).toBe(true);
+      expect(
+        findChains('receiver.value').every(
+          (chain) =>
+            chain.chainNodes?.[0].context === ReferenceContext.CHAIN_STEP,
+        ),
+      ).toBe(true);
+      expect(
+        findChains('this.childValue').every(
+          (chain) =>
+            chain.chainNodes?.[0].context === ReferenceContext.CHAIN_STEP,
+        ),
+      ).toBe(true);
+      expect(
+        findChains('super.parentValue').every(
+          (chain) =>
+            chain.chainNodes?.[0].context === ReferenceContext.CHAIN_STEP,
+        ),
+      ).toBe(true);
     });
   });
 
