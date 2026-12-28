@@ -12,7 +12,7 @@
  *
  *   - A close ends the editor session, not the file: a workspace document keeps
  *     its stored text on the data owner, so stored-document scans
- *     (FindOccurrenceCandidates → rename / find-references) still see it.
+ *     (FindOccurrenceCandidates → rename) still see it.
  *     In-memory-only buffers (untitled:) are dropped.
  *   - A change queued before a close cannot resurrect the URI afterwards:
  *     the debounced change is cancelled, and a change already in flight is
@@ -99,7 +99,6 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
   ): Promise<string | undefined> => {
     const res = (await dispatcher.queryDataOwner('FindOccurrenceCandidates', {
       symbolName,
-      skipTextFilter: true,
     })) as { candidates: Array<{ uri: string; content: string }> };
     return res.candidates.find((c) => c.uri === uri)?.content;
   };
@@ -196,12 +195,6 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
 
     // The stored text survives the close (old behaviour: deleted).
     expect(await storedContent(uri, 'KeptTarget')).toBe(src);
-    // Without the raw-text-skip flag too (find-references prefilter path).
-    const prefiltered = (await dispatcher.queryDataOwner(
-      'FindOccurrenceCandidates',
-      { symbolName: 'KeptTarget' },
-    )) as { candidates: Array<{ uri: string }> };
-    expect(prefiltered.candidates.map((c) => c.uri)).toContain(uri);
   }, 60_000);
 
   it('drops an untitled (in-memory-only) buffer on close', async () => {
@@ -397,6 +390,153 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     expect(compiled.compiledCount).toBe(1);
     expect(await storedContent(uri, 'Discarded')).toBe(disk);
     expect(await ownerVersion(uri)).toBe(1);
+    // The table must follow the stored text, not just the stored version.
+    const table = await tableOf(uri);
+    expect(table?.metadata.documentVersion).toBe(1);
+    const names = table?.symbols.map((symbol) => symbol.name) ?? [];
+    expect(names).toContain('onDisk');
+    expect(names).not.toContain('unsaved');
+  }, 60_000);
+
+  const tableOf = async (uri: string) => {
+    const res = (await dispatcher.queryDataOwner('QuerySymbolSubset', {
+      uris: [uri],
+      includeEntries: true,
+    })) as {
+      entries: Record<
+        string,
+        {
+          metadata: { documentVersion?: number };
+          symbols: Array<{ name: string }>;
+        } | null
+      >;
+    };
+    return res.entries[uri];
+  };
+
+  const occurrenceLines = async (
+    uri: string,
+    symbolName: string,
+    readinessBudgetMs = 2000,
+  ) => {
+    const res = (await dispatcher.queryDataOwner('FindReferenceOccurrences', {
+      symbolName,
+      symbolKind: 'method',
+      excludeUris: [],
+      readinessBudgetMs,
+    })) as {
+      occurrences: Array<{
+        uri: string;
+        identifierRange: { startLine: number };
+      }>;
+      incompleteCount: number;
+    };
+    return {
+      incompleteCount: res.incompleteCount,
+      lines: res.occurrences
+        .filter((o) => o.uri === uri)
+        .map((o) => o.identifierRange.startLine)
+        .sort((a, b) => a - b),
+    };
+  };
+
+  const callerSource = (callLine: number) =>
+    [
+      'public class RefReset {',
+      ...Array.from({ length: callLine - 2 }, () => '  // pad'),
+      '  public void run() { Target.compute(); }',
+      '}',
+    ].join('\n');
+
+  it('a re-push after close serves the on-disk call sites, not the discarded edit (version reset)', async () => {
+    const uri = 'file:///lifecycle/RefReset.cls';
+    const disk = callerSource(2);
+    const unsaved = callerSource(5);
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, disk)) as never,
+    );
+    await dispatcher.dispatch(
+      'documentChange',
+      withDocumentSessionEpoch(docEvent(uri, 2, unsaved)) as never,
+    );
+    const edited = await occurrenceLines(uri, 'compute');
+    expect(edited.incompleteCount).toBe(0);
+    expect(edited.lines).toHaveLength(1);
+
+    await closeLikeTheServer(uri);
+    const compiled = await ingestFromDisk(uri, disk, 'ref-reset-session');
+    expect(compiled.compiledCount).toBe(1);
+
+    // The committed table must be the v1 disk table (the v2 table must not
+    // survive a commit that reports `compiled`)...
+    const table = await tableOf(uri);
+    expect(table?.metadata.documentVersion).toBe(1);
+    // ...and find-references must read the disk ranges.
+    const after = await occurrenceLines(uri, 'compute');
+    expect(after.incompleteCount).toBe(0);
+    expect(after.lines).toHaveLength(1);
+    expect(after.lines[0]).toBeLessThan(edited.lines[0]!);
+  }, 60_000);
+
+  it('an edited, saved and closed file re-pushed at v1 is complete, not pending (false-positive guard)', async () => {
+    const uri = 'file:///lifecycle/RefSaved.cls';
+    const original = callerSource(2).replace('RefReset', 'RefSaved');
+    const saved = callerSource(5).replace('RefReset', 'RefSaved');
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, original)) as never,
+    );
+    await dispatcher.dispatch(
+      'documentChange',
+      withDocumentSessionEpoch(docEvent(uri, 2, saved)) as never,
+    );
+    await dispatcher.dispatch(
+      'documentSave',
+      withDocumentSessionEpoch(docEvent(uri, 2, saved)) as never,
+    );
+    await closeLikeTheServer(uri);
+    await ingestFromDisk(uri, saved, 'ref-saved-session');
+
+    const after = await occurrenceLines(uri, 'compute');
+    expect(after.incompleteCount).toBe(0);
+    expect(after.lines).toHaveLength(1);
+    // The call sits on line 5 of the saved text (line 2 of the original).
+    expect(after.lines[0]).toBeGreaterThan(3);
+  }, 60_000);
+
+  it('an older ingest session cannot commit over a newer session that re-stored the file', async () => {
+    const uri = 'file:///lifecycle/TwoSessions.cls';
+    const older = callerSource(2).replace('RefReset', 'TwoSessions');
+    const newer = callerSource(5).replace('RefReset', 'TwoSessions');
+    const entry = (content: string) => ({
+      uri,
+      content,
+      languageId: 'apex',
+      version: 1,
+      sessionEpoch:
+        DocumentLifecycleState.getInstance().currentSessionEpoch(uri),
+    });
+    const ingest = dispatcher.createBatchIngestionDispatcher();
+    const compile = dispatcher.createDataOwnerCompileDispatcher();
+    await ingest('two-sessions-a', [entry(older)]);
+    await ingest('two-sessions-b', [entry(newer)]);
+
+    const stale = await compile({
+      sessionId: 'two-sessions-a',
+      entries: [entry(older)],
+    });
+    expect(stale.compiledCount).toBe(0);
+    expect(await storedContent(uri, 'TwoSessions')).toBe(newer);
+
+    const fresh = await compile({
+      sessionId: 'two-sessions-b',
+      entries: [entry(newer)],
+    });
+    expect(fresh.compiledCount).toBe(1);
+    const after = await occurrenceLines(uri, 'compute');
+    expect(after.incompleteCount).toBe(0);
+    expect(after.lines[0]).toBeGreaterThan(3);
   }, 60_000);
 
   it('a re-push that overtakes its in-flight close still reverts to disk', async () => {

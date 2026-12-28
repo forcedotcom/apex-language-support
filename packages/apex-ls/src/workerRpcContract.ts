@@ -33,6 +33,7 @@ import {
   DataOwnerQuerySymbolByName,
   CheckMemberConflicts,
   FindOccurrenceCandidates,
+  FindReferenceOccurrences,
   ResolveMethodRenameFamily,
   CompileDocument,
   ResourceLoaderGetSymbolTable,
@@ -230,6 +231,15 @@ export const FindOccurrenceCandidatesRpc = Rpc.make(
     payload: FindOccurrenceCandidates,
     success: FindOccurrenceCandidates.success,
     error: FindOccurrenceCandidates.failure,
+  },
+);
+
+export const FindReferenceOccurrencesRpc = Rpc.make(
+  'FindReferenceOccurrences',
+  {
+    payload: FindReferenceOccurrences,
+    success: FindReferenceOccurrences.success,
+    error: FindReferenceOccurrences.failure,
   },
 );
 
@@ -454,6 +464,7 @@ export const DataOwnerWorkerRpcGroup = RpcGroup.make(
   DataOwnerQuerySymbolByNameRpc,
   CheckMemberConflictsRpc,
   FindOccurrenceCandidatesRpc,
+  FindReferenceOccurrencesRpc,
   ResolveMethodRenameFamilyRpc,
   CompileDocumentRpc,
   DispatchDocumentOpenRpc,
@@ -508,6 +519,7 @@ export const WorkerRpcGroup = RpcGroup.make(
   DataOwnerQuerySymbolByNameRpc,
   CheckMemberConflictsRpc,
   FindOccurrenceCandidatesRpc,
+  FindReferenceOccurrencesRpc,
   ResolveMethodRenameFamilyRpc,
   CompileDocumentRpc,
   ResourceLoaderGetSymbolTableRpc,

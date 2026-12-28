@@ -8,7 +8,10 @@
 
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
-import { OrgMetadataCatalog } from '@salesforce/vscode-services/v2';
+import {
+  NoTargetOrgConfiguredError,
+  OrgMetadataCatalog,
+} from '@salesforce/vscode-services/v2';
 import { OrgMetadataCatalogAdapter } from '../../src/services/org-metadata-catalog-adapter';
 
 const documentUri = (value: string) => ({ toString: () => value });
@@ -284,6 +287,97 @@ describe('OrgMetadataCatalogAdapter', () => {
     expect(find).toHaveBeenCalledOnce();
   });
 
+  it('returns a describe-only standard sObject when no CustomObject component exists', async () => {
+    const find = vi.fn(() =>
+      Effect.succeed([
+        {
+          _tag: 'not-found' as const,
+          reference: {
+            type: 'CustomObject',
+            fullName: 'ContentDocumentLink',
+          },
+          resultKind: 'component' as const,
+        },
+        {
+          _tag: 'sobject' as const,
+          reference: {
+            type: 'CustomObject',
+            fullName: 'ContentDocumentLink',
+          },
+          description: {
+            name: 'ContentDocumentLink',
+            label: 'Content Document Link',
+            custom: false,
+            queryable: true,
+            fields: [],
+            orgId: '00D000000000001',
+            observedAt: '2026-12-16T00:00:00.000Z',
+            provenance: 'rest-api' as const,
+          },
+        },
+      ]),
+    );
+    const api = {
+      v2: {
+        services: {
+          prebuiltServicesDependencies: Context.make(OrgMetadataCatalog, {
+            find,
+            getChildren: () => Effect.succeed([]),
+          }),
+          OrgMetadataCatalog,
+        },
+      },
+    };
+    const adapter = new OrgMetadataCatalogAdapter({
+      getServicesApi: () => Effect.succeed(api),
+    });
+
+    await expect(
+      Effect.runPromise(
+        adapter.search({ kind: 'sobject', name: 'ContentDocumentLink' }),
+      ),
+    ).resolves.toEqual({
+      kind: 'sobject-describe',
+      artifact: {
+        identifierType: 'sobject',
+        name: 'ContentDocumentLink',
+        describe: {
+          name: 'ContentDocumentLink',
+          label: 'Content Document Link',
+          labelPlural: 'Content Document Link',
+          custom: false,
+          queryable: true,
+          definitionTarget: {
+            uri: 'apex-org-artifact:/sobject/contentdocumentlink.sobject.json',
+            range: {
+              start: { line: 2, character: 11 },
+              end: { line: 2, character: 30 },
+            },
+          },
+          fields: [],
+        },
+      },
+    });
+    await expect(
+      adapter.resolveWorkspace([
+        { name: 'ContentDocumentLink', identifierType: 'sobject' },
+      ]),
+    ).resolves.toEqual(
+      new Map([
+        [
+          'sobject:contentdocumentlink',
+          {
+            kind: 'sobject',
+            artifact: expect.objectContaining({
+              identifierType: 'sobject',
+              name: 'ContentDocumentLink',
+            }),
+          },
+        ],
+      ]),
+    );
+  });
+
   it('coalesces concurrent catalog reads for the same sObject', async () => {
     let resolveFind: (
       results: readonly {
@@ -357,6 +451,45 @@ describe('OrgMetadataCatalogAdapter', () => {
       getServicesApi: () => Effect.succeed(api),
     });
 
+    await expect(
+      Effect.runPromise(
+        adapter.search({ kind: 'sobject', name: 'Property__c' }),
+      ),
+    ).resolves.toEqual({
+      kind: 'not-found',
+      artifactKind: 'sobject',
+      name: 'Property__c',
+    });
+  });
+
+  it('propagates NoTargetOrgConfiguredError from workspace resolution and keeps search not-found', async () => {
+    const api = {
+      v2: {
+        services: {
+          prebuiltServicesDependencies: Context.make(OrgMetadataCatalog, {
+            find: () =>
+              Effect.fail(
+                new NoTargetOrgConfiguredError({
+                  message: 'No target org configured',
+                }),
+              ),
+            getChildren: () => Effect.succeed([]),
+          }),
+          OrgMetadataCatalog,
+        },
+      },
+    };
+    const adapter = new OrgMetadataCatalogAdapter({
+      getServicesApi: () => Effect.succeed(api),
+    });
+
+    await expect(
+      adapter.resolveWorkspace([
+        { name: 'Property__c', identifierType: 'sobject' },
+      ]),
+    ).rejects.toEqual(
+      expect.objectContaining({ _tag: 'NoTargetOrgConfiguredError' }),
+    );
     await expect(
       Effect.runPromise(
         adapter.search({ kind: 'sobject', name: 'Property__c' }),

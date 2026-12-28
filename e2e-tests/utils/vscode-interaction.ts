@@ -316,6 +316,123 @@ export const waitForWorkspaceIngestion = async (
 };
 
 /**
+ * Run `trigger` and wait for the workspace load it causes to finish.
+ *
+ * "Ready" in the status bar does NOT mean a workspace load ran: with on-demand
+ * loading (the e2e default) the client reports Ready at startup, before any
+ * load. A load shows as busy (`apex/requestWorkspaceLoad`, then "Ingesting N
+ * files on server..." until the server's `apex/workspaceIngestionComplete`) and
+ * then returns to "Apex-LS-TS Server Ready". Nothing marks that afterwards, so
+ * this observes the busy -> Ready transition around `trigger` and fails loudly
+ * if no load cycle was seen (which would make a "warm" test silently cold).
+ *
+ * @param page - Playwright page instance
+ * @param trigger - Action that starts a load, e.g. a first find-references
+ * @param options - `timeout` for the whole cycle (default 45s desktop / 90s web)
+ */
+export const waitForWorkspaceLoadCycle = async (
+  page: Page,
+  trigger: () => Promise<void>,
+  options: { timeout?: number } = {},
+): Promise<void> => {
+  const timeout = options.timeout ?? (isDesktop() ? 45_000 : 90_000);
+  await waitForWorkspaceIngestion(page, { strict: true });
+
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __apexLoadCycle?: { sawBusy: boolean; disconnect: () => void };
+    };
+    w.__apexLoadCycle?.disconnect();
+    const statusBar = document.querySelector(
+      '[id="workbench.parts.statusbar"]',
+    );
+    if (!statusBar) throw new Error('Status bar not found');
+    const isReady = (): boolean => {
+      const text = statusBar.textContent || '';
+      const label =
+        document
+          .getElementById('status.languageStatus')
+          ?.getAttribute('aria-label') || '';
+      return (
+        text.includes('Apex-LS-TS Server Ready') ||
+        label.includes('Apex-LS-TS Server Ready')
+      );
+    };
+    const cycle = {
+      sawBusy: false,
+      disconnect: () => observer.disconnect(),
+    };
+    const observer = new MutationObserver(() => {
+      if (!isReady()) cycle.sawBusy = true;
+    });
+    observer.observe(statusBar, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['aria-label'],
+    });
+    w.__apexLoadCycle = cycle;
+  });
+
+  try {
+    await trigger();
+    await page.waitForFunction(
+      () => {
+        const cycle = (
+          window as unknown as {
+            __apexLoadCycle?: { sawBusy: boolean };
+          }
+        ).__apexLoadCycle;
+        const statusBar = document.querySelector(
+          '[id="workbench.parts.statusbar"]',
+        );
+        if (!cycle || !statusBar) return false;
+        const label =
+          document
+            .getElementById('status.languageStatus')
+            ?.getAttribute('aria-label') || '';
+        const ready =
+          (statusBar.textContent || '').includes('Apex-LS-TS Server Ready') ||
+          label.includes('Apex-LS-TS Server Ready');
+        if (!ready) cycle.sawBusy = true;
+        return cycle.sawBusy && ready;
+      },
+      undefined,
+      { timeout },
+    );
+  } catch (error) {
+    const state = await page
+      .evaluate(() => ({
+        sawBusy:
+          (
+            window as unknown as {
+              __apexLoadCycle?: { sawBusy: boolean };
+            }
+          ).__apexLoadCycle?.sawBusy ?? false,
+        status:
+          document.querySelector('[id="workbench.parts.statusbar"]')
+            ?.textContent ?? 'STATUS BAR NOT FOUND',
+      }))
+      .catch(() => ({ sawBusy: false, status: 'unavailable' }));
+    throw new Error(
+      `No workspace load cycle (busy -> "Apex-LS-TS Server Ready") observed within ${timeout}ms ` +
+        `(saw busy: ${state.sawBusy}, status bar: "${state.status}"): ${String(error)}`,
+    );
+  } finally {
+    await page
+      .evaluate(() => {
+        const w = window as unknown as {
+          __apexLoadCycle?: { disconnect: () => void };
+        };
+        w.__apexLoadCycle?.disconnect();
+        delete w.__apexLoadCycle;
+      })
+      .catch(() => undefined);
+  }
+};
+
+/**
  * Waits for LSP server to initialize and workspace ingestion to complete.
  * Waits for Monaco editor to be ready, view lines (content) to be visible,
  * and workspace indexing to finish (so cross-file navigation works).

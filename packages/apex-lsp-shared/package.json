@@ -156,11 +156,11 @@
     }
   },
   "dependencies": {
-    "@effect/opentelemetry": "^4.2.0",
+    "@effect/opentelemetry": "^4.2.1",
     "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/context-async-hooks": "^2.12.1",
+    "@opentelemetry/context-async-hooks": "^2.12.2",
     "@opentelemetry/core": "^2.11.0",
-    "effect": "^4.2.0",
+    "effect": "^4.2.1",
     "vscode-jsonrpc": "^8.2.1",
     "vscode-languageserver": "^9.0.1",
     "vscode-languageserver-protocol": "3.17.5",
@@ -170,6 +170,6 @@
   },
   "devDependencies": {
     "@salesforce/esbuild-presets": "workspace:*",
-    "vitest": "5.0.1"
+    "vitest": "5.1.2"
   }
 }

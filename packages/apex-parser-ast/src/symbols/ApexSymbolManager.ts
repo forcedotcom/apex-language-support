@@ -2059,6 +2059,8 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
    *
    * @param symbolTable The symbol table to add
    * @param fileUri The file URI associated with the symbol table
+   * @param options.supersede The caller verified the table matches the current
+   *   stored text; replace the registered table even if its version is newer
    * @returns Effect that resolves when the symbol table is added
    */
   addSymbolTable(
@@ -2066,6 +2068,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     fileUri: string,
     documentVersion?: number,
     hasErrors?: boolean,
+    options?: { supersede?: boolean },
   ): Effect.Effect<void, never, never> {
     const self = this;
     return Effect.gen(function* () {
@@ -2147,6 +2150,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
         self.registerSymbolTableForFile(symbolTable, normalizedUri, {
           mergeReferences: false,
           hasErrors,
+          supersede: options?.supersede,
         }),
       );
 
@@ -2521,9 +2525,16 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     fileUri: string,
     documentVersion?: number,
     hasErrors?: boolean,
+    options?: { supersede?: boolean },
   ): Promise<void> {
     await Effect.runPromise(
-      this.addSymbolTable(symbolTable, fileUri, documentVersion, hasErrors),
+      this.addSymbolTable(
+        symbolTable,
+        fileUri,
+        documentVersion,
+        hasErrors,
+        options,
+      ),
     );
   }
 
@@ -2547,6 +2558,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     options?: {
       mergeReferences?: boolean;
       hasErrors?: boolean;
+      supersede?: boolean;
     },
   ): Effect.Effect<SymbolTableRegistrationResult, never, never> {
     const normalizedUri = extractFilePathFromUri(createFileUri(fileUri));
@@ -2554,6 +2566,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
       this.symbolRefManager.registerSymbolTable(symbolTable, normalizedUri, {
         mergeReferences: options?.mergeReferences,
         hasErrors: options?.hasErrors,
+        supersede: options?.supersede,
       }),
     );
   }

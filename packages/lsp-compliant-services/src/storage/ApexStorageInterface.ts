@@ -205,11 +205,16 @@ export interface ApexStorageInterface {
 
   /**
    * Get every stored document as a { uri, content } pair. Used by
-   * workspace-wide content-prefilter discovery to scan all raw file content
-   * for textual mentions of a target symbol.
+   * rename candidate discovery, which parses every stored document.
    * @returns Promise resolving to an array of { uri, content } pairs
    */
   getAllDocumentContents(): Promise<Array<{ uri: string; content: string }>>;
+
+  /**
+   * Get the URI and version of every stored document without copying content.
+   * @returns Promise resolving to an array of { uri, version } pairs
+   */
+  getAllDocumentVersions(): Promise<Array<{ uri: string; version: number }>>;
 
   /**
    * Set a definition for a given symbol

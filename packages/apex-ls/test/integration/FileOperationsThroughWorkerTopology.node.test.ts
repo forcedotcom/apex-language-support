@@ -177,7 +177,6 @@ async function candidateUris(
 ): Promise<string[]> {
   const res = (await dispatcher.queryDataOwner('FindOccurrenceCandidates', {
     symbolName,
-    skipTextFilter: true,
   })) as { candidates: Array<{ uri: string }> };
   return res.candidates.map((c) => c.uri);
 }

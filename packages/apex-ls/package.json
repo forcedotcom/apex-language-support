@@ -194,17 +194,17 @@
     }
   },
   "dependencies": {
-    "@effect/platform-browser": "^4.2.0",
-    "@effect/platform-node": "^4.2.0",
+    "@effect/platform-browser": "^4.2.1",
+    "@effect/platform-node": "^4.2.1",
     "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/context-async-hooks": "^2.12.1",
+    "@opentelemetry/context-async-hooks": "^2.12.2",
     "@opentelemetry/core": "^2.12.1",
     "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
     "@opentelemetry/resources": "^2.12.1",
     "@opentelemetry/sdk-trace-base": "^2.11.0",
     "@opentelemetry/sdk-trace-node": "^2.11.0",
     "data-structure-typed": "^2.6.4",
-    "effect": "^4.2.0",
+    "effect": "^4.2.1",
     "fflate": "^0.8.3",
     "vscode-languageserver": "^9.0.1",
     "vscode-languageserver-textdocument": "^1.0.16",
@@ -227,11 +227,11 @@
     "npm-run-all": "^4.1.5",
     "os-browserify": "^0.3.0",
     "path-browserify": "^1.0.1",
-    "playwright": "1.65.1",
+    "playwright": "1.66.1",
     "process": "^0.11.10",
     "stream-browserify": "^3.0.0",
     "util": "^0.12.5",
-    "vitest": "5.0.1"
+    "vitest": "5.1.2"
   },
   "files": [
     "dist/*.js",

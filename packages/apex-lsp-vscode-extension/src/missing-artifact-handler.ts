@@ -16,6 +16,7 @@ import {
   formattedError,
 } from '@salesforce/apex-lsp-shared';
 import * as Effect from 'effect/Effect';
+import * as Predicate from 'effect/Predicate';
 import { logToOutputChannel } from './logging';
 import { OrgMetadataCatalogAdapter } from './services/org-metadata-catalog-adapter';
 import { emitTelemetrySpan } from './observability/extensionTracing';
@@ -26,6 +27,26 @@ import {
 
 const SHOW_SALESFORCE_SERVICES = 'Show Salesforce Services';
 let servicesUnavailableNotice: Promise<void> | undefined;
+let noTargetOrgWarned = false;
+
+const NO_TARGET_ORG_MESSAGE =
+  '⚠️ No target org configured; org artifact resolution skipped. Set a default org to resolve org-only artifacts.';
+
+/** Missing target org is expected; warn once per session, then debug. */
+function logResolutionError(error: unknown): void {
+  if (Predicate.isTagged(error, 'NoTargetOrgConfiguredError')) {
+    logToOutputChannel(
+      NO_TARGET_ORG_MESSAGE,
+      noTargetOrgWarned ? 'debug' : 'warning',
+    );
+    noTargetOrgWarned = true;
+    return;
+  }
+  logToOutputChannel(
+    `❌ Error resolving artifact: ${formattedError(error)}`,
+    'error',
+  );
+}
 
 export interface MissingArtifactHandlerDependencies {
   readonly catalogAdapter: Pick<
@@ -157,11 +178,7 @@ function createResolverProvider(
         );
       }
     },
-    onError: (error) =>
-      logToOutputChannel(
-        `❌ Error resolving artifact: ${formattedError(error)}`,
-        'error',
-      ),
+    onError: logResolutionError,
     onOrgResult: (request, result, outcome, details) => {
       dependencies.recordTelemetry?.({
         type: 'org_artifact_resolution',

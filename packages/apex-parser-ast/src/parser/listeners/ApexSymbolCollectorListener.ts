@@ -148,6 +148,11 @@ import {
 } from '../../semantics/modifiers/index';
 import { IdentifierValidator } from '../../semantics/validation/IdentifierValidator';
 import { doesSignatureMatch } from '../../semantics/validation/utils/methodSignatureUtils';
+import { collectReceiverMemberAccesses } from '../utils/collectReceiverMemberAccesses';
+import {
+  extractHeadIdentifierUsages,
+  type HeadIdentifierUsage,
+} from '../utils/extractHeadIdentifierUsages';
 import { localizeTyped } from '../../i18n/messageInstance';
 import { ErrorCodes } from '../../generated/ErrorCodes';
 import {
@@ -4272,7 +4277,8 @@ export class ApexSymbolCollectorListener
               this.extractIdentifiersFromExpression(objectExpr);
             const objLocation = lhsLoc;
             // Create read references for each identifier in the object expression
-            for (const objectName of objectIdentifiers) {
+            const indexedLhsReceiver = indexedAccessSemantic(objectExpr);
+            for (const [i, objectName] of objectIdentifiers.entries()) {
               const objRef =
                 SymbolReferenceFactory.createVariableUsageReference(
                   objectName,
@@ -4280,7 +4286,30 @@ export class ApexSymbolCollectorListener
                   parentContext,
                   'read',
                 );
+              objRef.semanticContext = {
+                ...objRef.semanticContext,
+                coLocatedReceiver: true,
+                ...(i === 0 && indexedLhsReceiver
+                  ? { indexedAccess: indexedLhsReceiver }
+                  : {}),
+              };
               this.symbolTable.addTypeReference(objRef);
+            }
+            // Members nested in a non-id-chain receiver (cast / parens / index):
+            // report each at its own token so rename and find-references see it
+            // (PR #915 review C1).
+            for (const nested of collectReceiverMemberAccesses(
+              objectExpr,
+              (c) => this.getLocationForReference(c),
+            )) {
+              this.symbolTable.addTypeReference(
+                SymbolReferenceFactory.createFieldAccessReference(
+                  nested.name,
+                  nested.location,
+                  nested.headName,
+                  parentContext,
+                ),
+              );
             }
             const objectName = objectIdentifiers[0];
             if (!objectName) return;
@@ -4424,6 +4453,13 @@ export class ApexSymbolCollectorListener
     return [];
   }
 
+  /** Head-identifier usages with own token locations (W-25371142 gap #2). */
+  private extractHeadIdentifierUsages(expr: unknown): HeadIdentifierUsage[] {
+    return extractHeadIdentifierUsages(expr, (c) =>
+      this.getLocationForReference(c),
+    );
+  }
+
   /**
    * Capture array expression references
    * This captures array access like "myArray[index]"
@@ -4433,17 +4469,69 @@ export class ApexSymbolCollectorListener
     const arrayExpression = ctx.expression(0);
     if (arrayExpression) {
       const indexedAccess = indexedAccessSemantic(ctx);
-      const identifiers =
-        this.extractIdentifiersFromExpression(arrayExpression);
+      const identifiers = this.extractHeadIdentifierUsages(arrayExpression);
+
+      // `h.items[i]`: the indexed base is a member access. Its member is a field
+      // reference at its OWN token (a write LHS is suppressed in the chain
+      // listeners, so nothing else reports it). A single-hop head also gets the
+      // flagged flat receiver field rename reads positionally; a longer chain
+      // gets none, so field rename declines it as an unprovable receiver.
+      if (isContextType(arrayExpression, DotExpressionContext)) {
+        const member = arrayExpression.anyId?.();
+        if (member) {
+          const memberLocation = this.getLocationForReference(member);
+          const parentContext = this.getCurrentMethodName();
+          const head = identifiers[0];
+          this.symbolTable.addTypeReference(
+            SymbolReferenceFactory.createFieldAccessReference(
+              member.getText(),
+              memberLocation,
+              head?.name ?? '',
+              parentContext,
+            ),
+          );
+          if (
+            head &&
+            isContextType(
+              arrayExpression.expression(),
+              PrimaryExpressionContext,
+            )
+          ) {
+            const flat = SymbolReferenceFactory.createVariableUsageReference(
+              head.name,
+              memberLocation,
+              parentContext,
+              'read',
+            );
+            flat.semanticContext = {
+              ...flat.semanticContext,
+              coLocatedReceiver: true,
+            };
+            this.symbolTable.addTypeReference(flat);
+          }
+        }
+      }
 
       // Create individual VARIABLE_USAGE references for each identifier
       // (NOT ChainedSymbolReference - array access uses individual references)
-      for (const [index, identifier] of identifiers.entries()) {
-        const receiverRange = indexedAccess?.receiverRange;
+      for (const [
+        index,
+        { name: identifier, location: ownLocation },
+      ] of identifiers.entries()) {
+        // `receiverRange` spans the WHOLE receiver expression, which is only the
+        // head token when the receiver is a bare identifier. For `h.items[0]` it
+        // covers "h.items", so keep the head's own token instead (PR #915
+        // review C2).
+        const receiverRange = isContextType(
+          arrayExpression,
+          PrimaryExpressionContext,
+        )
+          ? indexedAccess?.receiverRange
+          : undefined;
         const location =
           index === 0 && receiverRange
             ? { symbolRange: receiverRange, identifierRange: receiverRange }
-            : this.getLocation(arrayExpression);
+            : ownLocation;
         const parentContext = this.getCurrentMethodName();
 
         const reference = SymbolReferenceFactory.createVariableUsageReference(
@@ -4466,11 +4554,10 @@ export class ApexSymbolCollectorListener
     const indexExpression = ctx.expression(1);
     if (indexExpression) {
       const indexIdentifiers =
-        this.extractIdentifiersFromExpression(indexExpression);
+        this.extractHeadIdentifierUsages(indexExpression);
 
       // Create VARIABLE_USAGE references for index variables (e.g., arr[i])
-      for (const identifier of indexIdentifiers) {
-        const location = this.getLocation(indexExpression);
+      for (const { name: identifier, location } of indexIdentifiers) {
         const parentContext = this.getCurrentMethodName();
 
         const reference = SymbolReferenceFactory.createVariableUsageReference(
@@ -4511,11 +4598,10 @@ export class ApexSymbolCollectorListener
     const expression = ctx.expression();
     if (expression) {
       // Extract identifiers from the expression (handles all complexity)
-      const identifiers = this.extractIdentifiersFromExpression(expression);
+      const identifiers = this.extractHeadIdentifierUsages(expression);
 
       // Create VARIABLE_USAGE references for each identifier found
-      for (const identifier of identifiers) {
-        const location = this.getLocation(expression);
+      for (const { name: identifier, location } of identifiers) {
         const parentContext = this.getCurrentMethodName();
 
         const reference = SymbolReferenceFactory.createVariableUsageReference(
@@ -4568,6 +4654,7 @@ export class ApexSymbolCollectorListener
               baseLocation,
               parentContext,
               preciseLocations.length > 1 ? preciseLocations : undefined,
+              { typePosition: true }, // catch type: a pure type position
             );
             this.symbolTable.addTypeReference(classRef);
           }
@@ -4622,10 +4709,16 @@ export class ApexSymbolCollectorListener
       if (typeRef) {
         const extracted = this.extractTypeNameFromTypeRef(typeRef);
         if (extracted) {
+          const forTypeNames = typeRef.typeName_list();
           const paramRef = SymbolReferenceFactory.createParameterTypeReference(
             extracted.fullTypeName,
             extracted.baseLocation,
             this.getCurrentMethodName(),
+            // Per-segment token locations for `Outer.Inner x : ...`
+            // (W-25371142 gap #5).
+            forTypeNames.length > 1
+              ? this.getPreciseLocationsForDottedType(forTypeNames)
+              : undefined,
           );
           this.symbolTable.addTypeReference(paramRef);
         }
@@ -4667,9 +4760,8 @@ export class ApexSymbolCollectorListener
       if (expr) {
         // Extract identifiers to handle array expressions correctly
         // For array expressions like "arr[0]", extractIdentifiersFromExpression returns ["arr"]
-        const identifiers = this.extractIdentifiersFromExpression(expr);
-        for (const identifier of identifiers) {
-          const location = this.getLocation(expr);
+        const identifiers = this.extractHeadIdentifierUsages(expr);
+        for (const { name: identifier, location } of identifiers) {
           const parentContext = this.getCurrentMethodName();
           const usageRef = SymbolReferenceFactory.createVariableUsageReference(
             identifier,
@@ -4906,15 +4998,18 @@ export class ApexSymbolCollectorListener
    * Handles LIST/SET/MAP tokens, qualified names, and regular identifiers
    * Same logic as used in enterTypeRef() for consistent processing
    */
-  private extractTypeNameFromTypeRef(
-    typeRef: TypeRefContext,
-  ): { fullTypeName: string; baseLocation: SymbolLocation } | null {
+  private extractTypeNameFromTypeRef(typeRef: TypeRefContext): {
+    fullTypeName: string;
+    baseLocation: SymbolLocation;
+    preciseLocations?: SymbolLocation[];
+  } | null {
     const typeNames = typeRef.typeName_list();
     if (!typeNames || typeNames.length === 0) return null;
 
     // For qualified type names (e.g., System.URL), we need to combine all type names
     let fullTypeName: string;
     let baseLocation: SymbolLocation | undefined;
+    let preciseLocations: SymbolLocation[] | undefined;
 
     if (typeNames.length > 1) {
       // This is a qualified type name like System.URL
@@ -4929,6 +5024,7 @@ export class ApexSymbolCollectorListener
       });
       fullTypeName = typeNameParts.join('.');
       baseLocation = this.getLocationForReference(typeNames[0]);
+      preciseLocations = this.getPreciseLocationsForDottedType(typeNames);
     } else {
       // Single type name
       const typeName = typeNames[0];
@@ -4948,7 +5044,7 @@ export class ApexSymbolCollectorListener
 
     if (!fullTypeName || !baseLocation) return null;
 
-    return { fullTypeName, baseLocation };
+    return { fullTypeName, baseLocation, preciseLocations };
   }
 
   /**
@@ -4970,29 +5066,33 @@ export class ApexSymbolCollectorListener
           const extracted = this.extractTypeNameFromTypeRef(typeRef);
           if (!extracted) continue;
 
-          const { fullTypeName, baseLocation } = extracted;
+          const { fullTypeName, baseLocation, preciseLocations } = extracted;
           const parentContext = this.determineTypeReferenceContext(typeRef);
 
-          // Check if we already have a reference for this generic type at the same location
+          // Generic type arguments should only use GENERIC_PARAMETER_TYPE, not
+          // PARAMETER_TYPE or RETURN_TYPE. A qualified argument (`Outer.Inner`)
+          // gets one chain node per segment so each token is classifiable.
+          const genericReference =
+            SymbolReferenceFactory.createGenericParameterTypeReference(
+              fullTypeName,
+              baseLocation,
+              parentContext,
+              preciseLocations,
+            );
+
+          // Check if we already have a reference for this generic type at the
+          // same location (compare on the built reference: a chained one spans
+          // the whole qualified name, not just its first segment).
           if (
             this.hasExistingTypeReferenceAtLocation(
               fullTypeName,
-              baseLocation,
+              genericReference.location,
               parentContext,
               ReferenceContext.GENERIC_PARAMETER_TYPE,
             )
           ) {
             continue;
           }
-
-          // Create GENERIC_PARAMETER_TYPE reference for generic type arguments
-          // Generic type arguments should only use GENERIC_PARAMETER_TYPE, not PARAMETER_TYPE or RETURN_TYPE
-          const genericReference =
-            SymbolReferenceFactory.createGenericParameterTypeReference(
-              fullTypeName,
-              baseLocation,
-              parentContext,
-            );
           this.symbolTable.addTypeReference(genericReference);
         }
       }
@@ -5058,19 +5158,7 @@ export class ApexSymbolCollectorListener
       const extracted = this.extractTypeNameFromTypeRef(typeRef);
       if (!extracted) continue;
 
-      const { fullTypeName, baseLocation } = extracted;
-
-      // Check if we already have a reference for this type at the same location
-      if (
-        this.hasExistingTypeReferenceAtLocation(
-          fullTypeName,
-          baseLocation,
-          parentContext,
-          ReferenceContext.GENERIC_PARAMETER_TYPE,
-        )
-      ) {
-        continue;
-      }
+      const { fullTypeName, baseLocation, preciseLocations } = extracted;
 
       // For constructor calls, use GENERIC_PARAMETER_TYPE (not PARAMETER_TYPE)
       // These are generic type arguments, not formal method/constructor parameters
@@ -5079,7 +5167,20 @@ export class ApexSymbolCollectorListener
           fullTypeName,
           baseLocation,
           parentContext,
+          preciseLocations,
         );
+
+      // Check if we already have a reference for this type at the same location
+      if (
+        this.hasExistingTypeReferenceAtLocation(
+          fullTypeName,
+          genericRef.location,
+          parentContext,
+          ReferenceContext.GENERIC_PARAMETER_TYPE,
+        )
+      ) {
+        continue;
+      }
       this.symbolTable.addTypeReference(genericRef);
     }
   }
@@ -5102,12 +5203,20 @@ export class ApexSymbolCollectorListener
       if (!extracted) continue;
 
       const { fullTypeName, baseLocation } = extracted;
+      const typeNames = typeRef.typeName_list();
+      // Per-segment locations so `implements Outer.IInner` keeps the leaf on
+      // its own token (W-25371142 gap #5).
+      const preciseLocations =
+        typeNames.length > 1
+          ? this.getPreciseLocationsForDottedType(typeNames)
+          : undefined;
 
       const typeRefObj =
         SymbolReferenceFactory.createInterfaceImplementationReference(
           fullTypeName,
           baseLocation,
           parentContext,
+          preciseLocations,
         );
       this.symbolTable.addTypeReference(typeRefObj);
     }
@@ -5138,15 +5247,25 @@ export class ApexSymbolCollectorListener
     try {
       const tr = ctx.typeRef?.();
       if (!tr) return;
-      const typeName = createTypeInfoFromTypeRefUtil(tr).originalTypeString;
-      const location = this.getLocation(tr);
+      // The class literal names the BASE type only. Splitting the whole type
+      // string (`List<Outer.Inner>`) on '.' produced junk chain nodes
+      // (`List<Outer`, `Inner>`); type arguments are references of their own
+      // (enterTypeArguments). Qualified names (`Outer.Inner.class`) get
+      // per-segment token locations (W-25371142 gaps #4/#5).
+      const extracted = this.extractTypeNameFromTypeRef(tr);
+      if (!extracted) return;
+      const typeNames = tr.typeName_list();
       const parentContext = this.getCurrentMethodName();
 
       // Use CLASS_REFERENCE for type literals like TypeName.class
       const classRef = SymbolReferenceFactory.createClassReference(
-        typeName,
-        location,
+        extracted.fullTypeName,
+        extracted.baseLocation,
         parentContext,
+        typeNames.length > 1
+          ? this.getPreciseLocationsForDottedType(typeNames)
+          : undefined,
+        { typePosition: true }, // `Outer.Inner.class`: every segment is a type
       );
       this.symbolTable.addTypeReference(classRef);
     } catch (e) {
@@ -7422,11 +7541,15 @@ export class ApexSymbolCollectorListener
         endLine: fullLocation.symbolRange.startLine,
         endColumn: fullLocation.symbolRange.startColumn + baseLength,
       },
+      // The dot-expression's identifierRange points at the MEMBER token
+      // (`name` in `other.name`); the receiver always begins at the start of
+      // the whole dot expression (symbolRange), so anchor the identifier
+      // range there, not at the member. W-25371142.
       identifierRange: {
-        startLine: fullLocation.identifierRange.startLine,
-        startColumn: fullLocation.identifierRange.startColumn,
-        endLine: fullLocation.identifierRange.startLine,
-        endColumn: fullLocation.identifierRange.startColumn + baseLength,
+        startLine: fullLocation.symbolRange.startLine,
+        startColumn: fullLocation.symbolRange.startColumn,
+        endLine: fullLocation.symbolRange.startLine,
+        endColumn: fullLocation.symbolRange.startColumn + baseLength,
       },
     };
   }

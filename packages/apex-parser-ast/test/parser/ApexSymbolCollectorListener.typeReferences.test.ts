@@ -824,6 +824,67 @@ describe('ApexSymbolCollectorListener with Type References', () => {
     });
   });
 
+  describe('Qualified generic argument references', () => {
+    const compileRefs = (source: string) => {
+      const listener = new ApexSymbolCollectorListener();
+      compilerService.compile(source, 'GenericQualified.cls', listener);
+      return listener
+        .getResult()
+        .getAllReferences()
+        .filter(
+          (r) =>
+            r.context === ReferenceContext.GENERIC_PARAMETER_TYPE &&
+            r.name === 'Outer.Inner',
+        );
+    };
+
+    it.each([
+      ['field type argument', 'List<Outer.Inner> a;', 1],
+      ['map value argument', 'Map<String, Outer.Inner> a;', 1],
+      ['nested generic argument', 'List<List<Outer.Inner>> a;', 1],
+      ['constructor type argument', 'Object a = new List<Outer.Inner>();', 1],
+    ])('emits per-segment chain nodes for a %s', (_label, member, count) => {
+      const refs = compileRefs(`public class T { ${member} }`);
+      expect(refs).toHaveLength(count);
+      const ref = refs[0];
+      expect(isChainedSymbolReference(ref)).toBe(true);
+      expect(ref.chainNodes?.map((n) => [n.name, n.context])).toEqual([
+        ['Outer', ReferenceContext.NAMESPACE],
+        ['Inner', ReferenceContext.GENERIC_PARAMETER_TYPE],
+      ]);
+      const [head, leaf] = ref.chainNodes!;
+      // Each node covers exactly its own identifier token.
+      expect(head.location.identifierRange.endColumn).toBe(
+        head.location.identifierRange.startColumn + 'Outer'.length,
+      );
+      expect(leaf.location.identifierRange.endColumn).toBe(
+        leaf.location.identifierRange.startColumn + 'Inner'.length,
+      );
+      expect(leaf.location.identifierRange.startColumn).toBe(
+        head.location.identifierRange.endColumn + 1,
+      );
+    });
+
+    it('keeps an unqualified generic argument flat', () => {
+      const listener = new ApexSymbolCollectorListener();
+      compilerService.compile(
+        'public class T { List<Inner> a; }',
+        'GenericFlat.cls',
+        listener,
+      );
+      const refs = listener
+        .getResult()
+        .getAllReferences()
+        .filter(
+          (r) =>
+            r.context === ReferenceContext.GENERIC_PARAMETER_TYPE &&
+            r.name === 'Inner',
+        );
+      expect(refs).toHaveLength(1);
+      expect(refs[0].chainNodes ?? []).toHaveLength(0);
+    });
+  });
+
   describe('Catch Clause References', () => {
     it('should capture exception type in catch clause', () => {
       const sourceCode = `
@@ -1530,18 +1591,21 @@ describe('ApexSymbolCollectorListener with Type References', () => {
       compilerService.compile(sourceCode, 'TestClass.cls', listener);
       const references = listener.getResult().getAllReferences();
 
-      // Should have VARIABLE_USAGE references for "obj" and "field" separately
+      // `obj` is the receiver head (VARIABLE_USAGE); `field` is a MEMBER name,
+      // owned by the chain machinery — never a VARIABLE_USAGE
+      // (W-25371142: a member name emitted as a variable usage is bound to any
+      // same-named local and corrupts renameLocal).
       const objRefs = references.filter(
         (r) =>
           r.name === 'obj' && r.context === ReferenceContext.VARIABLE_USAGE,
       );
-      const fieldRefs = references.filter(
+      const fieldUsageRefs = references.filter(
         (r) =>
           r.name === 'field' && r.context === ReferenceContext.VARIABLE_USAGE,
       );
 
       expect(objRefs.length).toBeGreaterThanOrEqual(1);
-      expect(fieldRefs.length).toBeGreaterThanOrEqual(1);
+      expect(fieldUsageRefs.length).toBe(0);
 
       // Should NOT have any reference with name containing "["
       const invalidRefs = references.filter((r) => r.name.includes('['));

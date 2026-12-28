@@ -100,6 +100,7 @@ export function createCompilationWorkerHandlers(
             symbols: symbolTable.getAllSymbols(),
             references: symbolTable.getAllReferences(),
             hierarchicalReferences: symbolTable.getAllHierarchicalReferences(),
+            occurrenceReferences: symbolTable.getOccurrenceReferences(),
             metadata: symbolTable.getMetadata(),
             fileUri: symbolTable.getFileUri(),
           };

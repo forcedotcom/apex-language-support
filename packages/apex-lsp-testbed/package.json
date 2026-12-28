@@ -231,6 +231,6 @@
   "devDependencies": {
     "@salesforce/apex-lsp-parser-ast": "workspace:*",
     "@salesforce/apex-lsp-shared": "workspace:*",
-    "vitest": "5.0.1"
+    "vitest": "5.1.2"
   }
 }

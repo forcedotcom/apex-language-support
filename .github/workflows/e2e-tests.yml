@@ -40,6 +40,7 @@ jobs:
           - apex-extension-core.spec.ts
           - apex-extract-constant.spec.ts
           - apex-extract-variable.spec.ts
+          - apex-find-references.spec.ts
           - apex-goto-definition.spec.ts
           - apex-goto-definition-advanced.spec.ts
           - apex-hover.spec.ts
@@ -275,6 +276,7 @@ jobs:
             "apex-extension-core.spec.ts"
             "apex-extract-constant.spec.ts"
             "apex-extract-variable.spec.ts"
+            "apex-find-references.spec.ts"
             "apex-goto-definition.spec.ts"
             "apex-goto-definition-advanced.spec.ts"
             "apex-hover.spec.ts"

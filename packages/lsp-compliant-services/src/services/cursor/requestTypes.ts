@@ -11,6 +11,8 @@
  * structural types, so this is a leaf module.
  */
 
+import type { WorkspaceIncompleteReason } from '@salesforce/apex-lsp-shared';
+
 export type PositionReq = {
   textDocument: { uri: string };
   position: { line: number; character: number };
@@ -19,6 +21,8 @@ export type PositionReq = {
 };
 export type RefsReq = PositionReq & {
   context: { includeDeclaration: boolean };
+  /** Coordinator snapshot of why the workspace may be incomplete. */
+  workspaceIncompleteReasons?: readonly WorkspaceIncompleteReason[];
 };
 export type RenameReq = PositionReq & {
   newName: string;

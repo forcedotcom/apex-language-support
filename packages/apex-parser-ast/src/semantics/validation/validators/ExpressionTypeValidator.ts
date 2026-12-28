@@ -91,7 +91,10 @@ function isValidAssignmentTarget(expr: ExpressionContext): boolean {
     return isContextType(expr.primary(), IdPrimaryContext);
   }
   if (isContextType(expr, DotExpressionContext)) {
-    return expr.dotMethodCall() === undefined;
+    // ANTLR represents an absent optional `dotMethodCall` as null. A dot
+    // expression with no method-call child is a field or property assignment
+    // target; a dot expression with one is not.
+    return !expr.dotMethodCall();
   }
   if (isContextType(expr, ArrayExpressionContext)) {
     return true;
@@ -192,7 +195,7 @@ class ExpressionTypeListener extends BaseApexParserListener<void> {
         // Qualified method calls (e.g., System.debug) are DotExpressionContext with dotMethodCall
         const isQualifiedMethodCall =
           isContextType(expr, DotExpressionContext) &&
-          (expr as DotExpressionContext).dotMethodCall?.() !== undefined;
+          Boolean((expr as DotExpressionContext).dotMethodCall?.());
 
         const hasIncrementDecrement =
           isContextType(expr, PreOpExpressionContext) ||
