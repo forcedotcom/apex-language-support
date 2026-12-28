@@ -121,6 +121,9 @@ export const makeNodeWorkerLayer = (
     transferList?: any[];
     stdout?: boolean;
     stderr?: boolean;
+    onWorkerCreated?: (worker: {
+      readonly resourceLimits?: { readonly maxOldGenerationSizeMb?: number };
+    }) => void;
   },
 ) => {
   // Lazily resolve NodeWorker at call time (Node.js path only).
@@ -131,12 +134,13 @@ export const makeNodeWorkerLayer = (
 
   return NodeWorker.layer((_id: number) => {
     const assistChannel = new WT.MessageChannel();
+    const { onWorkerCreated, ...nodeWorkerOptions } = workerOptions ?? {};
     const w = new WT.Worker(workerScript, {
       // Prevent worker stdout/stderr from leaking into the LSP stdio
       // transport, which corrupts the Content-Length framed protocol.
       stdout: true,
       stderr: true,
-      ...workerOptions,
+      ...nodeWorkerOptions,
       workerData: {
         ...(workerOptions?.workerData as object | undefined),
         workerScript,
@@ -147,6 +151,7 @@ export const makeNodeWorkerLayer = (
         ...(workerOptions?.transferList ?? []),
       ],
     });
+    onWorkerCreated?.(w);
     rawWorkers.push(w);
     assistancePorts.push(assistChannel.port2);
     workerNames.push(workerOptions?.name ?? '');

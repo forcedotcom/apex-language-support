@@ -3044,10 +3044,19 @@ export class LCSAdapter {
               arg.startsWith('--max-old-space-size='),
             )
           : undefined;
+      const effectiveServerHeapLimitMb =
+        typeof process !== 'undefined' && process.versions?.node
+          ? Math.round(
+              require('node:v8').getHeapStatistics().heap_size_limit /
+                1024 /
+                1024,
+            )
+          : undefined;
       adapter.logger.alwaysLog(
         '[WorkerCoordinator] heap startup configuration: ' +
           `setting=${configuredHeapSizeGb ?? 'default'}GB, ` +
-          `serverExecArgv=${inheritedHeapFlag ?? 'default'}`,
+          `serverExecArgv=${inheritedHeapFlag ?? 'default'}, ` +
+          `effectiveV8Limit=${effectiveServerHeapLimitMb ?? 'unknown'}MB`,
       );
 
       // Span collector URL for worker tracing (desktop only, if provided by extension)
@@ -3152,6 +3161,12 @@ export class LCSAdapter {
             ...(maxOldGenerationSizeMb !== undefined && {
               resourceLimits: { maxOldGenerationSizeMb },
             }),
+            onWorkerCreated: (worker) =>
+              adapter.logger.alwaysLog(
+                '[WorkerCoordinator] worker heap applied: ' +
+                  `role=${role}, ` +
+                  `resourceLimit=${worker.resourceLimits?.maxOldGenerationSizeMb ?? 'default'}MB`,
+              ),
             workerData: {
               role,
               compilationPoolSize,

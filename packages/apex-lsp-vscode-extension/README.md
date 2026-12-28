@@ -368,6 +368,11 @@ one-eighth of it, bounded to 512–4096 MB; each compiler worker receives
 one-thirty-second, bounded to 256–1024 MB. The resource loader uses Node.js's
 default limit. These limits apply independently to each worker.
 
+On startup, the **Apex Language Server Extension (Worker/Server)** Output
+channel records the configured setting, inherited server heap flag, and
+effective V8 caps for the server and workers. Use these entries to verify that a
+heap-size change took effect after the automatic restart.
+
 #### `apex.environment.additionalDocumentSchemes`
 
 **Type**: `Array<{ scheme: string, excludeCapabilities?: string[] }>`  
@@ -912,6 +917,9 @@ Then use **Apex: Start Profiling** and **Apex: Stop Profiling** commands to capt
 
 1. **Increase Heap Size**: `"apex.environment.jsHeapSizeGB": 4`
 2. **Reduce Concurrency**: Lower `apex.queueProcessing.maxConcurrency` values
+3. **Verify the Applied Limits**: After the automatic restart, inspect the
+   **Apex Language Server Extension (Worker/Server)** Output channel for the
+   heap startup configuration entries.
 
 ### Settings Not Applying
 

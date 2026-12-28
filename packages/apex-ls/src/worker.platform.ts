@@ -416,17 +416,7 @@ const workerLogger = Logger.make(({ logLevel, message }) => {
   if (!port) return;
   const wireLevel = effectLogLevelToWire(logLevel);
   if (!wireLevel) return;
-  // Heap diagnostics are emitted once during worker startup and must reach the
-  // coordinator even when normal worker output is restricted to errors. They
-  // prove the effective V8 limit, which cannot otherwise be observed after an
-  // OOM terminates the worker.
-  const isHeapStartupDiagnostic =
-    typeof message === 'string' &&
-    message.startsWith('[worker] heap configuration:');
-  if (
-    !isHeapStartupDiagnostic &&
-    LOG_LEVEL_PRIORITY[wireLevel] < LOG_LEVEL_PRIORITY[currentWorkerLogLevel]
-  )
+  if (LOG_LEVEL_PRIORITY[wireLevel] < LOG_LEVEL_PRIORITY[currentWorkerLogLevel])
     return;
 
   const msg: WorkerLogMessage = {
@@ -485,14 +475,27 @@ const workerScript =
     ? __filename
     : runtimeWorkerData?.workerScript;
 
-const logEffectiveHeapLimit = () =>
-  Effect.logInfo(
-    '[worker] heap configuration: ' +
-      `role=${runtimeWorkerData?.role ?? 'unknown'}, ` +
-      `setting=${runtimeWorkerData?.requestedHeapSizeGb ?? 'default'}GB, ` +
-      `resourceLimit=${runtimeWorkerData?.resourceHeapLimitMb ?? 'default'}MB, ` +
-      `effectiveV8Limit=${Math.round(getHeapStatistics().heap_size_limit / 1024 / 1024)}MB`,
-  );
+const heapStartupDiagnostic =
+  '[worker] heap configuration: ' +
+  `role=${runtimeWorkerData?.role ?? 'unknown'}, ` +
+  `setting=${runtimeWorkerData?.requestedHeapSizeGb ?? 'default'}GB, ` +
+  `resourceLimit=${runtimeWorkerData?.resourceHeapLimitMb ?? 'default'}MB, ` +
+  `effectiveV8Limit=${Math.round(getHeapStatistics().heap_size_limit / 1024 / 1024)}MB`;
+
+// Send directly to the dedicated assistance port. Effect logger initialization
+// and its runtime log level are intentionally not part of this evidence path.
+const sendHeapStartupDiagnostic = (): void => {
+  const port = assistPort ?? parentPort;
+  if (!port) return;
+  const message: WorkerLogMessage = {
+    _tag: 'WorkerLogMessage',
+    level: 'info',
+    message: heapStartupDiagnostic,
+  };
+  port.postMessage(message);
+};
+
+sendHeapStartupDiagnostic();
 
 const spawnCompilerWorker = (): NodeWorkerThread => {
   if (!workerScript) {
@@ -620,7 +623,6 @@ const compilerWorkerProgram = Effect.gen(function* () {
   }
   const { handlers, layer } = makeCompilationWorkerRpcHandlers();
   yield* handlers.InitializeCompilationWorker(init);
-  yield* logEffectiveHeapLimit();
   return yield* RpcServer.make(CompilationWorkerRpcGroup).pipe(
     Effect.provide(layer),
   );
@@ -629,7 +631,6 @@ const compilerWorkerProgram = Effect.gen(function* () {
 const resourceLoaderWorkerProgram = Effect.gen(function* () {
   const init = yield* RpcWorker.initialMessage(WorkerInit);
   yield* initializeResourceLoaderWorker(init);
-  yield* logEffectiveHeapLimit();
   return yield* RpcServer.make(ResourceLoaderWorkerRpcGroup).pipe(
     Effect.provide(ResourceLoaderWorkerRpcHandlers),
   );
@@ -638,7 +639,6 @@ const resourceLoaderWorkerProgram = Effect.gen(function* () {
 const dataOwnerWorkerProgram = Effect.gen(function* () {
   const init = yield* RpcWorker.initialMessage(WorkerInit);
   yield* initializeWorker(init);
-  yield* logEffectiveHeapLimit();
   return yield* RpcServer.make(DataOwnerWorkerRpcGroup).pipe(
     Effect.provide(DataOwnerWorkerRpcHandlers),
   );
@@ -649,7 +649,6 @@ const dataOwnerWorkerProgram = Effect.gen(function* () {
 const requestPoolWorkerProgram = Effect.gen(function* () {
   const init = yield* RpcWorker.initialMessage(WorkerInit);
   yield* initializeWorker(init);
-  yield* logEffectiveHeapLimit();
   return yield* RpcServer.make(RequestPoolWorkerRpcGroup).pipe(
     Effect.provide(RequestPoolWorkerRpcHandlers),
   );

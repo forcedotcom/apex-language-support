@@ -209,7 +209,8 @@ Defined in `apex-ls/src/server/WorkerCoordinator.ts`.
 
 ## Worker Profiling & Debugging
 
-Workers inherit profiling, debug, and heap-size flags from the main process via `WorkerExecArgvBuilder`. Key behaviors:
+Workers inherit profiling and debug flags from the main process via
+`WorkerExecArgvBuilder`. Key behaviors:
 
 - **Profiling** (`apex.environment.profilingMode: "full"`): Workers get `--cpu-prof` / `--heap-prof` with role-specific subdirectories (e.g. `<output>/dataOwner/`)
 - **Debug** (`apex.debug: "inspect"`): Workers get `--inspect=0` (auto-assigned port). The main process keeps its fixed port (default 6009).
@@ -220,6 +221,13 @@ Workers inherit profiling, debug, and heap-size flags from the main process via 
   to 256–1024 MB. The resource loader retains Node's default limit.
 - **Thread naming**: Workers are named `apex-worker-<role>` (visible in Chrome DevTools).
 - **Stderr forwarding**: Worker stderr is line-buffered and logged with role labels. Debug port assignments appear in the Output panel.
+- **Heap startup evidence**: Before the Effect logger or RPC protocol initializes,
+  each worker sends its role, requested setting, requested resource limit, and
+  effective V8 heap cap over the assistance port. The coordinator also logs the
+  server's inherited heap flag and effective V8 cap, then each created worker's
+  `Worker.resourceLimits.maxOldGenerationSizeMb`. These entries are available in
+  the worker/server Output channel and remain available even when normal worker
+  info logging is disabled.
 
 ## Worker Log Reachability
 
