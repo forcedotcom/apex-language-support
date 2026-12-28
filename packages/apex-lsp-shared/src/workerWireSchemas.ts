@@ -336,6 +336,8 @@ export class CompileDocument extends Schema.TaggedClass<CompileDocument>()(
     languageId: Schema.String,
     version: Schema.Number,
     priority: Schema.Literals(['high', 'low']),
+    /** Editor-session epoch captured with the lifecycle notification. */
+    sessionEpoch: Schema.optional(Schema.Number),
     /** Lifecycle notification that scheduled this interactive compilation. */
     trigger: Schema.optional(
       Schema.Literals(['didOpen', 'didChange', 'didSave']),

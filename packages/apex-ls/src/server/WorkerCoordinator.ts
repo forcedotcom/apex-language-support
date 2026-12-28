@@ -1153,9 +1153,9 @@ function createDispatcher(
   const parserOnlyResults = new Map<string, unknown>();
   // A full-text didChange can legitimately follow didOpen with the same live
   // document version. Lifecycle storage must accept both notifications, but
-  // compiling the same version twice needlessly repeats parser collection and
-  // data-owner graph resolution. The LSP document version identifies the live
-  // snapshot; source contents are transport data, not scheduling identity.
+  // compiling the same snapshot twice needlessly repeats parser collection and
+  // data-owner graph resolution. Versions restart after a close, so content is
+  // part of the short-lived compile identity.
   const lifecycleCompilesInFlight = new Map<string, Promise<void>>();
   const cacheParserOnlyResult = (key: string, response: unknown): void => {
     parserOnlyResults.delete(key);
@@ -1999,6 +1999,7 @@ function buildCompileMessage(
     languageId,
     version,
     priority,
+    sessionEpoch: p.sessionEpoch,
     trigger,
   });
 }
@@ -2006,11 +2007,17 @@ function buildCompileMessage(
 /**
  * Short-lived identity for a deferred lifecycle compilation.
  *
- * LSP document version identifies the live source snapshot. Source contents are
- * document transport data only and must not affect scheduling identity.
+ * Versions restart after close, so URI and version alone do not identify the
+ * live source snapshot. The source content is transport data but also protects
+ * a reopened version from joining the ended session's in-flight compile.
  */
 function lifecycleCompileKey(request: CompileDocument): string {
-  return JSON.stringify([request.uri, request.version]);
+  return JSON.stringify([
+    request.uri,
+    request.version,
+    request.sessionEpoch,
+    request.content,
+  ]);
 }
 
 function buildLspRequestMessage(

@@ -242,6 +242,47 @@ describe('ApexFoldingRangeProvider', () => {
       expect(result).toEqual([]);
     });
 
+    it('reparses a reopened document when its version is reused with new content', async () => {
+      const documentUri = 'file:///Reopened.cls';
+      const oldDocument = TextDocument.create(
+        documentUri,
+        'apex',
+        1,
+        'public class Reopened {\n  void oldMethod() {}\n}',
+      );
+      const newDocument = TextDocument.create(
+        documentUri,
+        'apex',
+        1,
+        'public class Reopened {}',
+      );
+      mockStorage.getDocument
+        .mockResolvedValueOnce(oldDocument)
+        .mockResolvedValueOnce(newDocument);
+
+      await Effect.runPromise(provider.getFoldingRanges(documentUri));
+      await Effect.runPromise(provider.getFoldingRanges(documentUri));
+
+      expect(mockStorage.getDocument).toHaveBeenCalledTimes(2);
+    });
+
+    it('uses the folding cache for the same source snapshot', async () => {
+      const documentUri = 'file:///Cached.cls';
+      const document = TextDocument.create(
+        documentUri,
+        'apex',
+        1,
+        'public class Cached {\n  void method() {}\n}',
+      );
+      mockStorage.getDocument.mockResolvedValue(document);
+      const compile = vi.spyOn((provider as any).compilerService, 'compile');
+
+      await Effect.runPromise(provider.getFoldingRanges(documentUri));
+      await Effect.runPromise(provider.getFoldingRanges(documentUri));
+
+      expect(compile).toHaveBeenCalledTimes(1);
+    });
+
     it('should handle very large documents', async () => {
       // Arrange
       const documentUri = 'file:///Large.cls';

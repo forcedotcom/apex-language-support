@@ -257,7 +257,7 @@ describe('DiagnosticProcessingService', () => {
       expect(runSemanticValidators).not.toHaveBeenCalled();
     });
 
-    it('does not let a stale incomplete table block clean cached diagnostics', async () => {
+    it('does not validate current diagnostics against a stale table', async () => {
       const uri = 'file:///StaleIncomplete.cls';
       const document = TextDocument.create(
         uri,
@@ -296,7 +296,7 @@ describe('DiagnosticProcessingService', () => {
         ),
       ).resolves.toEqual([]);
 
-      expect(runSemanticValidators).toHaveBeenCalledTimes(2);
+      expect(runSemanticValidators).not.toHaveBeenCalled();
     });
 
     it('should preserve parser-owned semantic diagnostic details', async () => {

@@ -33,9 +33,13 @@ The server handles all standard LSP document synchronization events (`didOpen`, 
 
 ### Parse Result Caching
 
-A unified cache stores parse results keyed by document URI and version:
+A unified cache stores parse results keyed by document URI and version during an
+editor session. Response caches that can outlive that session also validate the
+exact document content:
 
 - **Version-based invalidation**: Cache entries are invalidated when document versions change.
+- **Reopen safety**: A reused document-symbol response must match URI, version,
+  and content because LSP versions restart after `didClose`.
 - **LRU eviction**: Least recently used entries are evicted when the cache is full.
 - **Type-safe retrieval**: Specialized getter methods for symbol tables and folding ranges.
 
@@ -47,6 +51,14 @@ visibility, hierarchy, and source ranges (including private members), while
 skipping method-body locals, nested body scopes, expression references, and
 same-file reference correction. This keeps the outline complete without paying
 for semantic data that an LSP document-symbol response does not consume.
+Cached outline responses are reusable only for the same URI, version, and
+content snapshot.
+
+### Folding Ranges
+
+Folding ranges are cached only for the same URI, version, and source snapshot.
+The provider recompiles after a reopen that reuses a version with different
+content.
 
 ### Diagnostic Freshness
 
@@ -62,6 +74,9 @@ graph revision (when complete), completeness, and any known prerequisite state.
   enrichment, and cross-file resolution until a later error-free parse.
 - Cached semantic diagnostics are reused only when both the document version and
   semantic graph revision match the current request.
+- Semantic validators run only when the retrieved symbol table matches the
+  current document version. Otherwise, diagnostics remain parser-only and
+  `diagnosticState` records the pending symbol-table prerequisite.
 - Every newer document version invalidates both parser and semantic diagnostics.
   In particular, a metadata-only lifecycle merge cannot relabel diagnostics from
   prior source text as diagnostics for the new version.
@@ -69,13 +84,13 @@ graph revision (when complete), completeness, and any known prerequisite state.
 - Local diagnostic requests await the exact parser snapshot through an
   event-driven URI-and-version waiter rather than polling the cache.
 
-The following services automatically benefit from caching:
+The following services produce or use cached document state:
 
 - **DocumentProcessingService**: Handles `didOpen` and `didChange` events
 - **DocumentSaveProcessingService**: Handles `didSave` events
 - **DiagnosticProcessingService**: Provides diagnostic information
 - **ApexDocumentSymbolProvider**: Provides document outline/symbols
-- **ApexFoldingRangeProvider**: Provides code folding ranges
+- **ApexFoldingRangeProvider**: Computes and reuses folding ranges for the current source snapshot
 
 ### Document Processing Pipeline
 

@@ -34,9 +34,11 @@ receive the operations their role owns:
   version-bound compilation and graph commit continue asynchronously; requests
   that require current semantic data wait for that commit through coordinator
   readiness rather than blocking the lifecycle queue. Identical in-flight
-  lifecycle document versions share that compilation while each notification is
-  still stored. Before parser work begins, the owner skips a request whose
-  version is no longer current.
+  lifecycle snapshots (URI, version, editor-session epoch, and content) share
+  compilation while each notification is still stored. The extra identity is
+  required because LSP versions restart after a close. Before parser work
+  begins, the owner skips a request whose version or editor session is no
+  longer current.
 - **Request pool (one or more workers):** parallel, request-scoped LSP work
   such as hover, completion, definition, diagnostics, folding ranges,
   references, and rename. Parser-only live-buffer requests, including folding
@@ -46,7 +48,7 @@ receive the operations their role owns:
   has no unresolved cross-file references; otherwise the worker refreshes from
   the authoritative data-owner graph. The coordinator coalesces concurrent
   parser-only document-symbol, semantic-token, and folding-range requests for
-  the same document version. It retains up to 64 completed results, clears
+  the same current document version. It retains up to 64 completed results, clears
   them for document lifecycle and file mutations, and keys semantic-token
   results by the negotiated token legend as well as the document version.
 - **Resource loader (one worker, when configured):** read-only standard Apex

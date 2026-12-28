@@ -2,17 +2,29 @@ import { fileURLToPath } from 'node:url';
 
 import { defineConfig } from 'vitest/config';
 
-const fromRoot = (path: string) => fileURLToPath(new URL(`../../${path}`, import.meta.url));
+const fromRoot = (path: string) =>
+  fileURLToPath(new URL(`../../${path}`, import.meta.url));
 
 export default defineConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),
   resolve: {
     alias: {
-      '@salesforce/apex-lsp-shared': fromRoot('packages/apex-lsp-shared/src/index.ts'),
-      '@salesforce/apex-lsp-parser-ast': fromRoot('packages/apex-parser-ast/src/index.ts'),
-      '@salesforce/apex-lsp-compliant-services': fileURLToPath(new URL('./src/index.ts', import.meta.url)),
+      '@salesforce/apex-lsp-shared/observability/workerTracing': fromRoot(
+        'packages/apex-lsp-shared/src/observability/workerTracing.ts',
+      ),
+      '@salesforce/apex-lsp-shared': fromRoot(
+        'packages/apex-lsp-shared/src/index.ts',
+      ),
+      '@salesforce/apex-lsp-parser-ast': fromRoot(
+        'packages/apex-parser-ast/src/index.ts',
+      ),
+      '@salesforce/apex-lsp-compliant-services': fileURLToPath(
+        new URL('./src/index.ts', import.meta.url),
+      ),
       '@salesforce/apex-ls': fromRoot('packages/apex-ls/src/index.ts'),
-      '@salesforce/apex-lsp-testbed': fromRoot('packages/apex-lsp-testbed/src/index.ts'),
+      '@salesforce/apex-lsp-testbed': fromRoot(
+        'packages/apex-lsp-testbed/src/index.ts',
+      ),
     },
   },
   test: {

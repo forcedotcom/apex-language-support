@@ -261,7 +261,7 @@ interface CrossFileReferenceResolutionStats extends OperationResolutionStats {
  * facts from source text: every entry comes from the collected SymbolTable.
  */
 interface CrossFileReferenceResolutionIndex {
-  readonly symbolsByExactName: CaseInsensitiveHashMap<ApexSymbol[]>;
+  readonly symbolsByExactName: HashMap<string, ApexSymbol[]>;
   readonly containingType: TypeSymbol | undefined;
   readonly hasValueReferenceByLocationAndName: CaseInsensitiveHashMap<boolean>;
   readonly declarationsByTypeReferenceId: HashMap<string, VariableSymbol[]>;
@@ -3302,7 +3302,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     symbolTable: SymbolTable,
   ): CrossFileReferenceResolutionIndex {
     const symbols = symbolTable.getAllSymbols();
-    const symbolsByExactName = new CaseInsensitiveHashMap<ApexSymbol[]>();
+    const symbolsByExactName = new HashMap<string, ApexSymbol[]>();
     const declarationsByTypeReferenceId = new HashMap<
       string,
       VariableSymbol[]

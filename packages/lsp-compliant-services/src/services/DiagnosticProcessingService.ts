@@ -463,6 +463,24 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
           return cachedDiagnostics;
         }
 
+        // Semantic validators must never publish a previous table's result as
+        // diagnostics for the current document version. Keep parser diagnostics
+        // staged while the owner catches up and let the queued enrichment refresh
+        // this pull once a matching table is available.
+        if (!cachedTableMatchesDocument) {
+          parseCache.recordDiagnosticState(
+            document.uri,
+            {
+              sourceVersion: document.version,
+              completeness: 'partial',
+              invalidationReason: 'prerequisite-pending',
+              outstandingPrerequisites: ['symbol-table'],
+            },
+            cachedDiagnostics,
+          );
+          return cachedDiagnostics;
+        }
+
         if (
           options.queuePrerequisiteEnrichment !== false &&
           this.prerequisiteOrchestrationService

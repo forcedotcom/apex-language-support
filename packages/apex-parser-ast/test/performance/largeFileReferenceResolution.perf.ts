@@ -136,11 +136,17 @@ describe('Large clean-file reference resolution benchmarks', () => {
   it(
     'benchmarks HugeService same-file reference resolution',
     async ({ bench }) => {
+      let table: SymbolTable | undefined;
       await bench(
-        'HugeService same-file compilation and resolution',
-        {},
+        'HugeService same-file resolution',
+        {
+          beforeEach: () => {
+            table = collectReferences();
+          },
+        },
         () => {
-          const table = collectReferences();
+          if (!table)
+            throw new Error('Benchmark symbol table was not initialized');
           new ApexReferenceResolver().resolveSameFileReferences(
             table,
             fixtureUrl.toString(),

@@ -565,7 +565,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
     releaseCompile?.({ compiledCount: 1 });
   });
 
-  it('coalesces same-version lifecycle compiles regardless of duplicate transport content', async () => {
+  it('does not coalesce same-version lifecycle compiles with different content', async () => {
     const logger = createSpyLogger();
     const { topology, sent } = makeFakeTopology((message) => {
       if (
@@ -599,6 +599,34 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
           getText: () => 'public class HugeService { void changed() {} }',
         },
       }),
+    ]);
+
+    expect(
+      sent.filter((message) => message instanceof CompileDocument),
+    ).toHaveLength(2);
+  });
+
+  it('coalesces same-version lifecycle compiles with identical content', async () => {
+    const logger = createSpyLogger();
+    const { topology, sent } = makeFakeTopology((message) => {
+      if (message instanceof DispatchDocumentOpen) return { accepted: true };
+      if ((message as { _tag?: string })._tag === 'DispatchDocumentChange') {
+        return { accepted: true };
+      }
+      if (message instanceof CompileDocument) return new Promise(() => {});
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(topology, logger);
+    const document = {
+      uri: 'file:///workspace/HugeService.cls',
+      languageId: 'apex',
+      version: 1,
+      getText: () => 'public class HugeService {}',
+    };
+
+    await Promise.all([
+      dispatcher.dispatch('documentOpen', { document }),
+      dispatcher.dispatch('documentChange', { document }),
     ]);
 
     expect(

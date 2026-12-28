@@ -3214,7 +3214,24 @@ export async function resolveQualifiedReferenceFromChain(
       return null;
     }
 
-    const qualifiedCacheKey = `${qualifier}|${member}|${context}|${fileUri ?? ''}`;
+    // A lexical qualifier (local, parameter, field) can have the same name in
+    // multiple methods. Scope/source identity keeps one chain's result from
+    // binding a same-named qualifier in another lexical context.
+    const lexicalScopeId = originalTypeRef
+      ? symbolTable?.findContainingBlockSymbol({
+          line: originalTypeRef.location.identifierRange.startLine,
+          character: originalTypeRef.location.identifierRange.startColumn,
+        })?.id
+      : undefined;
+    const qualifiedCacheKey = [
+      lexicalScopeId ?? '',
+      sourceSymbol?.id ?? '',
+      originalTypeRef?.parentContext ?? '',
+      qualifier,
+      member,
+      context,
+      fileUri ?? '',
+    ].join('|');
     if (qualifiedResolutionCache?.has(qualifiedCacheKey)) {
       if (resolverStats) {
         resolverStats.resolverQualifiedCacheHits += 1;
@@ -3442,6 +3459,11 @@ export async function resolveQualifiedReferenceFromChain(
           .join(',')
       : '';
     const memberCacheKey = [
+      // A failed method lookup returns the qualifier as a fallback. Preserve
+      // that parser-owned declaration identity rather than leaking a
+      // same-typed local from another lexical scope through this shared cache.
+      lexicalScopeId ?? '',
+      qualifierSymbol.id,
       memberResolutionContext.symbol.id,
       memberTypeForLookup,
       member.toLowerCase(),

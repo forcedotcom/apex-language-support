@@ -63,9 +63,11 @@ Coordinator (language-server main thread)
 - Accepts write-backs of enriched symbols from request-pool workers
 - For open, change, and save, acknowledge durable document storage before the
   version-bound compilation and graph commit finish. Current-semantic requests
-  wait on the readiness latch; coalesce only identical in-flight URI/version
-  compiles, never the lifecycle storage notifications themselves. Before
-  compiling, skip a request whose stored owner version has advanced.
+  wait on the readiness latch; coalesce only identical in-flight URI, version,
+  editor-session epoch, and content snapshots, never the lifecycle storage
+  notifications themselves. Versions restart after close, so URI/version alone
+  cannot identify a live snapshot. Before compiling, skip a request whose
+  stored owner version has advanced or whose editor session is stale.
 
 ### Request-pool workers
 - Pool of workers for parallel LSP request processing

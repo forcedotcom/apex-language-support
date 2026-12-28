@@ -390,6 +390,7 @@ export const VariableResolutionValidator: Validator = {
             symbolManager,
             resolutionSymbols,
             symbolTable,
+            allSymbols,
           );
         }
 
@@ -542,7 +543,7 @@ export const VariableResolutionValidator: Validator = {
             symbolManager,
             targetType,
             fieldName,
-            resolutionSymbols,
+            allSymbols,
           );
           if (method) continue;
 
@@ -621,6 +622,7 @@ export const VariableResolutionValidator: Validator = {
             symbolManager,
             resolutionSymbols,
             symbolTable,
+            allSymbols,
           );
         }
 
@@ -837,8 +839,9 @@ function resolveChainTargetType(
     chainNodes?: SymbolReference[];
   },
   symbolManager: ISymbolManagerInterface,
-  allSymbols: ApexSymbol[],
+  resolutionSymbols: ApexSymbol[],
   symbolTable: SymbolTable,
+  localSymbols: ApexSymbol[],
 ): Effect.Effect<TypeSymbol | null, never, never> {
   return Effect.gen(function* () {
     const chainNodes = chainedRef.chainNodes;
@@ -852,7 +855,7 @@ function resolveChainTargetType(
       firstNode.name,
       undefined,
       firstNode.location,
-      allSymbols,
+      localSymbols,
       symbolTable,
     );
     if (firstVar?.type?.name) {
@@ -921,7 +924,7 @@ function resolveChainTargetType(
         symbolManager,
         currentType!,
         node.name,
-        allSymbols,
+        resolutionSymbols,
       );
       if (!method?.returnType?.name) return null;
       const returnTypeName: string = method.returnType.name;

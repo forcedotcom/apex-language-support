@@ -68,7 +68,11 @@ Impact before the fix: queued prerequisite enrichment could update semantic stat
 
 ### 2. Initial diagnostics can intentionally be incomplete
 
-`DiagnosticProcessingService` returns cached parser diagnostics promptly, queues prerequisite enrichment, and documents that semantic diagnostics are expected on the subsequent refresh pull.
+`DiagnosticProcessingService` returns cached parser diagnostics promptly. It
+queues prerequisite enrichment only after it has retrieved a symbol table for
+the current document version; when the table is stale or absent, it records a
+pending symbol-table prerequisite and returns parser diagnostics without
+semantic validation. Semantic diagnostics are expected on a later refresh pull.
 
 - `packages/lsp-compliant-services/src/services/DiagnosticProcessingService.ts:320-344`
 - `packages/lsp-compliant-services/src/services/DiagnosticProcessingService.ts:544-563`

@@ -13,8 +13,8 @@ import {
   WorkDoneProgressBegin,
   WorkDoneProgressReport,
   WorkDoneProgressEnd,
-  withExtractedTraceContext,
 } from '@salesforce/apex-lsp-shared';
+import { withExtractedTraceContext } from '@salesforce/apex-lsp-shared/observability/workerTracing';
 import {
   ISymbolManager,
   CompilerService,

@@ -93,6 +93,8 @@ export interface DocumentState {
 
   // ApexFoldingRangeListener results (optional)
   foldingRanges?: FoldingRange[];
+  /** Exact source snapshot used to calculate {@link foldingRanges}. */
+  foldingContent?: string;
 
   // Layered compilation support (optional)
   parseTree?: ParseTree; // Cached parse tree for reuse across listeners
@@ -333,7 +335,9 @@ export class DocumentStateCache {
   }
 
   /**
-   * Get cached folding range result for a document if version matches
+   * Get cached folding range result for a document if version and source
+   * content match. Versions can restart at 1 after close/reopen; folding is a
+   * syntactic transport feature, so this comparison never infers semantics.
    * @param uri Document URI
    * @param version Document version number
    * @returns Cached folding range result if version matches and folding data exists, null otherwise
@@ -341,9 +345,10 @@ export class DocumentStateCache {
   getFoldingRangeResult(
     uri: string,
     version: number,
+    content: string,
   ): { foldingRanges: FoldingRange[] } | null {
     const cached = this.get(uri, version);
-    if (cached?.foldingRanges) {
+    if (cached?.foldingRanges && cached.foldingContent === content) {
       return { foldingRanges: cached.foldingRanges };
     }
     return null;

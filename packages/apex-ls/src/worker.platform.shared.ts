@@ -3785,11 +3785,14 @@ const writeBackMetrics: WriteBackMetrics = {
 };
 
 /**
- * Latest lifecycle version with an accepted owner parser and cross-file graph
- * pass. This is deliberately version-bound: undo, redo, and a discarded edit
- * restoration all advance the LSP version, even if their source text repeats.
+ * Latest lifecycle snapshot with an accepted owner parser and cross-file graph
+ * pass. Versions restart after close, so content distinguishes a reopened
+ * document from its previous editor session.
  */
-const completedInteractiveCompileVersions = new Map<string, number>();
+const completedInteractiveCompileSnapshots = new Map<string, string>();
+
+const interactiveCompileSnapshotKey = (version: number, content: string) =>
+  JSON.stringify([version, content]);
 
 // ---------------------------------------------------------------------------
 // Handlers — one per _tag in AllWorkerRequests
@@ -5276,7 +5279,7 @@ export const workerHandlers = {
               // older private lifecycle table at the same version. It must
               // therefore make any prior lifecycle completion ineligible for
               // reopen suppression.
-              completedInteractiveCompileVersions.delete(entry.uri);
+              completedInteractiveCompileSnapshots.delete(entry.uri);
               // Workspace origin: a later didClose keeps this stored text
               // rather than dropping it (W-23631139).
               DocumentLifecycleState.getInstance().markWorkspaceDocument(
@@ -5590,6 +5593,7 @@ export const workerHandlers = {
         // Release any awaiter and drop the latch so the Map doesn't grow
         // unbounded across a long session of opens/closes.
         clearReadiness(req.uri);
+        completedInteractiveCompileSnapshots.delete(req.uri);
         clearSymbolStateForUri(req.uri);
         return { accepted: true };
       }),
@@ -5609,7 +5613,7 @@ export const workerHandlers = {
           dataOwnerFileLifecycle(svc).deleteFiles(req.uris),
         );
         req.uris.forEach((uri) =>
-          completedInteractiveCompileVersions.delete(uri),
+          completedInteractiveCompileSnapshots.delete(uri),
         );
         yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
         return outcome;
@@ -5628,8 +5632,8 @@ export const workerHandlers = {
           dataOwnerFileLifecycle(svc).renameFiles(req.files),
         );
         req.files.forEach((file) => {
-          completedInteractiveCompileVersions.delete(file.oldUri);
-          completedInteractiveCompileVersions.delete(file.newUri);
+          completedInteractiveCompileSnapshots.delete(file.oldUri);
+          completedInteractiveCompileSnapshots.delete(file.newUri);
         });
         yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
         return outcome;
@@ -5641,7 +5645,7 @@ export const workerHandlers = {
     (svc, req) =>
       Effect.sync(() => {
         req.uris.forEach((uri) =>
-          completedInteractiveCompileVersions.delete(uri),
+          completedInteractiveCompileSnapshots.delete(uri),
         );
         return dataOwnerFileLifecycle(svc).createFiles(req.uris);
       }),
@@ -5655,7 +5659,7 @@ export const workerHandlers = {
           dataOwnerFileLifecycle(svc).evictUriScheme(req.scheme),
         );
         outcome.evictedUris.forEach((uri) =>
-          completedInteractiveCompileVersions.delete(uri),
+          completedInteractiveCompileSnapshots.delete(uri),
         );
         yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
         return outcome;
@@ -5684,15 +5688,28 @@ export const workerHandlers = {
           // because a newer notification can still arrive while this compiles.
           const services = yield* ensureDataOwnerServices;
           const storage = services.storageManager.getStorage();
+          const staleSession =
+            DocumentLifecycleState.getInstance().isStaleSessionEpoch(
+              req.uri,
+              req.sessionEpoch,
+            );
           const currentDocument = yield* Effect.promise(() =>
             storage.getDocument(req.uri),
           );
-          if (!currentDocument || currentDocument.version !== req.version) {
-            resolveReadiness(req.uri, req.version);
+          if (
+            staleSession ||
+            !currentDocument ||
+            currentDocument.version !== req.version
+          ) {
+            if (!staleSession) {
+              resolveReadiness(req.uri, req.version);
+            }
             yield* Effect.annotateCurrentSpan({
-              'interactive.compile_outcome': !currentDocument
-                ? 'skipped-document-missing'
-                : 'skipped-version-mismatch',
+              'interactive.compile_outcome': staleSession
+                ? 'skipped-stale-session'
+                : !currentDocument
+                  ? 'skipped-document-missing'
+                  : 'skipped-version-mismatch',
               'interactive.compile.trigger': req.trigger ?? 'unknown',
               'document.current_version': currentDocument?.version ?? -1,
               ...symbolStateAttributes(() => ({
@@ -5703,9 +5720,11 @@ export const workerHandlers = {
                 documentVersion: req.version,
                 ownerVersion: currentDocument?.version,
                 content: req.content,
-                outcome: !currentDocument
-                  ? 'skipped-document-missing'
-                  : 'skipped-version-mismatch',
+                outcome: staleSession
+                  ? 'skipped-stale-session'
+                  : !currentDocument
+                    ? 'skipped-document-missing'
+                    : 'skipped-version-mismatch',
               })),
             });
             yield* Effect.logDebug(
@@ -5716,7 +5735,8 @@ export const workerHandlers = {
           }
 
           if (
-            completedInteractiveCompileVersions.get(req.uri) === req.version
+            completedInteractiveCompileSnapshots.get(req.uri) ===
+            interactiveCompileSnapshotKey(req.version, req.content)
           ) {
             yield* Effect.sync(() => {
               getDocumentStateCache().merge(req.uri, {
@@ -5783,18 +5803,28 @@ export const workerHandlers = {
                 storage.getDocument(req.uri),
               );
               const contentMatches = currentDocument?.getText() === req.content;
+              const staleSession =
+                DocumentLifecycleState.getInstance().isStaleSessionEpoch(
+                  req.uri,
+                  req.sessionEpoch,
+                );
               if (
+                staleSession ||
                 !currentDocument ||
                 currentDocument.version !== req.version ||
                 !contentMatches
               ) {
-                resolveReadiness(req.uri, req.version);
+                if (!staleSession) {
+                  resolveReadiness(req.uri, req.version);
+                }
                 yield* Effect.annotateCurrentSpan({
-                  'interactive.compile_outcome': !currentDocument
-                    ? 'rejected-document-missing'
-                    : !contentMatches
-                      ? 'rejected-content-mismatch'
-                      : 'rejected-version-mismatch',
+                  'interactive.compile_outcome': staleSession
+                    ? 'rejected-stale-session'
+                    : !currentDocument
+                      ? 'rejected-document-missing'
+                      : !contentMatches
+                        ? 'rejected-content-mismatch'
+                        : 'rejected-version-mismatch',
                   'interactive.compile.trigger': req.trigger ?? 'unknown',
                   'document.current_version': currentDocument?.version ?? -1,
                   ...symbolStateAttributes(() => ({
@@ -5805,11 +5835,13 @@ export const workerHandlers = {
                     documentVersion: req.version,
                     ownerVersion: currentDocument?.version,
                     content: req.content,
-                    outcome: !currentDocument
-                      ? 'rejected-document-missing'
-                      : !contentMatches
-                        ? 'rejected-content-mismatch'
-                        : 'rejected-version-mismatch',
+                    outcome: staleSession
+                      ? 'rejected-stale-session'
+                      : !currentDocument
+                        ? 'rejected-document-missing'
+                        : !contentMatches
+                          ? 'rejected-content-mismatch'
+                          : 'rejected-version-mismatch',
                   })),
                 });
                 return 0;
@@ -5825,6 +5857,7 @@ export const workerHandlers = {
                 existingTable?.getMetadata().documentVersion;
               const supersede =
                 ingestPendingSession(req.uri) !== undefined ||
+                req.trigger === 'didOpen' ||
                 (existingTableVersion !== undefined &&
                   existingTableVersion > req.version);
 
@@ -5861,7 +5894,10 @@ export const workerHandlers = {
                 })(
                   svc.symbolManager.resolveCrossFileReferencesForFile(req.uri),
                 );
-                completedInteractiveCompileVersions.set(req.uri, req.version);
+                completedInteractiveCompileSnapshots.set(
+                  req.uri,
+                  interactiveCompileSnapshotKey(req.version, req.content),
+                );
               }
               yield* Effect.withSpan('interactive.compile.finalize')(
                 Effect.sync(() => {
