@@ -518,14 +518,40 @@ describe('scanTypeOccurrences nested types (W-25227671)', () => {
     expect(starts(r.qualifiedHeads)).toEqual(['2:16']);
   });
 
-  it('marks a qualified generic argument (`List<Outer.Foo>`) unsafe', () => {
-    // The parser records `RenameBugDemo.Foo` here as one reference with no
-    // per-segment chain nodes, so the `Foo` token cannot be proven the target.
+  it('rewrites qualified generic arguments (`List<Outer.Foo>`) in another file', () => {
+    // Qualified generic arguments carry per-segment chain nodes, so each `Foo`
+    // token is provably the inner type.
+    const src = [
+      'public class Other {',
+      '  List<RenameBugDemo.Foo> a;',
+      '  Map<String, RenameBugDemo.Foo> b;',
+      '  List<List<RenameBugDemo.Foo>> c;',
+      '  Object d = new List<RenameBugDemo.Foo>();',
+      '}',
+    ].join('\n');
+    const r = nestedScan(src, elsewhere);
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toEqual(['2:21', '3:28', '4:26', '5:36']);
+  });
+
+  it('still marks a generic argument qualified by another outer type unsafe', () => {
     const r = nestedScan(
-      'public class Other {\n  List<RenameBugDemo.Foo> l;\n}',
+      'public class Other {\n  List<Another.Foo> l;\n}',
       elsewhere,
     );
-    expect(r.unsafe).toContainEqual(expect.stringContaining('unclassified'));
+    expect(r.unsafe).toContainEqual(expect.stringContaining('qualified'));
+  });
+
+  it('rewrites a qualified generic argument in the declaring file', () => {
+    const src = [
+      'public class RenameBugDemo {',
+      '  public class Foo {}',
+      '  List<RenameBugDemo.Foo> l;',
+      '}',
+    ].join('\n');
+    const r = nestedScan(src, inDeclaring);
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toContain('3:21');
   });
 
   it('marks an unqualified use in an inheriting file unsafe', () => {
