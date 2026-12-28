@@ -108,6 +108,23 @@ const pendingAssistanceCallbacks = new Map<
 >();
 let assistanceListenerAttached = false;
 let assistanceIdCounter = 0;
+const compilerAssistancePorts = new Set<
+  import('node:worker_threads').MessagePort
+>();
+
+interface WorkerHeapDiagnosticsRequest {
+  readonly _tag: 'WorkerHeapDiagnosticsRequest';
+}
+
+function isWorkerHeapDiagnosticsRequest(
+  data: unknown,
+): data is WorkerHeapDiagnosticsRequest {
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    (data as Record<string, unknown>)._tag === 'WorkerHeapDiagnosticsRequest'
+  );
+}
 
 function ensureAssistanceListener(): void {
   if (assistanceListenerAttached) return;
@@ -116,6 +133,15 @@ function ensureAssistanceListener(): void {
   assistanceListenerAttached = true;
 
   port.on('message', (data: unknown) => {
+    if (isWorkerHeapDiagnosticsRequest(data)) {
+      sendHeapStartupDiagnostic();
+      if (runtimeWorkerData?.role === 'dataOwner') {
+        for (const compilerAssistPort of compilerAssistancePorts) {
+          compilerAssistPort.postMessage(data);
+        }
+      }
+      return;
+    }
     if (!isAssistanceResponse(data)) return;
 
     const pending = pendingAssistanceCallbacks.get(data.correlationId);
@@ -495,7 +521,10 @@ const sendHeapStartupDiagnostic = (): void => {
   port.postMessage(message);
 };
 
-sendHeapStartupDiagnostic();
+// The coordinator asks for this after attaching its end of the assistance
+// port. Sending only on request avoids losing the evidence during worker
+// topology startup, before the coordinator registers its message listener.
+ensureAssistanceListener();
 
 const spawnCompilerWorker = (): NodeWorkerThread => {
   if (!workerScript) {
@@ -520,7 +549,11 @@ const spawnCompilerWorker = (): NodeWorkerThread => {
       },
     }),
   });
-  worker.once('exit', () => compilerAssist.port1.close());
+  compilerAssistancePorts.add(compilerAssist.port1);
+  worker.once('exit', () => {
+    compilerAssistancePorts.delete(compilerAssist.port1);
+    compilerAssist.port1.close();
+  });
   return worker;
 };
 

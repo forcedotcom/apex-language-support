@@ -77,6 +77,7 @@ export class CoordinatorAssistanceMediator {
           if (!isAssistanceRequest(data)) return;
           Effect.runFork(this.handleRequest(data, port));
         });
+        port.postMessage({ _tag: 'WorkerHeapDiagnosticsRequest' });
       } else {
         // Fallback: log forwarding on main worker channel (browser workers)
         worker.on('message', (data: unknown) => {

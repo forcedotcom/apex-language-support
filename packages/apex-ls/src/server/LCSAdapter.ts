@@ -3052,11 +3052,25 @@ export class LCSAdapter {
                 1024,
             )
           : undefined;
+      const v8StartupArgs =
+        typeof process !== 'undefined' && process.versions?.node
+          ? process.argv.filter(
+              (arg) =>
+                arg.includes('max-old-space-size') || arg.includes('js-flags'),
+            )
+          : [];
       adapter.logger.alwaysLog(
         '[WorkerCoordinator] heap startup configuration: ' +
           `setting=${configuredHeapSizeGb ?? 'default'}GB, ` +
           `serverExecArgv=${inheritedHeapFlag ?? 'default'}, ` +
           `effectiveV8Limit=${effectiveServerHeapLimitMb ?? 'unknown'}MB`,
+      );
+      adapter.logger.alwaysLog(
+        '[WorkerCoordinator] heap runtime context: ' +
+          `execPath=${process.execPath}, ` +
+          `electronRunAsNode=${process.env.ELECTRON_RUN_AS_NODE ?? 'unset'}, ` +
+          `nodeOptions=${process.env.NODE_OPTIONS ?? 'unset'}, ` +
+          `v8StartupArgs=${v8StartupArgs.join(',') || 'none'}`,
       );
 
       // Span collector URL for worker tracing (desktop only, if provided by extension)
