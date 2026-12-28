@@ -175,6 +175,13 @@ symbols or scopes from raw source text.
 includes methods parented by the type and by that type's parser-created class
 blocks, so callers do not need to recreate class-block ownership rules.
 
+Position-based containment starts with the parser-owned scope hierarchy.
+`findContainingSymbolFromSymbolTable` follows each block's `parentId` through
+`getSymbolById` to find its method or type owner, then uses `getRoots` for its
+top-level type fallback. These table lookups replace repeated flat-table scans;
+they preserve the existing parser-table ownership rules and do not infer
+semantic state from source text.
+
 For a cross-file method query, `ApexSymbolManager.findMethodsInType(type, name)`
 routes the type to its current parser table, then delegates to that table's
 method lookup. The manager owns the type-to-table graph and its freshness;

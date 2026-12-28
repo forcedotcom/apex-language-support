@@ -198,7 +198,6 @@ export function findContainingSymbolFromSymbolTable(
     lookupStats.calls += 1;
     lookupStats.scopeHierarchyMs += Date.now() - scopeHierarchyStartedAt;
   }
-  const allSymbols = symbolTable.getAllSymbols();
   const ownerLookupStartedAt = Date.now();
   const recordOwnerLookup = (): void => {
     if (lookupStats) {
@@ -208,7 +207,7 @@ export function findContainingSymbolFromSymbolTable(
 
   for (const blockSymbol of [...scopeHierarchy].reverse()) {
     if (blockSymbol.parentId) {
-      const parent = allSymbols.find((s) => s.id === blockSymbol.parentId);
+      const parent = symbolTable.getSymbolById(blockSymbol.parentId);
       if (parent) {
         if (parent.kind === SymbolKind.Method || inTypeSymbolGroup(parent)) {
           recordOwnerLookup();
@@ -222,7 +221,7 @@ export function findContainingSymbolFromSymbolTable(
 
           while (currentId && !visited.has(currentId)) {
             visited.add(currentId);
-            const ancestor = allSymbols.find((s) => s.id === currentId);
+            const ancestor = symbolTable.getSymbolById(currentId);
             if (!ancestor) {
               break;
             }
@@ -244,7 +243,7 @@ export function findContainingSymbolFromSymbolTable(
     }
   }
 
-  const topLevelSymbol = allSymbols.find(inTypeSymbolGroup);
+  const topLevelSymbol = symbolTable.getRoots().find(inTypeSymbolGroup);
   recordOwnerLookup();
   return topLevelSymbol || null;
 }

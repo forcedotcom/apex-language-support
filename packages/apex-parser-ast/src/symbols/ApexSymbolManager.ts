@@ -4480,8 +4480,19 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
             ownerLookupMs: 0,
           },
         };
-        const resolutionIndex =
-          self.buildCrossFileReferenceResolutionIndex(symbolTable);
+        const resolutionIndex = yield* Effect.withSpan(
+          'symbolManager.resolveCrossFile.buildResolutionIndex',
+          {
+            attributes: {
+              'symbol.count': symbolTable.getAllSymbols().length,
+              'reference.count': references.length,
+            },
+          },
+        )(
+          Effect.sync(() =>
+            self.buildCrossFileReferenceResolutionIndex(symbolTable),
+          ),
+        );
         yield* Effect.withSpan(
           'symbolManager.resolveCrossFile.processReferences',
           {
@@ -5016,22 +5027,52 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
           if (qualifierInfo.qualifier.toLowerCase() === 'this') {
             // 'this' is always same-file, so check if the member exists in the file
             // Use getAllSymbols().find() for more reliable same-file lookup
-            const memberInFile =
-              index?.symbolsByExactName.get(qualifierInfo.member)?.at(0) ??
-              symbolTable
-                .getAllSymbols()
-                .find((s) => s.name === qualifierInfo.member);
+            const localCandidateLookupStartedAt = Date.now();
+            const membersByName = index?.symbolsByExactName.get(
+              qualifierInfo.member,
+            );
+            self.recordCrossFileResolutionOperation(
+              stats,
+              'classification.local-qualified-candidate-lookup',
+              localCandidateLookupStartedAt,
+            );
+            const localCandidateSelectionStartedAt = Date.now();
+            const memberInFile = index
+              ? membersByName?.at(0)
+              : symbolTable
+                  .getAllSymbols()
+                  .find((s) => s.name === qualifierInfo.member);
+            self.recordCrossFileResolutionOperation(
+              stats,
+              'classification.local-qualified-candidate-selection',
+              localCandidateSelectionStartedAt,
+            );
             if (!memberInFile) {
               isCrossFileReference = true;
             }
           } else {
             // Check if the qualifier is in the current file
             // Use getAllSymbols().find() for more reliable same-file lookup
-            const qualifierInFile =
-              index?.symbolsByExactName.get(qualifierInfo.qualifier)?.at(0) ??
-              symbolTable
-                .getAllSymbols()
-                .find((s) => s.name === qualifierInfo.qualifier);
+            const localCandidateLookupStartedAt = Date.now();
+            const qualifiersByName = index?.symbolsByExactName.get(
+              qualifierInfo.qualifier,
+            );
+            self.recordCrossFileResolutionOperation(
+              stats,
+              'classification.local-qualified-candidate-lookup',
+              localCandidateLookupStartedAt,
+            );
+            const localCandidateSelectionStartedAt = Date.now();
+            const qualifierInFile = index
+              ? qualifiersByName?.at(0)
+              : symbolTable
+                  .getAllSymbols()
+                  .find((s) => s.name === qualifierInfo.qualifier);
+            self.recordCrossFileResolutionOperation(
+              stats,
+              'classification.local-qualified-candidate-selection',
+              localCandidateSelectionStartedAt,
+            );
             if (!qualifierInFile) {
               // Qualifier not in current file - this is a cross-file reference
               isCrossFileReference = true;
@@ -5040,27 +5081,38 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
         } else {
           // For unqualified references, check if the symbol exists in the current file
           // Use getAllSymbols().find() for more reliable same-file lookup
-          const symbolInFile =
-            index?.symbolsByExactName
-              .get(typeRef.name)
-              ?.find((symbol) =>
+          const localCandidateLookupStartedAt = Date.now();
+          const localCandidates = index?.symbolsByExactName.get(typeRef.name);
+          self.recordCrossFileResolutionOperation(
+            stats,
+            'classification.local-unqualified-candidate-lookup',
+            localCandidateLookupStartedAt,
+          );
+          const localCandidateSelectionStartedAt = Date.now();
+          const symbolInFile = index
+            ? localCandidates?.find((symbol) =>
                 isExplicitTypeReferenceContext(typeRef.context)
                   ? requiresSObject
                     ? symbol.kind === SymbolKind.SObject
                     : isReferenceableApexType(symbol)
                   : true,
-              ) ??
-            symbolTable
-              .getAllSymbols()
-              .find(
-                (symbol) =>
-                  symbol.name === typeRef.name &&
-                  (isExplicitTypeReferenceContext(typeRef.context)
-                    ? requiresSObject
-                      ? symbol.kind === SymbolKind.SObject
-                      : isReferenceableApexType(symbol)
-                    : true),
-              );
+              )
+            : symbolTable
+                .getAllSymbols()
+                .find(
+                  (symbol) =>
+                    symbol.name === typeRef.name &&
+                    (isExplicitTypeReferenceContext(typeRef.context)
+                      ? requiresSObject
+                        ? symbol.kind === SymbolKind.SObject
+                        : isReferenceableApexType(symbol)
+                      : true),
+                );
+          self.recordCrossFileResolutionOperation(
+            stats,
+            'classification.local-unqualified-candidate-selection',
+            localCandidateSelectionStartedAt,
+          );
           if (!symbolInFile) {
             // Symbol not in current file - this is a cross-file reference
             isCrossFileReference = true;

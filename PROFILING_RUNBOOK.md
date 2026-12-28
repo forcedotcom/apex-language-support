@@ -179,6 +179,57 @@ cat ~/.sf/vscode-spans/*.jsonl | jq '
   }' | jq -s .
 ```
 
+#### Cross-File Resolver
+
+`symbolManager.resolveCrossFile.buildResolutionIndex` isolates index construction
+from reference processing. Its `symbol.count` and `reference.count` attributes
+size the input for each invocation.
+
+The parent `symbolManager.resolveCrossFileReferencesForFile` span includes
+`reference.cross_file_operation_profile`: a JSON array of `{ operation, count,
+elapsedMs }` aggregates. Local candidate classification reports separate lookup
+and selection entries:
+
+- `classification.local-qualified-candidate-lookup`
+- `classification.local-qualified-candidate-selection`
+- `classification.local-unqualified-candidate-lookup`
+- `classification.local-unqualified-candidate-selection`
+
+When a `CrossFileReferenceResolutionIndex` is supplied, these classifications
+consult only its parser-derived, case-insensitive name bucket. A missing bucket
+means that the current parser table has no local symbol with that name; it is
+not recovered by scanning every symbol in the table. This removes repeated
+full-table scans while retaining parser-only semantic resolution. Callers that
+do not supply the index retain the compatibility path, which scans the symbol
+table and preserves the established first-match behavior.
+
+For an indexed pass, expect lookup time to remain small as a file's total
+symbol count grows. Selection time still scales with the matching name bucket,
+not with all symbols in the file. Compare indexed and compatibility-path traces
+only for equivalent parser-produced tables and reference workloads.
+
+```bash
+# Index-build duration and input sizes.
+cat ~/.sf/vscode-spans/*.jsonl | jq '
+  select(.name == "symbolManager.resolveCrossFile.buildResolutionIndex") |
+  {
+    symbol_count: .attributes["symbol.count"],
+    reference_count: .attributes["reference.count"],
+    duration_ms: (((.endTimeUnixNano | tonumber) - (.startTimeUnixNano | tonumber)) / 1000000)
+  }' | jq -s .
+
+# Local candidate lookup/selection aggregate time and call count per file.
+cat ~/.sf/vscode-spans/*.jsonl | jq '
+  select(.name == "symbolManager.resolveCrossFileReferencesForFile") |
+  {
+    document: .attributes["document.normalized_uri"],
+    operations: (
+      (.attributes["reference.cross_file_operation_profile"] | fromjson) |
+      map(select(.operation | startswith("classification.local-")))
+    )
+  }' | jq -s .
+```
+
 #### Contention Evidence
 
 ```bash
