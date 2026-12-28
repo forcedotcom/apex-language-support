@@ -238,7 +238,10 @@ Workers inherit profiling and debug flags from the main process via
   inherited heap flag and effective V8 cap, then each created worker's
   `Worker.resourceLimits.maxOldGenerationSizeMb`. These entries are available in
   the worker/server Output channel and remain available even when normal worker
-  info logging is disabled.
+  info logging is disabled: the mediator forwards heap evidence with
+  `logger.alwaysLog` rather than ordinary info logging. After responding, each
+  worker also reports every 32 MB V8 heap high-water increment with its role and
+  `threadId`, so the final report before a fatal OOM identifies the failing role.
 
 ## Worker Log Reachability
 

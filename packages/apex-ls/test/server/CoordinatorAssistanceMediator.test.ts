@@ -91,6 +91,55 @@ describe('CoordinatorAssistanceMediator', () => {
     });
   });
 
+  it('always logs heap diagnostics even when ordinary info logs are filtered', () => {
+    const alwaysLog = vi.fn();
+    const info = vi.fn();
+    const mediator = new CoordinatorAssistanceMediator(vi.fn(), {
+      ...logger,
+      alwaysLog,
+      info,
+    });
+    const worker = makeMockWorker();
+    const port = makeMockPort();
+    mediator.attachToWorkers([worker as any], [port as any], ['dataOwner']);
+
+    port.emit('message', {
+      _tag: 'WorkerLogMessage',
+      level: 'info',
+      message:
+        '[worker] heap configuration: role=dataOwner, effectiveV8Limit=4192MB',
+    });
+
+    expect(alwaysLog).toHaveBeenLastCalledWith(expect.any(Function));
+    const heapLog = alwaysLog.mock.calls.at(-1)?.[0];
+    expect(heapLog()).toContain('[dataOwner] [worker] heap configuration:');
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it('always logs heap high-water reports', () => {
+    const alwaysLog = vi.fn();
+    const info = vi.fn();
+    const mediator = new CoordinatorAssistanceMediator(vi.fn(), {
+      ...logger,
+      alwaysLog,
+      info,
+    });
+    const worker = makeMockWorker();
+    const port = makeMockPort();
+    mediator.attachToWorkers([worker as any], [port as any], ['lspRequest']);
+
+    port.emit('message', {
+      _tag: 'WorkerLogMessage',
+      level: 'info',
+      message: '[worker] heap usage: role=lspRequest, used=320MB',
+    });
+
+    expect(alwaysLog).toHaveBeenLastCalledWith(expect.any(Function));
+    const heapLog = alwaysLog.mock.calls.at(-1)?.[0];
+    expect(heapLog()).toContain('[lspRequest] [worker] heap usage:');
+    expect(info).not.toHaveBeenCalled();
+  });
+
   it('routes blocking request to handler and responds', async () => {
     const handler: AssistanceHandler = vi
       .fn()

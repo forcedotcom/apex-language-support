@@ -44,6 +44,7 @@ interface MessagePortLike {
 }
 
 const DATA_OWNER_METHOD_PREFIX = 'dataOwner:';
+const HEAP_MESSAGE_PREFIX = '[worker] heap ';
 
 export class CoordinatorAssistanceMediator {
   private readonly inFlight = new Map<string, Promise<unknown>>();
@@ -156,6 +157,10 @@ export class CoordinatorAssistanceMediator {
 
   private forwardLogMessage(msg: WorkerLogMessage, label: string): void {
     const prefixed = `[${label}] ${msg.message}`;
+    if (msg.message.startsWith(HEAP_MESSAGE_PREFIX)) {
+      this.logger.alwaysLog(() => prefixed);
+      return;
+    }
     switch (msg.level) {
       case 'error':
         this.logger.error(() => prefixed);
