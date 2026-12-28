@@ -11,6 +11,8 @@ import { vi } from 'vitest';
 import type { FindMissingArtifactParams } from '@salesforce/apex-lsp-shared';
 import * as Effect from 'effect/Effect';
 import * as vscode from 'vscode';
+import { NoTargetOrgConfiguredError } from '@salesforce/vscode-services/v2';
+import { logToOutputChannel } from '../src/logging';
 import {
   handleFindMissingArtifact,
   type MissingArtifactHandlerDependencies,
@@ -19,6 +21,10 @@ import type {
   OrgArtifactRequest,
   OrgArtifactSearchResult,
 } from '@salesforce/apex-lsp-client';
+
+vi.mock('../src/logging', () => ({
+  logToOutputChannel: vi.fn(),
+}));
 
 const context = { subscriptions: [] } as unknown as vscode.ExtensionContext;
 
@@ -739,6 +745,66 @@ describe('handleFindMissingArtifact', () => {
     expect(vscode.commands.executeCommand).toHaveBeenCalledWith(
       'workbench.extensions.search',
       '@id:salesforce.salesforcedx-vscode-services',
+    );
+  });
+
+  it('warns once, then debugs, for a missing target org and falls back to not-found', async () => {
+    const harness = createDependencies(() => ({
+      kind: 'not-found',
+      artifactKind: 'sobject',
+      name: 'Property__c',
+    }));
+    harness.workspaceResolve.mockRejectedValue(
+      new NoTargetOrgConfiguredError({ message: 'No target org configured' }),
+    );
+    const request = params([
+      { name: 'Property__c', identifierType: 'sobject' },
+    ]);
+
+    const first = await handleFindMissingArtifact(
+      request,
+      context,
+      harness.dependencies,
+    );
+    const second = await handleFindMissingArtifact(
+      request,
+      context,
+      harness.dependencies,
+    );
+
+    expect(first).toEqual({ notFound: true });
+    expect(second).toEqual({ notFound: true });
+    const calls = (logToOutputChannel as Mock).mock.calls.filter(([message]) =>
+      String(message).includes('No target org configured'),
+    );
+    expect(calls.map(([, type]) => type)).toEqual(['warning', 'debug']);
+    expect(calls[0][0]).not.toMatch(/\n\s+at /);
+    expect(
+      (logToOutputChannel as Mock).mock.calls.some(
+        ([, type]) => type === 'error',
+      ),
+    ).toBe(false);
+    expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
+    expect(harness.notifyServicesUnavailable).not.toHaveBeenCalled();
+  });
+
+  it('keeps logging other resolution errors at error level', async () => {
+    const harness = createDependencies(() => ({
+      kind: 'not-found',
+      artifactKind: 'sobject',
+      name: 'Property__c',
+    }));
+    harness.workspaceResolve.mockRejectedValue(new Error('boom'));
+
+    await handleFindMissingArtifact(
+      params([{ name: 'Property__c', identifierType: 'sobject' }]),
+      context,
+      harness.dependencies,
+    );
+
+    expect(logToOutputChannel).toHaveBeenCalledWith(
+      expect.stringContaining('Error resolving artifact'),
+      'error',
     );
   });
 });
