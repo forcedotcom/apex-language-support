@@ -912,6 +912,8 @@ export class SymbolTable {
   private lexicalLookupIndexes:
     | {
         blockScopes: ScopeSymbol[];
+        blockScopesByLine: Map<number, ScopeSymbol[]>;
+        symbolsByLowerName: Map<string, ApexSymbol[]>;
         variableLikeByLowerName: Map<string, ApexSymbol[]>;
         typesByLowerName: Map<string, ApexSymbol[]>;
         symbolsByScopeAndLowerName: Map<string, ApexSymbol[]>;
@@ -1600,41 +1602,32 @@ export class SymbolTable {
    * @returns The most specific block symbol containing the position, or null if not found
    */
   findContainingBlockSymbol(position: Position): ScopeSymbol | null {
-    const blockSymbols = this.getLexicalLookupIndexes().blockScopes;
+    const blockSymbols = this.getLexicalLookupIndexes().blockScopesByLine.get(
+      position.line,
+    );
+    if (!blockSymbols) return null;
+    let smallestContainingBlock: ScopeSymbol | undefined;
+    let smallestContainingBlockSize = Number.POSITIVE_INFINITY;
 
-    // Find all block symbols that contain this position
-    const containingBlocks = blockSymbols.filter((blockSymbol) => {
+    for (const blockSymbol of blockSymbols) {
       const { startLine, startColumn, endLine, endColumn } =
         blockSymbol.location.symbolRange;
-
-      return (
+      const containsPosition =
         (position.line > startLine ||
           (position.line === startLine && position.character >= startColumn)) &&
         (position.line < endLine ||
-          (position.line === endLine && position.character <= endColumn))
-      );
-    });
+          (position.line === endLine && position.character <= endColumn));
+      if (!containsPosition) continue;
 
-    if (containingBlocks.length === 0) {
-      return null;
+      const blockSize =
+        (endLine - startLine) * 1000 + (endColumn - startColumn);
+      if (blockSize < smallestContainingBlockSize) {
+        smallestContainingBlock = blockSymbol;
+        smallestContainingBlockSize = blockSize;
+      }
     }
 
-    // Return the most specific (smallest) block symbol
-    return containingBlocks.reduce((smallest, current) => {
-      const smallestSize =
-        (smallest.location.symbolRange.endLine -
-          smallest.location.symbolRange.startLine) *
-          1000 +
-        (smallest.location.symbolRange.endColumn -
-          smallest.location.symbolRange.startColumn);
-      const currentSize =
-        (current.location.symbolRange.endLine -
-          current.location.symbolRange.startLine) *
-          1000 +
-        (current.location.symbolRange.endColumn -
-          current.location.symbolRange.startColumn);
-      return currentSize < smallestSize ? current : smallest;
-    });
+    return smallestContainingBlock ?? null;
   }
 
   /**
@@ -2055,6 +2048,15 @@ export class SymbolTable {
     );
   }
 
+  /** Parser-owned symbols grouped by Apex's case-insensitive name semantics. */
+  getSymbolsByName(name: string): readonly ApexSymbol[] {
+    return (
+      this.getLexicalLookupIndexes().symbolsByLowerName.get(
+        name.toLowerCase(),
+      ) ?? []
+    );
+  }
+
   /**
    * Parser-owned type declarations grouped by Apex's case-insensitive name
    * semantics. Results cover this table only; cross-file lookup belongs to the
@@ -2095,6 +2097,8 @@ export class SymbolTable {
 
   private getLexicalLookupIndexes(): {
     blockScopes: ScopeSymbol[];
+    blockScopesByLine: Map<number, ScopeSymbol[]>;
+    symbolsByLowerName: Map<string, ApexSymbol[]>;
     variableLikeByLowerName: Map<string, ApexSymbol[]>;
     typesByLowerName: Map<string, ApexSymbol[]>;
     symbolsByScopeAndLowerName: Map<string, ApexSymbol[]>;
@@ -2103,11 +2107,17 @@ export class SymbolTable {
     if (this.lexicalLookupIndexes) return this.lexicalLookupIndexes;
 
     const blockScopes: ScopeSymbol[] = [];
+    const blockScopesByLine = new Map<number, ScopeSymbol[]>();
+    const symbolsByLowerName = new Map<string, ApexSymbol[]>();
     const variableLikeByLowerName = new Map<string, ApexSymbol[]>();
     const typesByLowerName = new Map<string, ApexSymbol[]>();
     const symbolsByScopeAndLowerName = new Map<string, ApexSymbol[]>();
     const classBlocksByTypeId = new Map<string, ScopeSymbol[]>();
     for (const symbol of this.symbolArray) {
+      const normalizedName = symbol.name.toLowerCase();
+      const matchingSymbols = symbolsByLowerName.get(normalizedName) ?? [];
+      matchingSymbols.push(symbol);
+      symbolsByLowerName.set(normalizedName, matchingSymbols);
       const scopeNameKey = this.scopeNameKey(symbol.parentId, symbol.name);
       const scopedCandidates =
         symbolsByScopeAndLowerName.get(scopeNameKey) ?? [];
@@ -2116,6 +2126,17 @@ export class SymbolTable {
       if (symbol.kind === SymbolKind.Block) {
         const block = symbol as ScopeSymbol;
         blockScopes.push(block);
+        const range = block.location.symbolRange;
+        if (range) {
+          for (let line = range.startLine; line <= range.endLine; line++) {
+            const scopesOnLine = blockScopesByLine.get(line);
+            if (scopesOnLine) {
+              scopesOnLine.push(block);
+            } else {
+              blockScopesByLine.set(line, [block]);
+            }
+          }
+        }
         const ownerTypeId = block.parentId;
         if (block.scopeType === 'class' && ownerTypeId) {
           const classBlocks = classBlocksByTypeId.get(ownerTypeId) ?? [];
@@ -2129,10 +2150,9 @@ export class SymbolTable {
         symbol.kind === SymbolKind.Enum ||
         symbol.kind === SymbolKind.SObject
       ) {
-        const key = symbol.name.toLowerCase();
-        const candidates = typesByLowerName.get(key) ?? [];
+        const candidates = typesByLowerName.get(normalizedName) ?? [];
         candidates.push(symbol);
-        typesByLowerName.set(key, candidates);
+        typesByLowerName.set(normalizedName, candidates);
       }
       if (
         symbol.kind === SymbolKind.Variable ||
@@ -2140,14 +2160,15 @@ export class SymbolTable {
         symbol.kind === SymbolKind.Field ||
         symbol.kind === SymbolKind.Property
       ) {
-        const key = symbol.name.toLowerCase();
-        const candidates = variableLikeByLowerName.get(key) ?? [];
+        const candidates = variableLikeByLowerName.get(normalizedName) ?? [];
         candidates.push(symbol);
-        variableLikeByLowerName.set(key, candidates);
+        variableLikeByLowerName.set(normalizedName, candidates);
       }
     }
     this.lexicalLookupIndexes = {
       blockScopes,
+      blockScopesByLine,
+      symbolsByLowerName,
       variableLikeByLowerName,
       typesByLowerName,
       symbolsByScopeAndLowerName,

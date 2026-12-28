@@ -4518,15 +4518,20 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
             // while classifying the chain's head as an ambiguous CHAIN_STEP.
             if (
               head?.context === ReferenceContext.METHOD_CALL ||
-              references.some(
-                (candidate) =>
-                  candidate.context === ReferenceContext.METHOD_CALL &&
-                  !isChainedSymbolReference(candidate) &&
-                  candidate.location.identifierRange.startLine ===
-                    head?.location.identifierRange.startLine &&
-                  candidate.location.identifierRange.startColumn ===
-                    head?.location.identifierRange.startColumn,
-              )
+              symbolTable
+                .getReferencesStartingAtPosition(
+                  head?.location.identifierRange.startLine ?? -1,
+                  head?.location.identifierRange.startColumn ?? -1,
+                )
+                .some(
+                  (candidate) =>
+                    candidate.context === ReferenceContext.METHOD_CALL &&
+                    !isChainedSymbolReference(candidate) &&
+                    candidate.location.identifierRange.startLine ===
+                      head?.location.identifierRange.startLine &&
+                    candidate.location.identifierRange.startColumn ===
+                      head?.location.identifierRange.startColumn,
+                )
             )
               continue;
             const memberHops = reference.chainNodes

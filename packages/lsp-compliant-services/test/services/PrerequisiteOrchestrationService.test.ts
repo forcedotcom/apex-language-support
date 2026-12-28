@@ -16,7 +16,11 @@ import {
   ownerUriForSObject,
   ReferenceContext as ParserReferenceContext,
 } from '@salesforce/apex-lsp-parser-ast';
-import { PrerequisiteOrchestrationService } from '../../src/services/PrerequisiteOrchestrationService';
+import {
+  PrerequisiteOrchestrationService,
+  type PrerequisiteEffectPhaseTracer,
+  type PrerequisitePhaseTracer,
+} from '../../src/services/PrerequisiteOrchestrationService';
 import { getDocumentStateCache } from '../../src/services/DocumentStateCache';
 import { reset as resetWorkspaceLoadState } from '../../src/services/WorkspaceLoadCoordinator';
 import {
@@ -839,5 +843,69 @@ describe('PrerequisiteOrchestrationService', () => {
     await service.runPrerequisitesForLspRequestType('definition', uri);
 
     expect(enrichCallCount).toBeGreaterThanOrEqual(2);
+  });
+
+  it('traces each coordinated diagnostic prerequisite phase through the caller tracer', async () => {
+    getDocumentStateCache().set(uri, {
+      documentVersion: 1,
+      timestamp: Date.now(),
+      documentLength: 10,
+      symbolsIndexed: true,
+      symbolCollectionLevel: 'public-api',
+      enrichmentFailed: false,
+    });
+    const symbolManager = {
+      getDetailLevelForFile: vi.fn().mockReturnValue('public-api'),
+      getSymbolTableForFile: vi.fn().mockReturnValue({
+        getAllReferences: vi.fn().mockReturnValue([]),
+        getMetadata: vi.fn().mockReturnValue({
+          documentVersion: 1,
+          parseCompleteness: 'complete',
+        }),
+      }),
+      resolveCrossFileReferencesForFile: vi
+        .fn()
+        .mockReturnValue(Effect.succeed(undefined)),
+    };
+    const layerEnrichmentService = {
+      enrichFiles: vi.fn().mockResolvedValue(undefined),
+    };
+    const tracedPhaseNames: string[] = [];
+    const tracePhase: PrerequisitePhaseTracer = async <T>(
+      spanName,
+      fn: () => Promise<T>,
+    ) => {
+      tracedPhaseNames.push(spanName);
+      return fn();
+    };
+    const tracedEffectPhaseNames: string[] = [];
+    const traceEffectPhase: PrerequisiteEffectPhaseTracer = async <T>(
+      spanName,
+      effect: Effect.Effect<T, never, never>,
+    ) => {
+      tracedEffectPhaseNames.push(spanName);
+      return Effect.runPromise(effect);
+    };
+    const service = new PrerequisiteOrchestrationService(
+      logger,
+      symbolManager as never,
+      layerEnrichmentService as never,
+    );
+
+    await expect(
+      service.runPrerequisitesForLspRequestType('diagnostics', uri, {
+        tracePhase,
+        traceEffectPhase,
+      }),
+    ).resolves.toBe(true);
+
+    expect(tracedPhaseNames).toEqual([
+      'prerequisiteOrchestration.inspectState',
+      'prerequisiteOrchestration.enrichFiles',
+      'prerequisiteOrchestration.stabilizeRevision',
+    ]);
+    expect(tracedEffectPhaseNames).toEqual([
+      'prerequisiteOrchestration.resolveCrossFile',
+    ]);
   });
 });

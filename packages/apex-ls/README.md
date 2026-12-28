@@ -103,6 +103,14 @@ coarse-grained instrumentation only; it does not record document contents or
 semantic identifiers. Browser tracing hooks remain no-ops, so this propagation
 does not add browser tracing or exporter behavior.
 
+For detached diagnostic prerequisite runs, `PrerequisiteOrchestrationService`
+further splits the work into
+`prerequisiteOrchestration.inspectState`, `prerequisiteOrchestration.enrichFiles`,
+`prerequisiteOrchestration.resolveCrossFile`, and
+`prerequisiteOrchestration.stabilizeRevision`. These spans identify only the
+URI, request type, revision-loop iteration, and requested detail level where
+applicable.
+
 Layered enrichment records coarse child spans for its table preparation,
 compilation, symbol-table write, and cache update:
 `layerEnrichment.prepareTable`, `layerEnrichment.compileLayered`,

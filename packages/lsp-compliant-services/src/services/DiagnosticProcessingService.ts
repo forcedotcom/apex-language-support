@@ -49,7 +49,11 @@ import { transformParserToLspPosition } from '../utils/positionUtils';
 import { ApexStorageManager } from '../storage/ApexStorageManager';
 import { getDocumentStateCache } from './DocumentStateCache';
 
-import { PrerequisiteOrchestrationService } from './PrerequisiteOrchestrationService';
+import {
+  PrerequisiteOrchestrationService,
+  type PrerequisiteEffectPhaseTracer,
+  type PrerequisitePhaseTracer,
+} from './PrerequisiteOrchestrationService';
 import { LayerEnrichmentService } from './LayerEnrichmentService';
 import { isWorkspaceLoading } from './WorkspaceLoadCoordinator';
 import { LSPQueueManager } from '../queue';
@@ -161,7 +165,11 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
    */
   public runDiagnosticPrerequisiteEnrichment(
     uri: string,
-    options?: { traceContext?: string },
+    options?: {
+      traceContext?: string;
+      tracePhase?: PrerequisitePhaseTracer;
+      traceEffectPhase?: PrerequisiteEffectPhaseTracer;
+    },
   ): Promise<boolean> {
     return this.prerequisiteOrchestrationService
       ? this.prerequisiteOrchestrationService.runPrerequisitesForLspRequestType(

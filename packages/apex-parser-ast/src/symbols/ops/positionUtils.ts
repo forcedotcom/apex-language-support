@@ -193,7 +193,7 @@ export function findContainingSymbolFromSymbolTable(
   };
 
   const scopeHierarchyStartedAt = Date.now();
-  const scopeHierarchy = symbolTable.getScopeHierarchy(position);
+  const containingBlock = symbolTable.findContainingBlockSymbol(position);
   if (lookupStats) {
     lookupStats.calls += 1;
     lookupStats.scopeHierarchyMs += Date.now() - scopeHierarchyStartedAt;
@@ -205,41 +205,22 @@ export function findContainingSymbolFromSymbolTable(
     }
   };
 
-  for (const blockSymbol of [...scopeHierarchy].reverse()) {
-    if (blockSymbol.parentId) {
-      const parent = symbolTable.getSymbolById(blockSymbol.parentId);
-      if (parent) {
-        if (parent.kind === SymbolKind.Method || inTypeSymbolGroup(parent)) {
-          recordOwnerLookup();
-          return parent;
-        }
-
-        if (isBlockSymbol(parent) && parent.parentId) {
-          let currentId: string | undefined = parent.parentId;
-          const visited = new Set<string>();
-          visited.add(parent.id);
-
-          while (currentId && !visited.has(currentId)) {
-            visited.add(currentId);
-            const ancestor = symbolTable.getSymbolById(currentId);
-            if (!ancestor) {
-              break;
-            }
-            if (
-              ancestor.kind === SymbolKind.Method ||
-              inTypeSymbolGroup(ancestor)
-            ) {
-              recordOwnerLookup();
-              return ancestor;
-            }
-            if (isBlockSymbol(ancestor) && ancestor.parentId) {
-              currentId = ancestor.parentId;
-            } else {
-              break;
-            }
-          }
-        }
-      }
+  let currentId = containingBlock?.parentId;
+  const visited = new Set<string>();
+  while (currentId && !visited.has(currentId)) {
+    visited.add(currentId);
+    const ancestor = symbolTable.getSymbolById(currentId);
+    if (!ancestor) {
+      break;
+    }
+    if (ancestor.kind === SymbolKind.Method || inTypeSymbolGroup(ancestor)) {
+      recordOwnerLookup();
+      return ancestor;
+    }
+    if (isBlockSymbol(ancestor) && ancestor.parentId) {
+      currentId = ancestor.parentId;
+    } else {
+      break;
     }
   }
 

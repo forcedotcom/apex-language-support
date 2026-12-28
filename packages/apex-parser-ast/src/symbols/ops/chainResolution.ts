@@ -3706,14 +3706,13 @@ export async function findTargetSymbolForReference(
 
   if (symbolTable) {
     const directLookupStart = Date.now();
-    const allFileSymbols = symbolTable.getAllSymbols();
-    const directMatch = allFileSymbols.find(
-      (symbol) =>
-        symbol.name?.toLowerCase() === typeRef.name.toLowerCase() &&
-        (requiresSObject
+    const directMatch = symbolTable
+      .getSymbolsByName(typeRef.name)
+      .find((symbol) =>
+        requiresSObject
           ? symbol.kind === SymbolKind.SObject
-          : !requiresType || isReferenceableTypeSymbol(symbol)),
-    );
+          : !requiresType || isReferenceableTypeSymbol(symbol),
+      );
     if (resolverStats) {
       resolverStats.resolverDirectLookupMs += Date.now() - directLookupStart;
     }

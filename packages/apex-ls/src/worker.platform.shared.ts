@@ -3549,14 +3549,44 @@ const requestHandlers = {
         // client to re-pull diagnostics. The parser-owned result remains the
         // response to the current request.
         const backgroundEnrichment = Effect.gen(function* () {
-          const traceContext = yield* workerTracingHooks.activeTraceContext();
-          const prerequisitesChanged = yield* Effect.tryPromise({
-            try: () =>
-              svc.diagnosticService.runDiagnosticPrerequisiteEnrichment(
-                req.textDocument.uri,
-                { traceContext },
-              ),
-            catch: () => false,
+          const prerequisitesChanged = yield* Effect.gen(function* () {
+            // Capture the prerequisite-run span before crossing into the
+            // promise-based service. Each phase recreates that parent in the
+            // worker's Effect tracer so it exports as a child rather than as an
+            // unrelated OpenTelemetry span from the shared-services runtime.
+            const traceContext = yield* workerTracingHooks.activeTraceContext();
+            return yield* Effect.tryPromise({
+              try: () =>
+                svc.diagnosticService.runDiagnosticPrerequisiteEnrichment(
+                  req.textDocument.uri,
+                  {
+                    traceContext,
+                    tracePhase: (spanName, fn, attributes) =>
+                      Effect.runPromise(
+                        workerTracingHooks.withParent(
+                          { traceContext },
+                          Effect.tryPromise({
+                            try: fn,
+                            catch: (error) =>
+                              error instanceof Error
+                                ? error
+                                : new Error(String(error)),
+                          }).pipe(Effect.withSpan(spanName, { attributes })),
+                        ),
+                      ),
+                    traceEffectPhase: (spanName, effect, attributes) =>
+                      Effect.runPromise(
+                        workerTracingHooks.withParent(
+                          { traceContext },
+                          effect.pipe(
+                            Effect.withSpan(spanName, { attributes }),
+                          ),
+                        ),
+                      ),
+                  },
+                ),
+              catch: () => false,
+            });
           }).pipe(
             Effect.orElseSucceed(() => false),
             Effect.withSpan('diagnostic.prerequisite.run', {

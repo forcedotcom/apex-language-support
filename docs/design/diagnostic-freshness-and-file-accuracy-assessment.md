@@ -350,3 +350,11 @@ it when running its internal Effect through worker tracing. The resulting
 `layerEnrichment.*` spans are therefore children of
 `diagnostic.prerequisite.run`. Browser tracing hooks are intentionally no-ops;
 this propagation adds no browser tracing or exporter behavior.
+
+The worker tracer also creates child spans for each coordinated diagnostic
+phase: `prerequisiteOrchestration.inspectState`,
+`prerequisiteOrchestration.enrichFiles`,
+`prerequisiteOrchestration.resolveCrossFile`, and
+`prerequisiteOrchestration.stabilizeRevision`. They record only the URI,
+request type, revision-loop iteration, and, for enrichment, requested detail
+level.
