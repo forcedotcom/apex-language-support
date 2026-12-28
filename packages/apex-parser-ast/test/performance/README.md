@@ -5,6 +5,8 @@ This directory contains native [Vitest benchmarks](https://vitest.dev/guide/benc
 ## Benchmark Files
 
 - `compilerService.perf.ts` - Compilation phases and scalability
+- `commentCollection.perf.ts` - Lexer token-stream comment collection versus the parser-tree walk
+- `largeFileReferenceResolution.perf.ts` - 10k-LOC clean-file same-file resolution and full compilation
 - `protobuf-cache.perf.ts` - Cache loading and deserialization
 - `symbolManager-replacement-memory.perf.ts` - Memory pressure from repeated symbol table replacement
 - `symbolManager-stdlibLoading.perf.ts` - Standard library loading overhead

@@ -117,6 +117,19 @@ export class ApexCommentCollectorListener extends BaseApexParserListener<
   }
 
   /**
+   * Collect comments directly from the lexer token stream. Comments are
+   * hidden-channel tokens, so their source ranges come from lexer positions
+   * rather than parser-rule ownership.
+   */
+  collectFromTokenStream(tokenStream: CommonTokenStream): void {
+    this.setTokenStream(tokenStream);
+    tokenStream.fill();
+    for (const token of tokenStream.tokens) {
+      this.processCommentToken(token);
+    }
+  }
+
+  /**
    * Set the token stream to extract comments from.
    * This should be called before walking the parse tree.
    * @param tokenStream The CommonTokenStream containing all tokens including hidden ones

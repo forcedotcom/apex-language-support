@@ -44,6 +44,11 @@ export interface SymbolStateEventInput {
   readonly detailLevel?: string | null;
   readonly symbols?: readonly unknown[];
   readonly references?: readonly SymbolStateReference[];
+  /** Counts supplied without retaining a full table snapshot. */
+  readonly symbolCount?: number;
+  readonly referenceCount?: number;
+  /** Cheap summary fingerprint when the full table is intentionally omitted. */
+  readonly tableFingerprint?: string;
   readonly cursorReferences?: readonly SymbolStateReference[];
   readonly cursorSymbols?: readonly SymbolStateSymbol[];
   readonly cursorPosition?: {
@@ -322,7 +327,19 @@ export function recordSymbolStateEvent(
     input.content === undefined
       ? 'unavailable'
       : hashSymbolStateValue(input.content);
-  const fingerprint = tableFingerprint(symbols, references);
+  const fingerprint =
+    input.tableFingerprint ??
+    (input.symbolCount !== undefined || input.referenceCount !== undefined
+      ? hashSymbolStateValue(
+          [
+            input.detailLevel ?? 'unknown',
+            input.symbolCount ?? symbols.length,
+            input.referenceCount ?? references.length,
+            input.tableVersion ?? -1,
+            input.parseCompleteness ?? 'unknown',
+          ].join('|'),
+        )
+      : tableFingerprint(symbols, references));
   const documentVersion = input.documentVersion ?? -1;
   const ownerVersion = input.ownerVersion ?? -1;
   const tableVersion = input.tableVersion ?? -1;
@@ -347,8 +364,8 @@ export function recordSymbolStateEvent(
     stateId,
     generation,
     detailLevel: input.detailLevel ?? 'unknown',
-    symbolCount: symbols.length,
-    referenceCount: references.length,
+    symbolCount: input.symbolCount ?? symbols.length,
+    referenceCount: input.referenceCount ?? references.length,
     tableFingerprint: fingerprint,
     outcome: input.outcome ?? 'completed',
     semanticProvenance: provenance.kind,

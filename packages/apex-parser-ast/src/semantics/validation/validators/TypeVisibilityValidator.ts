@@ -94,30 +94,40 @@ export const TypeVisibilityValidator: Validator = {
         };
       }
 
+      let typeResolutionMs = 0;
+      let visibilityCheckMs = 0;
+      let versionCheckMs = 0;
+      let resolvedTypeCount = 0;
+
       // Validate type declarations (variable declarations, field declarations)
       for (const typeRef of typeDeclarations) {
         const typeName = typeRef.name;
         const refLocation = typeRef.location;
 
         // Resolve the type symbol
+        const resolutionStart = performance.now();
         const typeSymbol = yield* resolveTypeSymbol(
           symbolManager,
           typeName,
-          allSymbols,
+          symbolTable,
         );
+        typeResolutionMs += performance.now() - resolutionStart;
 
         if (!typeSymbol) {
           // Type not found - skip visibility check (handled by other validators)
           continue;
         }
+        resolvedTypeCount++;
 
         // Check visibility
+        const visibilityStart = performance.now();
         const isVisible = yield* isTypeVisible(
           typeSymbol,
           containingClass,
           symbolManager,
           allSymbols,
         );
+        visibilityCheckMs += performance.now() - visibilityStart;
 
         if (!isVisible) {
           errors.push({
@@ -132,11 +142,13 @@ export const TypeVisibilityValidator: Validator = {
           options.enableVersionSpecificValidation &&
           options.apiVersion !== undefined
         ) {
+          const versionStart = performance.now();
           const versionCheck = yield* checkTypeVersionVisibility(
             typeSymbol,
             typeName,
             options.apiVersion,
           );
+          versionCheckMs += performance.now() - versionStart;
           if (versionCheck) {
             errors.push({
               message: versionCheck.message,
@@ -153,24 +165,29 @@ export const TypeVisibilityValidator: Validator = {
         const refLocation = paramTypeRef.location;
 
         // Resolve the type symbol
+        const resolutionStart = performance.now();
         const typeSymbol = yield* resolveTypeSymbol(
           symbolManager,
           typeName,
-          allSymbols,
+          symbolTable,
         );
+        typeResolutionMs += performance.now() - resolutionStart;
 
         if (!typeSymbol) {
           // Type not found - skip visibility check
           continue;
         }
+        resolvedTypeCount++;
 
         // Check visibility
+        const visibilityStart = performance.now();
         const isVisible = yield* isTypeVisible(
           typeSymbol,
           containingClass,
           symbolManager,
           allSymbols,
         );
+        visibilityCheckMs += performance.now() - visibilityStart;
 
         if (!isVisible) {
           errors.push({
@@ -187,11 +204,13 @@ export const TypeVisibilityValidator: Validator = {
           options.enableVersionSpecificValidation &&
           options.apiVersion !== undefined
         ) {
+          const versionStart = performance.now();
           const versionCheck = yield* checkTypeVersionVisibility(
             typeSymbol,
             typeName,
             options.apiVersion,
           );
+          versionCheckMs += performance.now() - versionStart;
           if (versionCheck) {
             errors.push({
               message: versionCheck.message,
@@ -208,24 +227,29 @@ export const TypeVisibilityValidator: Validator = {
         const refLocation = returnTypeRef.location;
 
         // Resolve the type symbol
+        const resolutionStart = performance.now();
         const typeSymbol = yield* resolveTypeSymbol(
           symbolManager,
           typeName,
-          allSymbols,
+          symbolTable,
         );
+        typeResolutionMs += performance.now() - resolutionStart;
 
         if (!typeSymbol) {
           // Type not found - skip visibility check
           continue;
         }
+        resolvedTypeCount++;
 
         // Check visibility
+        const visibilityStart = performance.now();
         const isVisible = yield* isTypeVisible(
           typeSymbol,
           containingClass,
           symbolManager,
           allSymbols,
         );
+        visibilityCheckMs += performance.now() - visibilityStart;
 
         if (!isVisible) {
           errors.push({
@@ -242,11 +266,13 @@ export const TypeVisibilityValidator: Validator = {
           options.enableVersionSpecificValidation &&
           options.apiVersion !== undefined
         ) {
+          const versionStart = performance.now();
           const versionCheck = yield* checkTypeVersionVisibility(
             typeSymbol,
             typeName,
             options.apiVersion,
           );
+          versionCheckMs += performance.now() - versionStart;
           if (versionCheck) {
             errors.push({
               message: versionCheck.message,
@@ -256,6 +282,21 @@ export const TypeVisibilityValidator: Validator = {
           }
         }
       }
+
+      yield* Effect.annotateCurrentSpan({
+        'diagnostic.type_visibility.type_declaration_count':
+          typeDeclarations.length,
+        'diagnostic.type_visibility.parameter_type_count':
+          parameterTypes.length,
+        'diagnostic.type_visibility.return_type_count': returnTypes.length,
+        'diagnostic.type_visibility.resolved_type_count': resolvedTypeCount,
+        'diagnostic.type_visibility.type_resolution_ms':
+          Math.round(typeResolutionMs),
+        'diagnostic.type_visibility.visibility_check_ms':
+          Math.round(visibilityCheckMs),
+        'diagnostic.type_visibility.version_check_ms':
+          Math.round(versionCheckMs),
+      });
 
       return {
         isValid: errors.length === 0,
@@ -324,14 +365,13 @@ function checkTypeVersionVisibility(
 function resolveTypeSymbol(
   symbolManager: ISymbolManagerInterface,
   typeName: string,
-  allSymbols: ApexSymbol[],
+  symbolTable: SymbolTable,
 ): Effect.Effect<TypeSymbol | null, never, never> {
   return Effect.gen(function* () {
     // First, try to find in same file
-    const sameFileType = allSymbols.find(
-      (s) =>
-        inTypeSymbolGroup(s) && s.name.toLowerCase() === typeName.toLowerCase(),
-    ) as TypeSymbol | undefined;
+    const sameFileType = symbolTable
+      .getTypeSymbolsByName(typeName)
+      .find(inTypeSymbolGroup) as TypeSymbol | undefined;
 
     if (sameFileType) {
       return sameFileType;

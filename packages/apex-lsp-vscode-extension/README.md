@@ -188,6 +188,26 @@ or `APEX_LS_MODE`.
 
 ---
 
+#### `apex.environment.symbolStateRecorderDetail`
+
+**Type**: `"off"` | `"summary"` | `"full"`
+**Default**: `"off"` in production; `"summary"` in development when no value
+is explicitly configured
+
+Controls diagnostic recording of parser-owned semantic-state transitions:
+
+- **`off`**: No symbol-state recorder events or recorder attributes.
+- **`summary`**: Retains cheap transition facts, including symbol and reference
+  counts.
+- **`full`**: Also retains compact whole-table snapshots for forensic analysis.
+
+Use `full` only for a short, targeted diagnostic capture because whole-table
+snapshots add runtime and memory overhead. The detail setting is sent to the
+server and its Node workers when they start, so restart the Apex language server
+after changing it.
+
+---
+
 ### Comment Collection
 
 Configure how comments are parsed and processed during compilation.
@@ -832,6 +852,7 @@ For active development with full features:
 ```json
 {
   "apex.environment.serverMode": "development",
+  "apex.environment.symbolStateRecorderDetail": "summary",
   "apex.commentCollection.enableCommentCollection": true,
   "apex.commentCollection.includeSingleLineComments": true,
   "apex.commentCollection.associateCommentsWithSymbols": true,
@@ -887,7 +908,7 @@ Then use **Apex: Start Profiling** and **Apex: Stop Profiling** commands to capt
 
 ### Settings Not Applying
 
-1. Most settings apply without a restart; `apex.environment.serverMode`, `apex.custom`, and `apex.experimental.workers.*` require restarting the language server
+1. Most settings apply without a restart; `apex.environment.serverMode`, `apex.environment.symbolStateRecorderDetail`, `apex.custom`, and `apex.experimental.workers.*` require restarting the language server
 2. Check for typos in `settings.json`
 3. Verify JSON syntax
 4. Use Command Palette: "Preferences: Open Settings (JSON)" to edit directly

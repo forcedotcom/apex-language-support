@@ -15,7 +15,33 @@ import {
   CompilerService,
   CompilationResultWithComments,
 } from '../../src/parser/compilerService';
+import { prepareApexParse } from '../../src/parser/apexSourceParse';
 import { SymbolTable } from '../../src/types/symbol';
+import { ApexParseTreeWalker } from '@apexdevtools/apex-parser';
+
+const collectCommentsByTreeWalk = (
+  source: string,
+  fileName: string,
+  includeSingleLineComments = false,
+) => {
+  const prepared = prepareApexParse(source, fileName);
+  const collector = new ApexCommentCollectorListener(includeSingleLineComments);
+  collector.setTokenStream(prepared.tokenStream);
+  ApexParseTreeWalker.DEFAULT.walk(collector, prepared.parse());
+  return collector.getResult();
+};
+
+const collectCommentsFromTokenStream = (
+  source: string,
+  fileName: string,
+  includeSingleLineComments = false,
+) => {
+  const prepared = prepareApexParse(source, fileName);
+  const collector = new ApexCommentCollectorListener(includeSingleLineComments);
+  prepared.parse();
+  collector.collectFromTokenStream(prepared.tokenStream);
+  return collector.getResult();
+};
 
 describe('ApexCommentCollectorListener', () => {
   let compilerService: CompilerService;
@@ -27,6 +53,50 @@ describe('ApexCommentCollectorListener', () => {
   });
 
   describe('Basic comment collection', () => {
+    it.each([
+      [
+        'class source',
+        `/** class */
+public class CommentParity {
+  // method
+  void run() { /* body */ }
+}`,
+        'CommentParity.cls',
+      ],
+      [
+        'recovered source',
+        `/* recovered */
+public class CommentParity {
+  void run() {
+    // incomplete body
+`,
+        'CommentParity.cls',
+      ],
+    ])(
+      'matches complete parser-tree comment collection for %s',
+      (_description, source, fileName) => {
+        expect(collectCommentsFromTokenStream(source, fileName, true)).toEqual(
+          collectCommentsByTreeWalk(source, fileName, true),
+        );
+      },
+    );
+
+    it('preserves parser-walk comment output for anonymous Apex', () => {
+      const source = `/* anonymous */
+System.debug('value');
+// trailing`;
+      const result = compilerService.compile(
+        source,
+        'CommentParity.apex',
+        symbolCollector,
+        { includeSingleLineComments: true },
+      ) as CompilationResultWithComments<SymbolTable>;
+
+      expect(result.comments).toEqual(
+        collectCommentsByTreeWalk(source, 'CommentParity.apex', true),
+      );
+    });
+
     it('should collect single-line comments', () => {
       const code = `
 // This is a single-line comment

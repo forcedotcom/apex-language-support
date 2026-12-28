@@ -327,10 +327,26 @@ function methodParentIdMatches(
 async function findMethodInClass(
   methodName: string,
   classSymbol: TypeSymbol,
+  symbolTable: SymbolTable,
   allSymbols: ApexSymbol[],
   symbolManager?: ISymbolManagerInterface,
 ): Promise<MethodSymbol | null> {
   const normalizedName = methodName.toLowerCase().trim();
+  if (symbolManager?.findMethodsInType) {
+    const methods = await symbolManager.findMethodsInType(
+      classSymbol,
+      normalizedName,
+    );
+    const method = methods.find(isMethodSymbol);
+    if (method) return method;
+  }
+
+  const sameTableMethods = symbolTable.getMethodsForTypeByName(
+    classSymbol.id,
+    normalizedName,
+  );
+  if (sameTableMethods.length > 0) return sameTableMethods[0];
+
   const validParentIds = buildValidParentIdsForClass(classSymbol, allSymbols);
 
   let methods = allSymbols.filter(
@@ -371,12 +387,14 @@ async function findMethodInClass(
 async function findMethodInClassHierarchy(
   methodName: string,
   classSymbol: TypeSymbol,
+  symbolTable: SymbolTable,
   allSymbols: ApexSymbol[],
   symbolManager?: ISymbolManagerInterface,
 ): Promise<MethodSymbol | null> {
   let method = await findMethodInClass(
     methodName,
     classSymbol,
+    symbolTable,
     allSymbols,
     symbolManager,
   );
@@ -394,6 +412,7 @@ async function findMethodInClassHierarchy(
       return findMethodInClassHierarchy(
         methodName,
         superClass,
+        symbolTable,
         allSymbols,
         symbolManager,
       );
@@ -483,6 +502,7 @@ export const MethodCallValidator: Validator = {
 
       try {
         // Use cached parse tree if available, otherwise parse source content
+        const parseStart = performance.now();
         let parseTree:
           CompilationUnitContext | TriggerUnitContext | BlockContext;
         if (options.parseTree) {
@@ -490,11 +510,14 @@ export const MethodCallValidator: Validator = {
         } else {
           parseTree = parseApexSource(sourceContent, fileUri);
         }
+        const parseMs = performance.now() - parseStart;
 
         // Walk the parse tree to find new expressions and method calls
+        const parseTreeWalkStart = performance.now();
         const listener = new MethodCallListener();
 
         ApexParseTreeWalker.DEFAULT.walk(listener, parseTree);
+        const parseTreeWalkMs = performance.now() - parseTreeWalkStart;
 
         const allSymbols = symbolTable.getAllSymbols();
         let newExpressions = listener.getNewExpressions();
@@ -564,6 +587,7 @@ export const MethodCallValidator: Validator = {
         // Check 1b: SOBJECT_NOT_CONSTRUCTABLE - Generic SObject cannot be constructed
         // Check 1c: TYPE_NOT_CONSTRUCTABLE - Enum, interface, or non-constructable type
         const symbolManager = options.symbolManager;
+        let constructabilityTypeLookupMs = 0;
         const newExprLocation = (expr: NewExpressionInfo) => ({
           symbolRange: {
             startLine: expr.line,
@@ -579,6 +603,7 @@ export const MethodCallValidator: Validator = {
           },
         });
 
+        const constructabilityStart = performance.now();
         for (const newExpr of newExpressions) {
           const baseTypeName = newExpr.typeName
             .split('<')[0]
@@ -599,9 +624,11 @@ export const MethodCallValidator: Validator = {
             continue;
           }
 
+          const typeLookupStart = performance.now();
           const typeSymbol = yield* Effect.promise(() =>
             findTypeByName(newExpr.typeName, allSymbols, symbolManager),
           );
+          constructabilityTypeLookupMs += performance.now() - typeLookupStart;
 
           if (typeSymbol) {
             if (typeSymbol.modifiers?.isAbstract) {
@@ -653,20 +680,31 @@ export const MethodCallValidator: Validator = {
             }
           }
         }
+        const constructabilityMs = performance.now() - constructabilityStart;
 
         // Check 2: INVALID_ABSTRACT_METHOD_CALL - Cannot call abstract methods directly
         // Note: This is a simplified check - in practice, we'd need to check if the call
         // is through an override or if it's a direct call
         // Find a default containing class for fallback (used in Check 3)
+        const defaultContainingClassStart = performance.now();
         const defaultContainingClass = findContainingClassForCall(
           allSymbols,
           fileUri,
         );
+        let containingClassLookupMs =
+          performance.now() - defaultContainingClassStart;
+        let receiverLookupMs = 0;
+        let targetClassLookupMs = 0;
+        let methodHierarchyLookupMs = 0;
+        let methodPolicyMs = 0;
 
+        const methodCallValidationStart = performance.now();
         for (const methodCall of methodCalls) {
+          const containingClassStart = performance.now();
           const containingClass =
             findContainingClassForCall(allSymbols, fileUri, methodCall.line) ||
             defaultContainingClass;
+          containingClassLookupMs += performance.now() - containingClassStart;
           if (containingClass) {
             let methodSymbol: MethodSymbol | null = null;
             let targetClass: TypeSymbol | null = null;
@@ -674,6 +712,7 @@ export const MethodCallValidator: Validator = {
             // If method call has a receiver (e.g., obj.method()), resolve receiver type
             if (methodCall.receiverName) {
               // Find the receiver variable/field in the symbol table
+              const receiverLookupStart = performance.now();
               const receiverSymbol = allSymbols.find(
                 (s) =>
                   (s.kind === SymbolKind.Variable ||
@@ -683,15 +722,19 @@ export const MethodCallValidator: Validator = {
                     methodCall.receiverName!.toLowerCase() &&
                   s.fileUri === fileUri,
               );
+              receiverLookupMs += performance.now() - receiverLookupStart;
 
               if (receiverSymbol && isVariableSymbol(receiverSymbol)) {
                 if (receiverSymbol.type?.name) {
                   const baseType = extractBaseTypeForResolution(
                     receiverSymbol.type.name,
                   );
+                  const targetClassLookupStart = performance.now();
                   targetClass = yield* Effect.promise(() =>
                     findClassByName(baseType, allSymbols, symbolManager),
                   );
+                  targetClassLookupMs +=
+                    performance.now() - targetClassLookupStart;
                 }
               }
             }
@@ -701,16 +744,21 @@ export const MethodCallValidator: Validator = {
             }
 
             if (targetClass) {
+              const methodHierarchyLookupStart = performance.now();
               methodSymbol = yield* Effect.promise(() =>
                 findMethodInClassHierarchy(
                   methodCall.methodName,
                   targetClass!,
+                  symbolTable,
                   allSymbols,
                   symbolManager,
                 ),
               );
+              methodHierarchyLookupMs +=
+                performance.now() - methodHierarchyLookupStart;
             }
 
+            const abstractMethodPolicyStart = performance.now();
             if (methodSymbol && methodSymbol.modifiers?.isAbstract) {
               // Check if this is a direct call (not through override)
               // For TIER 1, we can only check same-file cases
@@ -737,6 +785,7 @@ export const MethodCallValidator: Validator = {
                 code: ErrorCodes.INVALID_ABSTRACT_METHOD_CALL,
               });
             }
+            methodPolicyMs += performance.now() - abstractMethodPolicyStart;
           }
 
           // SObject method checks: addError, getSObjectType, deepClone
@@ -755,6 +804,7 @@ export const MethodCallValidator: Validator = {
             },
           });
 
+          const sObjectPolicyStart = performance.now();
           const methodLower = methodCall.methodName.toLowerCase();
           const SAFE_NAV_DISALLOWED_METHODS = ['adderror', 'getsobjecttype'];
           if (
@@ -798,17 +848,27 @@ export const MethodCallValidator: Validator = {
               });
             }
           }
+          methodPolicyMs += performance.now() - sObjectPolicyStart;
         }
+        const methodCallValidationMs =
+          performance.now() - methodCallValidationStart;
 
         // Check 3: INVALID_NEW_PROTECTED_METHOD - Cannot call protected constructors from invalid context
         // Note: This is a simplified check - protected constructors can only be called
         // from subclasses or the same class
+        let protectedConstructorClassLookupMs = 0;
+        let protectedConstructorPolicyMs = 0;
+        const protectedConstructorStart = performance.now();
         for (const newExpr of newExpressions) {
+          const classLookupStart = performance.now();
           const classSymbol = yield* Effect.promise(() =>
             findClassByName(newExpr.typeName, allSymbols, symbolManager),
           );
+          protectedConstructorClassLookupMs +=
+            performance.now() - classLookupStart;
           if (classSymbol) {
             // Find constructors for this class
+            const protectedConstructorPolicyStart = performance.now();
             const constructors = allSymbols.filter(
               (s) =>
                 isConstructorSymbol(s) &&
@@ -856,13 +916,51 @@ export const MethodCallValidator: Validator = {
                 });
               }
             }
+            protectedConstructorPolicyMs +=
+              performance.now() - protectedConstructorPolicyStart;
           }
         }
+        const protectedConstructorMs =
+          performance.now() - protectedConstructorStart;
 
         yield* Effect.logDebug(
           `MethodCallValidator: checked ${newExpressions.length} new expressions ` +
             `and ${methodCalls.length} method calls, found ${errors.length} violations`,
         );
+        yield* Effect.annotateCurrentSpan({
+          'diagnostic.method_call.new_expression_count': newExpressions.length,
+          'diagnostic.method_call.method_call_count': methodCalls.length,
+          'diagnostic.method_call.parse_ms': Math.round(parseMs),
+          'diagnostic.method_call.parse_tree_walk_ms':
+            Math.round(parseTreeWalkMs),
+          'diagnostic.method_call.constructability_ms':
+            Math.round(constructabilityMs),
+          'diagnostic.method_call.constructability_type_lookup_ms': Math.round(
+            constructabilityTypeLookupMs,
+          ),
+          'diagnostic.method_call.method_validation_ms': Math.round(
+            methodCallValidationMs,
+          ),
+          'diagnostic.method_call.containing_class_lookup_ms': Math.round(
+            containingClassLookupMs,
+          ),
+          'diagnostic.method_call.receiver_lookup_ms':
+            Math.round(receiverLookupMs),
+          'diagnostic.method_call.target_class_lookup_ms':
+            Math.round(targetClassLookupMs),
+          'diagnostic.method_call.method_hierarchy_lookup_ms': Math.round(
+            methodHierarchyLookupMs,
+          ),
+          'diagnostic.method_call.method_policy_ms': Math.round(methodPolicyMs),
+          'diagnostic.method_call.protected_constructor_ms': Math.round(
+            protectedConstructorMs,
+          ),
+          'diagnostic.method_call.protected_constructor_class_lookup_ms':
+            Math.round(protectedConstructorClassLookupMs),
+          'diagnostic.method_call.protected_constructor_policy_ms': Math.round(
+            protectedConstructorPolicyMs,
+          ),
+        });
 
         return {
           isValid: errors.length === 0,

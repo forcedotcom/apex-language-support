@@ -45,6 +45,7 @@ import {
   setLogLevel,
   LoggerInterface,
   type WorkerRole,
+  type WorkspaceIncompleteReason,
 } from '@salesforce/apex-lsp-shared';
 import { Effect } from 'effect';
 import { vi } from 'vitest';
@@ -1313,7 +1314,9 @@ describe('find-references through the worker topology (location count)', () => {
           compile({ sessionId: 'wf-refs-reasons', entries: ALL_ENTRIES }),
         );
 
-        const dispatchRefs = (workspaceIncompleteReasons?: string[]) =>
+        const dispatchRefs = (
+          workspaceIncompleteReasons?: readonly WorkspaceIncompleteReason[],
+        ) =>
           Effect.promise(() =>
             dispatcher.dispatch('references', {
               textDocument: { uri: CALLER_A_URI },

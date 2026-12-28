@@ -72,6 +72,7 @@ export {
   runSyncWithSpan,
   runWithCapturedContext,
   captureActiveTraceContext,
+  withExtractedTraceContext,
   withTracing,
   LSP_SPAN_NAMES,
   type LspSpanAttributes,
@@ -86,7 +87,6 @@ export {
   type CommandPerformanceEvent,
   type TelemetryEvent,
 } from './observability';
-
 // Experimental protocol: Missing Artifact Resolution
 export type RequestKind =
   | 'definition'
@@ -562,6 +562,7 @@ export {
   DispatchImplementation,
   DispatchDocumentSymbol,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchCodeLens,
   DispatchDiagnostic,
   DispatchCrossFileEnrichment,

@@ -64,7 +64,11 @@ async function bundle(entryPoint: string): Promise<string> {
     mainFields: ['browser', 'module', 'main'],
     loader: { '.zip': 'dataurl', '.gz': 'dataurl' },
     banner: { js: PROCESS_BANNER },
-    alias: NODE_POLYFILLS,
+    alias: {
+      ...NODE_POLYFILLS,
+      '@salesforce/apex-lsp-shared/observability/workerTracing':
+        '@salesforce/apex-lsp-shared/observability/workerTracing.browser',
+    },
     plugins: [stubApexParserCheckPlugin],
   };
   const result = await build(options);
@@ -81,6 +85,8 @@ describe('browser Effect compilation pool', () => {
         path.resolve(__dirname, '../fixtures/browserCompilationPoolHarness.ts'),
       ),
     ]);
+    expect(workerSource).not.toContain('@opentelemetry/context-async-hooks');
+    expect(workerSource).not.toContain('require("async_hooks")');
     const browser = await chromium.launch({ headless: true });
 
     try {

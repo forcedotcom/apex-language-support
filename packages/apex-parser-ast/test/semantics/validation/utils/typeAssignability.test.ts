@@ -12,6 +12,7 @@ import {
 } from '../../../../src/semantics/validation/utils/typeAssignability';
 import { SymbolKind } from '../../../../src/types/symbol';
 import type { TypeSymbol } from '../../../../src/types/symbol';
+import { vi } from 'vitest';
 
 describe('typeAssignability', () => {
   const exceptionSymbol: TypeSymbol = {
@@ -76,6 +77,20 @@ describe('typeAssignability', () => {
           allSymbols,
         }),
       ).toBe(true);
+    });
+
+    it('uses parser-owned type lookup when supplied', () => {
+      const typeSymbolsByName = vi.fn((name: string) =>
+        allSymbols.filter((symbol) => symbol.name.toLowerCase() === name),
+      );
+
+      expect(
+        isAssignable('AuraHandledException', 'Exception', ctx, {
+          typeSymbolsByName,
+        }),
+      ).toBe(true);
+      expect(typeSymbolsByName).toHaveBeenCalledWith('aurahandledexception');
+      expect(typeSymbolsByName).toHaveBeenCalledWith('exception');
     });
   });
 

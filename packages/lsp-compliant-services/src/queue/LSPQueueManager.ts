@@ -163,8 +163,15 @@ const CODE_ACTION_COALESCE_MS = 150;
  * symbols on web and returns an empty, isIncomplete result. They always
  * dispatch straight to the pool and skip the gate.
  *
- * Types NOT listed here (implementation, codeLens, diagnostics) read the
- * dataOwner graph and still need the gate to avoid a cold-open empty read.
+ * Diagnostics also skips the gate. The request worker receives live content and
+ * can return parser/current diagnostics plus only validators whose declared
+ * parser prerequisites are available. Its owner-bound enrichment flight later
+ * triggers the complete semantic refresh, so sending it to the coordinator's
+ * local full-validation fallback would turn a pending report into an expensive,
+ * timeout-detached request.
+ *
+ * Types NOT listed here (implementation, codeLens) read the dataOwner graph and
+ * still need the gate to avoid a cold-open empty read.
  */
 const SELF_LOADING_REQUEST_TYPES = new Set<LSPRequestType>([
   'completion',
@@ -174,6 +181,7 @@ const SELF_LOADING_REQUEST_TYPES = new Set<LSPRequestType>([
   'codeAction',
   'documentSymbol',
   'semanticTokens',
+  'diagnostics',
   // renameLocal (W-23631077) recompiles the cursor file STANDALONE from
   // req.content in the pool worker (RenameProcessingService.resolveRename), so like the others it
   // does not depend on the dataOwner graph being current. Without this entry

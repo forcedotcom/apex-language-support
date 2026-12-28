@@ -41,6 +41,7 @@ export const DEFAULT_APEX_SETTINGS: ApexLanguageServerSettings = {
     environment: {
       runtimePlatform: 'desktop',
       serverMode: 'production',
+      symbolStateRecorderDetail: 'off',
       profilingMode: 'none',
       profilingType: 'cpu',
       commentCollectionLogLevel: 'info',

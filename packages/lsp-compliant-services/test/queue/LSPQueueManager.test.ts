@@ -1162,6 +1162,38 @@ describe('LSPQueueManager - New Effect-TS Implementation', () => {
         );
         expect(result).toEqual({ data: [0, 0, 6, 0, 0] });
       });
+
+      it('dispatches diagnostics for a pending open file to return a staged report', async () => {
+        const manager = LSPQueueManager.getInstance();
+        const dispatch = vi.fn().mockResolvedValue({ items: [], kind: 'full' });
+        const awaitSymbolDataReady = vi
+          .fn()
+          .mockResolvedValue({ ready: false, reason: 'timeout' });
+        manager.setWorkerDispatcher({
+          isAvailable: () => true,
+          canDispatch: () => true,
+          dispatchesToPool: () => true,
+          isFileOpen: () => true,
+          awaitSymbolDataReady,
+          dispatch,
+        });
+
+        const result = await manager.submitDiagnosticsRequest({
+          textDocument: { uri: 'file:///Pending.cls' },
+        });
+
+        // Diagnostics handles an incomplete owner graph in its request worker
+        // by publishing parser/current findings and semantic-pending state.
+        // Falling back locally would run full validation before that report.
+        expect(awaitSymbolDataReady).not.toHaveBeenCalled();
+        expect(dispatch).toHaveBeenCalledWith(
+          'diagnostics',
+          expect.objectContaining({
+            textDocument: { uri: 'file:///Pending.cls' },
+          }),
+        );
+        expect(result).toEqual({ items: [], kind: 'full' });
+      });
     });
 
     it('should submit document symbol request', async () => {

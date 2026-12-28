@@ -68,7 +68,11 @@ Impact before the fix: queued prerequisite enrichment could update semantic stat
 
 ### 2. Initial diagnostics can intentionally be incomplete
 
-`DiagnosticProcessingService` returns cached parser diagnostics promptly, queues prerequisite enrichment, and documents that semantic diagnostics are expected on the subsequent refresh pull.
+`DiagnosticProcessingService` returns cached parser diagnostics promptly. It
+queues prerequisite enrichment only after it has retrieved a symbol table for
+the current document version; when the table is stale or absent, it records a
+pending symbol-table prerequisite and returns parser diagnostics without
+semantic validation. Semantic diagnostics are expected on a later refresh pull.
 
 - `packages/lsp-compliant-services/src/services/DiagnosticProcessingService.ts:320-344`
 - `packages/lsp-compliant-services/src/services/DiagnosticProcessingService.ts:544-563`
@@ -106,6 +110,13 @@ The cache stores parser diagnostics separately from thorough semantic diagnostic
 Semantic diagnostics are returned from cache only when both the document version and symbol-manager graph revision exactly match the recorded complete state. A newer document version clears cached parser and semantic diagnostics and their state, including when a metadata-only lifecycle merge does not carry a new diagnostic snapshot. Older document-state merges are rejected, and an older graph completion cannot overwrite a newer graph result.
 
 This preserves immediately useful parser diagnostics while preventing them from being represented as complete semantic results. It also prevents an unchanged source from reusing a result calculated from obsolete semantic state.
+
+A parser snapshot with syntax errors is explicitly syntax-incomplete. Although
+parser recovery can retain useful symbol information for editor features, pull
+diagnostics return only its parser diagnostics, record a `partial` state blocked
+on semantic prerequisites, and do not queue enrichment, cross-file resolution,
+or semantic validation. That uncertainty remains until an error-free reparse
+replaces the snapshot.
 
 ### 5. Readiness is deterministic in workers and local diagnostics await parser state by event
 
@@ -168,6 +179,8 @@ stateDiagram-v2
 - diagnostics were calculated against the relevant current semantic graph revision;
 - no known prerequisite that can affect this document remains outstanding;
 - when those conditions cannot be satisfied, the result is explicitly marked parser-only, partial, or blocked rather than represented as complete.
+- a syntax-incomplete parse is parser-only and cannot be promoted through
+  semantic enrichment or validation.
 
 This model must remain parser-owned. Source text may be transported to the parser and used for ranges, but no raw-text fallback may infer symbols, dependencies, or semantic diagnostic facts.
 
@@ -317,3 +330,35 @@ In the worker-enabled topology, diagnostic processing runs in a request-pool wor
 If the data owner rejects the write-back, the worker invalidates the completed prerequisite entry for that URI and document version. A later diagnostic pull can then rerun prerequisites and retry the authoritative commit; it does not request a refresh until a write-back is accepted.
 
 The follow-up runs on an independent worker runtime rather than the request Effect scope, which closes when the parser-owned diagnostic response is serialized. This ensures returning the initial response cannot interrupt enrichment, the accepted write-back, or the subsequent refresh signal.
+
+### Lifecycle tracing
+
+Tracing makes this asynchronous hand-off observable without changing the
+parser-owned response path. Lifecycle spans include the URI, document version,
+editor-session epoch, and the `didOpen`, `didChange`, `didSave`, or `didClose`
+event. Interactive compilation records its trigger and whether it compiled or
+skipped missing, superseded, or already-current work.
+
+Diagnostic spans mark whether a pull started or joined the in-flight work and
+record the report kind, item count, diagnostic lifecycle stage, and outstanding
+prerequisite count. The detached `diagnostic.prerequisiteEnrichment` span
+records the document URI, version, requested detail level, whether prerequisites
+changed, and whether a write-back was attempted and accepted. These attributes
+distinguish an intentionally parser-first response from a failed or rejected
+follow-up commit.
+
+Each detached prerequisite run also captures its active W3C Effect trace
+context. `DiagnosticProcessingService` passes it through
+`PrerequisiteOrchestrationService` to `LayerEnrichmentService`, which reapplies
+it when running its internal Effect through worker tracing. The resulting
+`layerEnrichment.*` spans are therefore children of
+`diagnostic.prerequisite.run`. Browser tracing hooks are intentionally no-ops;
+this propagation adds no browser tracing or exporter behavior.
+
+The worker tracer also creates child spans for each coordinated diagnostic
+phase: `prerequisiteOrchestration.inspectState`,
+`prerequisiteOrchestration.enrichFiles`,
+`prerequisiteOrchestration.resolveCrossFile`, and
+`prerequisiteOrchestration.stabilizeRevision`. They record only the URI,
+request type, revision-loop iteration, and, for enrichment, requested detail
+level.

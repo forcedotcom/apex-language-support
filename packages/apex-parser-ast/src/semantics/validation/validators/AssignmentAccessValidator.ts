@@ -73,10 +73,15 @@ export const AssignmentAccessValidator: Validator = {
       const writeReferences = allReferences.filter(
         (ref) => ref.access === 'write' || ref.access === 'readwrite',
       );
+      let chainedWriteMs = 0;
+      let standaloneWriteMs = 0;
+      let chainedWriteCount = 0;
+      let standaloneWriteCount = 0;
 
       for (const ref of writeReferences) {
         // Handle chained references
         if (isChainedSymbolReference(ref) && ref.chainNodes) {
+          const validationStart = performance.now();
           yield* validateChainedWriteAccess(
             ref,
             ref.chainNodes,
@@ -84,17 +89,32 @@ export const AssignmentAccessValidator: Validator = {
             symbolManager,
             errors,
           );
+          chainedWriteMs += performance.now() - validationStart;
+          chainedWriteCount++;
         }
         // Handle standalone FIELD_ACCESS references
         else if (ref.context === ReferenceContext.FIELD_ACCESS) {
+          const validationStart = performance.now();
           yield* validateFieldWriteAccess(
             ref,
             symbolTable,
             symbolManager,
             errors,
           );
+          standaloneWriteMs += performance.now() - validationStart;
+          standaloneWriteCount++;
         }
       }
+
+      yield* Effect.annotateCurrentSpan({
+        'diagnostic.assignment_access.chained_write_count': chainedWriteCount,
+        'diagnostic.assignment_access.chained_write_ms':
+          Math.round(chainedWriteMs),
+        'diagnostic.assignment_access.standalone_write_count':
+          standaloneWriteCount,
+        'diagnostic.assignment_access.standalone_write_ms':
+          Math.round(standaloneWriteMs),
+      });
 
       yield* Effect.logDebug(
         `AssignmentAccessValidator: checked ${writeReferences.length} write references, ` +

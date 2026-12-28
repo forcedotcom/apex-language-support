@@ -18,6 +18,32 @@ The package is built around a few core concepts that work together to turn raw s
   - Layered listeners (`VisibilitySymbolListener`, parameterized by `'public-api'`, `'protected'`, or `'private'`; plus `StructureListener`, `BlockContentListener`, and `FullSymbolCollectorListener`): Specialized listeners for progressive symbol collection based on visibility levels.
 - **`ResourceLoader`**: A singleton service that manages the Standard Apex Library using an in-memory file system (memfs). It provides access to compiled symbol tables and source code for standard Apex classes like `System`, `Database`, `Schema`, etc.
 
+### Full Collector Options
+
+`FullSymbolCollectorListener` collects declarations, lexical block structure, body
+locals, and expression references by default. Its `blockContentMode` option
+controls the independent method-body pass:
+
+- `'full'` (default) collects local symbols, nested body scopes, and expression
+  references.
+- `'references-only'` collects parser-owned body references without adding local
+  symbols or nested body scopes. Use this profile when a consumer needs body
+  identifier classification but not a local symbol table, such as semantic
+  tokens.
+- `'none'` skips the body pass. The resulting table retains declarations and
+  source ranges but omits method-local symbols, nested body scopes, and body
+  expression references.
+
+The legacy `{ collectBlockContent: false }` option remains supported and is
+equivalent to `{ blockContentMode: 'none' }`. When both options are supplied,
+`blockContentMode` takes precedence.
+
+```typescript
+const listener = new FullSymbolCollectorListener(undefined, {
+  blockContentMode: 'references-only',
+});
+```
+
 ## Architecture and Workflow
 
 The package uses a classic compiler front-end architecture based on the ANTLR parser-generator tool.
@@ -117,6 +143,100 @@ The `SymbolTable` class manages all symbols using parentId-based containment:
 - `getSymbolsInScope(scopeId)`: Returns all symbols where `parentId === scopeId`
 - `getCurrentScopePath(parentScope)`: Builds the scope path for ID generation
 - `findSymbolInScope(scopeId, name)`: Finds a symbol by name within a specific scope
+- `hasExactSymbolInScope(scopeId, name)`: Checks for an exact-case declaration within a specific scope
+- `getVariableLikeSymbolsByName(name)`: Returns read-only parser-owned candidates for a case-insensitive variable, parameter, field, or property name
+- `getTypeSymbolsByName(name)`: Returns read-only parser-owned candidates for a case-insensitive class, interface, enum, or sObject declaration in this table only
+- `getMethodsForTypeByName(typeId, name)`: Returns read-only parser-owned methods declared directly on a type or in its class blocks
+
+#### Parser-Owned Lexical Lookup Indexes
+
+`SymbolTable` incrementally maintains a parser-owned scope-and-name index,
+keyed by parent scope ID (or the file root) and lowercased Apex name.
+`addSymbol` populates it as declarations are collected, and wire rehydration
+repopulates it from serialized symbols. This lets scope-local declaration
+validation query the current table between additions without rebuilding the
+broader lazy lexical indexes.
+
+The broader lexical indexes are lazily derived from the parser-populated
+`symbolArray`: block scopes; case-insensitive variable-like candidates
+(variables, parameters, fields, and properties); type-declaration candidates
+(classes, interfaces, enums, and sObjects); and class-block ownership.
+
+`findSymbolInScope(scopeId, name)` and `findSymbolInCurrentScope(name, scope)`
+use the incremental scope-and-name index. When multiple candidates differ only
+by case, they preserve exact-case preference; otherwise, they return the first
+case-insensitive candidate, consistent with Apex identifier semantics. All
+indexes are table-local, parser-owned, and neither infer semantic state from raw
+source text nor form a persistent cache.
+
+`hasExactSymbolInScope(scopeId, name)` uses that same incremental index for
+exact-case-only existence checks. The collector uses it while narrowing chained
+references, preserving that chain classification's historical case-sensitive
+behavior without filtering every symbol in the scope.
+
+Structural blocks have a separate incremental reconciliation index, keyed by
+the parser-derived file URI, `scopeType`, and block `symbolRange` start
+position. `StructureListener` creates the blocks first; later collector passes
+use that exact key to reuse the structural block and attach its semantic parent.
+Wire rehydration rebuilds the same index. Reconciliation does not compare raw
+source text or search overlapping ranges.
+
+`addTypeReference` also indexes references by the exact end position of their
+parser-provided identifier range. When the collector prevents a duplicate
+generic type reference, it narrows that end-position bucket by the complete
+identifier range and name, then applies the caller's context predicate. This
+avoids scanning every reference while retaining the existing caller-defined
+semantic constraints.
+
+References also have an exact identifier-start index. An initializer whose
+type is known links to its parser-owned reference by that exact start position
+and the expected reference context. The established range-containment query is
+retained only as a compatibility fallback for references whose outer parser
+range contains the expression start.
+
+Finalized chain references are additionally retained as an insertion-ordered
+parser-owned subset of the complete reference list. Initializer inference uses
+that subset for its chain-overlap fallback, rather than taking a snapshot of
+and filtering every reference. This preserves the previous overlap semantics
+while avoiding unrelated reference work.
+
+`findContainingBlockSymbol` and `resolveVariableAtPosition` reuse the shared
+block-scope and variable-like indexes. `getVariableLikeSymbolsByName(name)`
+and `getTypeSymbolsByName(name)` expose matching candidate arrays as read-only
+views; callers must not mutate them. Type candidates are same-file only;
+cross-file resolution belongs to `ApexSymbolManager`. `TypeVisibilityValidator`
+and `NewExpressionValidator` use the same-file type candidates before querying
+that manager. These APIs preserve parser-owned semantic state and never infer
+symbols or scopes from raw source text.
+
+`getMethodsForTypeByName(typeId, name)` uses the same table-local indexes. It
+includes methods parented by the type and by that type's parser-created class
+blocks, so callers do not need to recreate class-block ownership rules.
+
+Position-based containment starts with the parser-owned scope hierarchy.
+`findContainingSymbolFromSymbolTable` follows each block's `parentId` through
+`getSymbolById` to find its method or type owner, then uses `getRoots` for its
+top-level type fallback. These table lookups replace repeated flat-table scans;
+they preserve the existing parser-table ownership rules and do not infer
+semantic state from source text.
+
+When `ApexSymbolCollectorListener` needs the current method name, it first uses
+the direct method scope. Its scope fallback follows each parent ID through
+`getSymbolById`, returning only method or constructor symbols and continuing
+only through block scopes. This preserves the existing scope traversal and kind
+guards without repeatedly scanning every symbol in the table.
+
+Current-type resolution follows the same ownership model: for a class block,
+the collector resolves its parent ID with `getSymbolById` and accepts it only
+when it passes the existing type-symbol guard. This preserves class-block parent
+semantics without a flat `getAllSymbols()` search.
+
+For a cross-file method query, `ApexSymbolManager.findMethodsInType(type, name)`
+routes the type to its current parser table, then delegates to that table's
+method lookup. The manager owns the type-to-table graph and its freshness;
+validators query the manager first and may use their current table only as a
+same-table fallback. Validators do not keep external-file method caches or
+infer methods from raw source text.
 
 ```typescript
 const classBlock = symbolTable.getSymbolById(classBlockId);
@@ -172,6 +292,7 @@ import {
   ApexReferenceResolver,
   ApexSymbolManager,
 } from '@salesforce/apex-lsp-parser-ast';
+import { Effect } from 'effect';
 
 // 1. Compile Apex source and collect symbols
 const compiler = new CompilerService();
@@ -200,9 +321,7 @@ const layeredResult = compiler.compileLayered(
 
 // 4. Register symbols with a manager for cross-file queries
 const manager = new ApexSymbolManager();
-for (const s of symbolTable.getAllSymbols()) {
-  manager.addSymbol(s, 'MyClass.cls', symbolTable);
-}
+await Effect.runPromise(manager.addSymbolTable(symbolTable, 'MyClass.cls'));
 
 // 5. Run semantic validation
 import {
@@ -211,7 +330,6 @@ import {
   ValidationTier,
   ValidatorRegistryLive,
 } from '@salesforce/apex-lsp-parser-ast';
-import { Effect } from 'effect';
 
 await Effect.runPromise(
   initializeValidators().pipe(Effect.provide(ValidatorRegistryLive)),
@@ -269,9 +387,35 @@ constructor type references.
 
 This separation means all listener layers (full and layered) can reuse the same resolution logic, and references can be resolved progressively as more symbols become available.
 
+### Symbol-Table Ingestion
+
+Use `ApexSymbolManager.addSymbolTable()` to ingest a parser-produced table. It
+registers the table once, selects the canonical table for the file, and then
+adds symbols from that canonical table to the graph. Its internal per-symbol
+path records that the table is already registered, avoiding redundant table
+registration for every symbol.
+
+Large tables are inserted in cooperative batches. After each event-loop yield,
+ingestion verifies that the same table remains canonical for the file. If a
+newer table superseded it while yielding, the older ingestion stops rather than
+continuing to mutate the graph from stale data.
+
+When registration merges tables, `ApexSymbolRefManager` reconciles existing and
+incoming symbols through a key-indexed map. This preserves symbols absent from
+partial tables and applies richer incoming symbol detail without repeatedly
+linearly searching the incoming symbol collection.
+
 ### Reference Graph and Query APIs
 
 The system maintains a directed reference graph layered over `SymbolTable` data, with edges carrying compact context (e.g., `methodName`, `parameterIndex`, `namespace`).
+
+`ApexSymbolRefManager` keeps a bounded, case-insensitive cache of parser-derived
+`findSymbolByName` results. Entries are derived from the graph's name and FQN
+indexes rather than source-text heuristics. The cache is graph-scoped, not
+document-scoped: it is cleared conservatively whenever symbols are added or
+symbol tables are merged, a file is removed, stale declarations are evicted
+after a re-parse, or the entire manager is cleared. Subsequent lookups then
+derive results from the current indexes.
 
 Core queries:
 
@@ -299,6 +443,12 @@ The package provides a comprehensive **2-tier semantic validation system** that 
 - **TIER 1 (IMMEDIATE)**: Fast validations that run on every keystroke (PublishDiagnostics). Must complete in <500ms and operate on same-file data only.
 - **TIER 2 (THOROUGH)**: Comprehensive validations that run on save or explicit request (Pull Diagnostics). Can take 2-5 seconds and may load missing artifacts for cross-file analysis.
 
+In LSP diagnostic processing, these tiers require a syntax-complete parser
+snapshot. ANTLR recovery may preserve symbols for editor features after syntax
+errors, but the language server returns parser diagnostics only and does not
+enrich, resolve across files, or run semantic validators until a later
+error-free parse.
+
 ### Architecture
 
 - **`ValidatorRegistry`**: Central registry with Effect-based execution
@@ -310,6 +460,73 @@ The package provides a comprehensive **2-tier semantic validation system** that 
 - **56 Validators**: 44 TIER 1 + 12 TIER 2
 
 See [SEMANTIC_VALIDATION_STATUS.md](./SEMANTIC_VALIDATION_STATUS.md) for the complete validator list and error code coverage.
+
+Within a tier, `ValidatorRegistry` runs eligible validators sequentially in
+registry priority order. This prevents concurrent validators from contending
+with parser-table and graph reads or racing mutable semantic enrichment; a
+validator completes before the next validator begins.
+
+### Validation Tracing
+
+When a caller provides the worker tracer runtime, `ValidatorRegistry` wraps each
+eligible validator in a `diagnostic.validator` span. The span records the
+validator ID, name, tier, parser-owned prerequisite requirements, validity, and
+error and warning counts. Validators skipped because their prerequisites are not
+met do not emit a span; callers can use `getValidatorPrerequisiteCoverage` to
+report eligible and deferred validators without running them.
+
+Validators can add aggregate, validator-specific attributes to their active
+span. For example, `DuplicateSymbolValidator` reports its input symbol, field,
+and variable counts plus aggregate index, field-validation, and
+variable-validation durations under the `diagnostic.duplicate_symbol.*`
+attribute namespace. These measurements describe one validation invocation;
+they do not retain document or symbol-table state.
+
+`MethodResolutionValidator` also reports aggregate call-resolution timings and
+`diagnostic.method_resolution.target_type_cache_hits` and
+`diagnostic.method_resolution.target_type_cache_misses`. Bounded subphase
+durations identify receiver work in
+`diagnostic.method_resolution.receiver_resolved_symbol_ms`,
+`diagnostic.method_resolution.receiver_lexical_lookup_ms`,
+`diagnostic.method_resolution.receiver_scope_lookup_ms`,
+`diagnostic.method_resolution.receiver_scope_symbol_lookup_ms`,
+`diagnostic.method_resolution.receiver_fallback_candidate_ms`,
+`diagnostic.method_resolution.receiver_manager_name_lookup_ms`, and
+`diagnostic.method_resolution.receiver_stdlib_check_ms`; and argument work in
+`diagnostic.method_resolution.argument_extraction_ms` and
+`diagnostic.method_resolution.argument_assignability_ms`. All timing and cache
+attributes aggregate one validator invocation only; they do not retain
+cross-document or persistent cache state. Receiver lookup uses SymbolTable's
+shared parser-owned lexical indexes; the validator retains only request-local
+memoization of containing scopes by source position.
+`receiver_scope_lookup_ms` measures scope containment lookup, while
+`receiver_scope_symbol_lookup_ms` measures the subsequent `SymbolTable.lookup`;
+both are included in `receiver_lexical_lookup_ms`.
+
+`TypeVisibilityValidator` records bounded aggregate type-reference counts and
+phase durations under `diagnostic.type_visibility.*`. Its attributes cover
+declarations, parameter types, return types, resolved types, and aggregate type
+resolution, visibility-check, and version-check durations. They describe one
+validator invocation and do not include type names or other symbol identity.
+
+`MethodCallValidator` records `diagnostic.method_call.new_expression_count` and
+`diagnostic.method_call.method_call_count`, plus aggregate
+`parse_ms`, `parse_tree_walk_ms`, `constructability_ms`,
+`constructability_type_lookup_ms`, `method_validation_ms`,
+`containing_class_lookup_ms`, `receiver_lookup_ms`, `target_class_lookup_ms`,
+`method_hierarchy_lookup_ms`, `method_policy_ms`, `protected_constructor_ms`,
+`protected_constructor_class_lookup_ms`, and
+`protected_constructor_policy_ms` durations under the same namespace.
+`ForwardReferenceValidator` records
+`diagnostic.forward_reference.reference_count`,
+`resolved_variable_reference_count`, `resolved_symbol_lookup_ms`, and
+`comparison_ms`. These counts and durations aggregate only the active validator
+invocation; they do not produce per-expression or per-reference attributes, or
+retain state between invocations. For each resolved reference, the validator
+retrieves its declaration through the parser-owned `SymbolTable.getSymbolById`
+identity lookup rather than scanning the table's symbols; this is an O(1)
+implementation detail and does not change validation behavior or infer semantic
+state from raw source text.
 
 ### TIER 1 (IMMEDIATE) Validators
 
@@ -358,7 +575,10 @@ errors.push({
 
 ### Sequence Diagram: Document Open → 2-Tier Semantic Validation
 
-The following sequence diagram illustrates the complete flow from client opening a document through 2-tier semantic validation with queue-based processing and layered enrichment:
+The following sequence diagram illustrates the complete flow for a
+syntax-complete document from client opening through 2-tier semantic validation
+with queue-based processing and layered enrichment. Syntax-incomplete documents
+stop after returning parser diagnostics.
 
 ```mermaid
 sequenceDiagram
@@ -498,6 +718,12 @@ sequenceDiagram
 ## Comment Collection
 
 Comments are collected by default for language server functionality like hover documentation, code completion, and symbol information.
+
+For regular Apex compilation units, `CompilerService` collects comments directly
+from the lexer's hidden-channel token stream after parsing, avoiding an
+additional parse-tree traversal. Anonymous Apex (`.apex`) retains the
+parse-tree collection path because its synthetic wrapper must preserve the
+legacy public comment ordering and token behavior.
 
 The `CompilerService.compile()` method accepts comment-related options:
 

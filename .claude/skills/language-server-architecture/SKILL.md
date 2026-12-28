@@ -61,6 +61,13 @@ Coordinator (language-server main thread)
 - Receives document lifecycle events (open, change, save, close) and file events (created, renamed, deleted, URI-scheme evicted)
 - Serves symbol data to request-pool workers via QuerySymbolSubset
 - Accepts write-backs of enriched symbols from request-pool workers
+- For open, change, and save, acknowledge durable document storage before the
+  version-bound compilation and graph commit finish. Current-semantic requests
+  wait on the readiness latch; coalesce only identical in-flight URI, version,
+  editor-session epoch, and content snapshots, never the lifecycle storage
+  notifications themselves. Versions restart after close, so URI/version alone
+  cannot identify a live snapshot. Before compiling, skip a request whose
+  stored owner version has advanced or whose editor session is stale.
 
 ### Request-pool workers
 - Pool of workers for parallel LSP request processing
@@ -73,6 +80,9 @@ Coordinator (language-server main thread)
   enclosing chain as well as the narrowest leaf reference so the chain head's
   owning table can be fetched before missing-artifact resolution. Do not infer
   the receiver from raw source text.
+- Code Lens reads the committed local subset and must not start a fallback
+  full-detail compile for a live buffer. It may return no lenses until the
+  normal lifecycle compilation commits.
 
 ### Resource loader worker
 - Single worker, owns all standard Apex library data
@@ -121,6 +131,34 @@ LSP. LSP and coordinator-to-worker request payloads may carry only W3C
 The collector, replay, exporter selection, and sink lifecycle remain
 extension/client-owned. Browser workers do not use the desktop loopback
 collector.
+
+`workerTracing` is Node-only because it uses
+`@opentelemetry/context-async-hooks`. Browser server and nested-worker builds
+must alias that module to `workerTracing.browser`; do not rely on tree shaking
+or externalization to keep the Node dependency out of browser bundles. Keep
+W3C `traceparent` parsing and Effect parent-span application in a
+platform-neutral module so browser worker code can preserve propagated
+parentage without loading the Node tracing runtime, collector, or exporter.
+
+Compilation workers extract the `CompileApexFile` trace context and emit
+`compiler.compile` and `compiler.serializeSymbols` child spans. Do not route
+span payloads through the coordinator or LSP.
+
+Lifecycle spans record the document URI, version, editor-session epoch, and
+`didOpen`/`didChange`/`didSave`/`didClose` event. Interactive compile spans
+record the scheduling trigger and whether they compiled or skipped missing,
+stale, or already-current document work.
+
+Workspace ingestion and compilation chunk spans include the file URI, version,
+only for single-file chunks.
+
+`apex.environment.symbolStateRecorderDetail` is separate from OTLP tracing. It
+controls parser-owned semantic-state diagnostic capture: `off`, `summary`, or
+`full`. The extension defaults it to `summary` only for development-mode startup
+unless a user explicitly configures it; otherwise it is `off`. Propagate the
+selected detail through worker initialization, including compiler workers. Full
+detail retains compact whole-table snapshots, so use it only for targeted
+diagnostic captures.
 
 ## GlobalTypeRegistry
 

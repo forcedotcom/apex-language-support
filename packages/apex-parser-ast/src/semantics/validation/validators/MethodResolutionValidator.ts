@@ -105,6 +105,12 @@ export const MethodResolutionValidator: Validator = {
 
       // Get all symbols from the table
       const allSymbols = symbolTable.getAllSymbols();
+      const receiverLookupStart = performance.now();
+      const receiverLookupContext: ReceiverLookupContext = {
+        scopeByPosition: new Map(),
+        currentFileUri: symbolTable.getFileUri(),
+      };
+      const receiverLookupIndexMs = performance.now() - receiverLookupStart;
 
       // Find the containing class for context
       const containingClass = allSymbols.find((s): s is TypeSymbol =>
@@ -122,6 +128,113 @@ export const MethodResolutionValidator: Validator = {
 
       // Deduplicate: same logical call can produce multiple refs (e.g. chain nodes)
       const processedCalls = new Set<string>();
+      // Request-local parser/symbol-manager lookup reuse. A large file commonly
+      // invokes the same methods on the same receiver type many times; resolving
+      // that hierarchy per invocation repeats identical graph work.
+      const hierarchyMethodsByTargetAndName = new Map<string, MethodSymbol[]>();
+      const methodVisibilityByStaticContext = new Map<
+        MethodSymbol,
+        Map<boolean, Promise<boolean>>
+      >();
+      const targetTypeResolutionByContext = new Map<
+        string,
+        ReturnType<typeof resolveTypeName>
+      >();
+      let receiverResolutionMs = 0;
+      let targetResolutionMs = 0;
+      let hierarchyLookupMs = 0;
+      let visibilityMs = 0;
+      let argumentValidationMs = 0;
+      let returnValidationMs = 0;
+      let targetTypeResolutionCacheHitCount = 0;
+      let targetTypeResolutionCacheMissCount = 0;
+      const receiverProfile: ReceiverResolutionProfile = {
+        resolvedSymbolMs: 0,
+        lexicalLookupMs: 0,
+        scopeLookupMs: 0,
+        scopeSymbolLookupMs: 0,
+        fallbackCandidateMs: 0,
+        managerNameLookupMs: 0,
+        standardLibraryCheckMs: 0,
+      };
+      let argumentExtractionMs = 0;
+      let argumentAssignabilityMs = 0;
+
+      const resolveTargetTypeCached = (
+        typeName: string,
+        isStaticContext: boolean,
+      ) =>
+        Effect.gen(function* () {
+          const baseType = extractBaseTypeForResolution(typeName);
+          const cacheKey = `${options.namespace?.toLowerCase() ?? ''}:${isStaticContext}:${baseType.toLowerCase()}`;
+          const cached = targetTypeResolutionByContext.get(cacheKey);
+          if (cached) {
+            targetTypeResolutionCacheHitCount++;
+            return yield* Effect.promise(() => cached);
+          }
+
+          targetTypeResolutionCacheMissCount++;
+          const compilationContext: CompilationContext = {
+            namespace: options.namespace
+              ? Namespaces.create(options.namespace)
+              : null,
+            version: options.apiVersion ?? DEFAULT_SALESFORCE_API_VERSION,
+            isTrusted: true,
+            sourceType: 'FILE',
+            referencingType: containingClass,
+            enclosingTypes: [],
+            parentTypes: [],
+            isStaticContext,
+            currentSymbolTable: symbolTable,
+          };
+          const resolution = resolveTypeName(
+            [baseType],
+            compilationContext,
+            ReferenceTypeEnum.METHOD,
+            IdentifierContext.NONE,
+            symbolManager as unknown as SymbolProvider,
+          );
+          targetTypeResolutionByContext.set(cacheKey, resolution);
+          return yield* Effect.promise(() => resolution);
+        });
+
+      const findMethodsInHierarchyCached = (
+        targetClass: TypeSymbol,
+        methodName: string,
+      ) =>
+        Effect.gen(function* () {
+          const cacheKey = `${targetClass.fileUri ?? ''}:${targetClass.id}:${methodName.toLowerCase()}`;
+          const cached = hierarchyMethodsByTargetAndName.get(cacheKey);
+          if (cached) return cached;
+          const methods = yield* findMethodsInHierarchy(
+            symbolManager,
+            targetClass,
+            methodName,
+            allSymbols,
+          );
+          hierarchyMethodsByTargetAndName.set(cacheKey, methods);
+          return methods;
+        });
+
+      const isMethodVisibleCached = (
+        method: MethodSymbol,
+        isStaticContext: boolean,
+      ): Promise<boolean> => {
+        const byStaticContext =
+          methodVisibilityByStaticContext.get(method) ?? new Map();
+        const cached = byStaticContext.get(isStaticContext);
+        if (cached) return cached;
+        const visibility = isMethodVisible(
+          method,
+          containingClass,
+          isStaticContext,
+          symbolManager,
+          allSymbols,
+        );
+        byStaticContext.set(isStaticContext, visibility);
+        methodVisibilityByStaticContext.set(method, byStaticContext);
+        return visibility;
+      };
 
       // Validate each method call
       for (const methodCall of methodCalls) {
@@ -247,12 +360,16 @@ export const MethodResolutionValidator: Validator = {
         // Check if this is a qualified call (obj.method()) and resolve the receiver's type
         // If isStatic was set during enrichment, use it; otherwise fall back to detection
         if (methodCall.location) {
+          const receiverStart = performance.now();
           receiverType = yield* resolveMethodCallReceiverType(
             methodCall,
             symbolTable,
             symbolManager,
             options.tier,
+            receiverLookupContext,
+            receiverProfile,
           );
+          receiverResolutionMs += performance.now() - receiverStart;
 
           // Qualified call with unresolvable receiver - skip rather than validating against containing class
           // Detected by: chainNodes present, or dotted name (obj.method), or source fallback found receiver
@@ -264,6 +381,7 @@ export const MethodResolutionValidator: Validator = {
           }
 
           if (receiverType) {
+            const targetStart = performance.now();
             const qualifierNode = methodCall.chainNodes?.[0];
             let receiverName =
               qualifierNode?.name ??
@@ -277,8 +395,9 @@ export const MethodResolutionValidator: Validator = {
               const rcvName = receiverName;
               const callLocation = methodCall.location;
               const startScope = getContainingScopeForLocation(
-                symbolTable,
                 callLocation,
+                symbolTable,
+                receiverLookupContext,
               );
               let found = symbolTable.lookup(rcvName, startScope ?? null);
               const isVarFieldParam =
@@ -289,23 +408,21 @@ export const MethodResolutionValidator: Validator = {
               if (isVarFieldParam) {
                 receiverAsVariable = found as VariableSymbol;
               } else {
-                const allSymbols = symbolTable.getAllSymbols();
-                const currentFileUri = symbolTable.getFileUri();
-                receiverAsVariable = (allSymbols.find(
-                  (s) =>
-                    (s.kind === SymbolKind.Variable ||
-                      s.kind === SymbolKind.Field ||
-                      s.kind === SymbolKind.Parameter) &&
-                    s.name.toLowerCase() === rcvName.toLowerCase() &&
-                    (!currentFileUri || s.fileUri === currentFileUri),
-                ) ??
-                  allSymbols.find(
-                    (s) =>
-                      (s.kind === SymbolKind.Variable ||
-                        s.kind === SymbolKind.Field ||
-                        s.kind === SymbolKind.Parameter) &&
-                      s.name.toLowerCase() === rcvName.toLowerCase(),
-                  )) as VariableSymbol | undefined;
+                const candidates = symbolTable
+                  .getVariableLikeSymbolsByName(rcvName)
+                  .filter(
+                    (candidate): candidate is VariableSymbol =>
+                      candidate.kind === SymbolKind.Variable ||
+                      candidate.kind === SymbolKind.Field ||
+                      candidate.kind === SymbolKind.Parameter,
+                  );
+                receiverAsVariable =
+                  candidates.find(
+                    (candidate) =>
+                      !receiverLookupContext.currentFileUri ||
+                      candidate.fileUri ===
+                        receiverLookupContext.currentFileUri,
+                  ) ?? candidates[0];
               }
             }
 
@@ -320,28 +437,9 @@ export const MethodResolutionValidator: Validator = {
                   receiverAsVariable.type?.name ||
                   receiverType;
               }
-              const baseType = extractBaseTypeForResolution(receiverType);
-              const compilationContext: CompilationContext = {
-                namespace: options.namespace
-                  ? Namespaces.create(options.namespace)
-                  : null,
-                version: options.apiVersion ?? DEFAULT_SALESFORCE_API_VERSION,
-                isTrusted: true,
-                sourceType: 'FILE',
-                referencingType: containingClass,
-                enclosingTypes: [],
-                parentTypes: [],
-                isStaticContext: isStaticCall,
-                currentSymbolTable: symbolTable,
-              };
-              const resolutionResult = yield* Effect.promise(() =>
-                resolveTypeName(
-                  [baseType],
-                  compilationContext,
-                  ReferenceTypeEnum.METHOD,
-                  IdentifierContext.NONE,
-                  symbolManager,
-                ),
+              const resolutionResult = yield* resolveTargetTypeCached(
+                receiverType,
+                isStaticCall,
               );
               if (
                 resolutionResult.isResolved &&
@@ -369,27 +467,9 @@ export const MethodResolutionValidator: Validator = {
                       ? preResolvedSymbol.namespace
                       : (preResolvedSymbol.namespace?.toString?.() ?? '');
                   if (isPrimaryImplicitNamespace(preResolvedNamespace)) {
-                    const compilationContext: CompilationContext = {
-                      namespace: Namespaces.create(options.namespace),
-                      version:
-                        options.apiVersion ?? DEFAULT_SALESFORCE_API_VERSION,
-                      isTrusted: true,
-                      sourceType: 'FILE',
-                      referencingType: containingClass,
-                      enclosingTypes: [],
-                      parentTypes: [],
-                      isStaticContext: true,
-                      currentSymbolTable: symbolTable,
-                    };
-                    const baseType = extractBaseTypeForResolution(receiverType);
-                    const namespacedResult = yield* Effect.promise(() =>
-                      resolveTypeName(
-                        [baseType],
-                        compilationContext,
-                        ReferenceTypeEnum.METHOD,
-                        IdentifierContext.NONE,
-                        symbolManager as unknown as SymbolProvider,
-                      ),
+                    const namespacedResult = yield* resolveTargetTypeCached(
+                      receiverType,
+                      true,
                     );
                     if (
                       namespacedResult.isResolved &&
@@ -406,28 +486,9 @@ export const MethodResolutionValidator: Validator = {
                 // Receiver is not a variable - resolve as type (static call candidate).
                 // Do this even when enrichment set isStatic=false, because that flag
                 // can be stale for qualified static calls like Test.foo().
-                const compilationContext: CompilationContext = {
-                  namespace: options.namespace
-                    ? Namespaces.create(options.namespace)
-                    : null,
-                  version: options.apiVersion ?? DEFAULT_SALESFORCE_API_VERSION,
-                  isTrusted: true,
-                  sourceType: 'FILE',
-                  referencingType: containingClass,
-                  enclosingTypes: [],
-                  parentTypes: [],
-                  isStaticContext: isStaticCall,
-                  currentSymbolTable: symbolTable,
-                };
-                const baseType = extractBaseTypeForResolution(receiverType);
-                const resolutionResult = yield* Effect.promise(() =>
-                  resolveTypeName(
-                    [baseType],
-                    compilationContext,
-                    ReferenceTypeEnum.METHOD,
-                    IdentifierContext.NONE,
-                    symbolManager,
-                  ),
+                const resolutionResult = yield* resolveTargetTypeCached(
+                  receiverType,
+                  isStaticCall,
                 );
                 if (
                   resolutionResult.isResolved &&
@@ -440,16 +501,17 @@ export const MethodResolutionValidator: Validator = {
                 }
               }
             }
+            targetResolutionMs += performance.now() - targetStart;
           }
         }
 
         // Find all methods with this name in the target class hierarchy
-        const candidateMethods = yield* findMethodsInHierarchy(
-          symbolManager,
+        const hierarchyStart = performance.now();
+        const candidateMethods = yield* findMethodsInHierarchyCached(
           targetClass,
           methodName,
-          allSymbols,
         );
+        hierarchyLookupMs += performance.now() - hierarchyStart;
 
         if (candidateMethods.length === 0) {
           // Intermediate field accesses may remain unresolved. A resolved immediate
@@ -474,22 +536,18 @@ export const MethodResolutionValidator: Validator = {
         }
 
         // Filter methods by visibility and static/instance context
+        const visibilityStart = performance.now();
         const visibilityResults = yield* Effect.promise(() =>
           Promise.all(
             candidateMethods.map((method) =>
-              isMethodVisible(
-                method,
-                containingClass,
-                isStaticCall,
-                symbolManager,
-                allSymbols,
-              ),
+              isMethodVisibleCached(method, isStaticCall),
             ),
           ),
         );
         const visibleMethods = candidateMethods.filter(
           (_, i) => visibilityResults[i],
         );
+        visibilityMs += performance.now() - visibilityStart;
 
         if (visibleMethods.length === 0) {
           // No visible methods found
@@ -545,13 +603,17 @@ export const MethodResolutionValidator: Validator = {
         }
 
         // TIER 2: Match parameter types (enhanced validation)
+        const argumentStart = performance.now();
         if (visibleMethods.length > 0) {
+          const argumentExtractionStart = performance.now();
           const argTypes = resolveMethodCallArgumentTypes(
             methodCall,
             symbolTable,
           );
+          argumentExtractionMs += performance.now() - argumentExtractionStart;
 
           if (argTypes !== undefined && argTypes.length > 0) {
+            const argumentAssignabilityStart = performance.now();
             // Extract generic type arguments from receiver type if this is an instance call
             // e.g., List<Coordinates> -> Coordinates
             // Map<String, Integer> -> K=String, V=Integer
@@ -598,7 +660,11 @@ export const MethodResolutionValidator: Validator = {
                   argType ?? '',
                   paramType ?? '',
                   'method-parameter',
-                  { allSymbols },
+                  {
+                    allSymbols,
+                    typeSymbolsByName: (name) =>
+                      symbolTable.getTypeSymbolsByName(name),
+                  },
                 );
 
                 if (!assignable) {
@@ -631,9 +697,13 @@ export const MethodResolutionValidator: Validator = {
                 code: ErrorCodes.METHOD_DOES_NOT_SUPPORT_PARAMETER_TYPE,
               });
             }
+            argumentAssignabilityMs +=
+              performance.now() - argumentAssignabilityStart;
           }
         }
+        argumentValidationMs += performance.now() - argumentStart;
 
+        const returnStart = performance.now();
         validateMethodReturnType(
           methodCall,
           visibleMethods,
@@ -641,7 +711,53 @@ export const MethodResolutionValidator: Validator = {
           allSymbols,
           errors,
         );
+        returnValidationMs += performance.now() - returnStart;
       }
+
+      yield* Effect.annotateCurrentSpan({
+        'diagnostic.method_resolution.call_count': methodCalls.length,
+        'diagnostic.method_resolution.receiver_ms':
+          Math.round(receiverResolutionMs),
+        'diagnostic.method_resolution.receiver_lookup_index_ms': Math.round(
+          receiverLookupIndexMs,
+        ),
+        'diagnostic.method_resolution.receiver_resolved_symbol_ms': Math.round(
+          receiverProfile.resolvedSymbolMs,
+        ),
+        'diagnostic.method_resolution.receiver_lexical_lookup_ms': Math.round(
+          receiverProfile.lexicalLookupMs,
+        ),
+        'diagnostic.method_resolution.receiver_scope_lookup_ms': Math.round(
+          receiverProfile.scopeLookupMs,
+        ),
+        'diagnostic.method_resolution.receiver_scope_symbol_lookup_ms':
+          Math.round(receiverProfile.scopeSymbolLookupMs),
+        'diagnostic.method_resolution.receiver_fallback_candidate_ms':
+          Math.round(receiverProfile.fallbackCandidateMs),
+        'diagnostic.method_resolution.receiver_manager_name_lookup_ms':
+          Math.round(receiverProfile.managerNameLookupMs),
+        'diagnostic.method_resolution.receiver_stdlib_check_ms': Math.round(
+          receiverProfile.standardLibraryCheckMs,
+        ),
+        'diagnostic.method_resolution.target_ms':
+          Math.round(targetResolutionMs),
+        'diagnostic.method_resolution.target_type_cache_hits':
+          targetTypeResolutionCacheHitCount,
+        'diagnostic.method_resolution.target_type_cache_misses':
+          targetTypeResolutionCacheMissCount,
+        'diagnostic.method_resolution.hierarchy_ms':
+          Math.round(hierarchyLookupMs),
+        'diagnostic.method_resolution.visibility_ms': Math.round(visibilityMs),
+        'diagnostic.method_resolution.argument_ms':
+          Math.round(argumentValidationMs),
+        'diagnostic.method_resolution.argument_extraction_ms':
+          Math.round(argumentExtractionMs),
+        'diagnostic.method_resolution.argument_assignability_ms': Math.round(
+          argumentAssignabilityMs,
+        ),
+        'diagnostic.method_resolution.return_ms':
+          Math.round(returnValidationMs),
+      });
 
       return {
         isValid: errors.length === 0,
@@ -651,38 +767,47 @@ export const MethodResolutionValidator: Validator = {
     }),
 };
 
+interface ReceiverLookupContext {
+  readonly scopeByPosition: Map<string, ScopeSymbol | null>;
+  readonly currentFileUri: string | undefined;
+}
+
+interface ReceiverResolutionProfile {
+  resolvedSymbolMs: number;
+  lexicalLookupMs: number;
+  scopeLookupMs: number;
+  scopeSymbolLookupMs: number;
+  fallbackCandidateMs: number;
+  managerNameLookupMs: number;
+  standardLibraryCheckMs: number;
+}
+
 /**
- * Find the innermost scope (block) that contains the given location.
- * Used for scope-aware variable lookup (method-local variables).
+ * Find the innermost parser-owned scope (block) that contains the given
+ * location. SymbolTable owns the parser-derived scope index; this invocation
+ * only memoizes requests by full source position.
  */
 function getContainingScopeForLocation(
-  symbolTable: SymbolTable,
   location: {
     symbolRange?: { startLine?: number };
     identifierRange?: { startLine?: number; startColumn?: number };
   },
+  symbolTable: SymbolTable,
+  context: ReceiverLookupContext,
 ): ScopeSymbol | null {
   if (!location) return null;
   const line =
     location.identifierRange?.startLine ?? location.symbolRange?.startLine ?? 0;
-  const allSymbols = symbolTable.getAllSymbols();
-  const blocks = allSymbols.filter(
-    (s): s is ScopeSymbol => isBlockSymbol(s) && !!s.location,
-  );
-  let best: ScopeSymbol | null = null;
-  for (const block of blocks) {
-    const r = block.location?.identifierRange;
-    if (!r?.startLine || !r?.endLine) continue;
-    if (line >= r.startLine && line <= r.endLine) {
-      const extent = r.endLine - r.startLine;
-      const bestExtent = best
-        ? (best.location?.identifierRange?.endLine ?? 0) -
-          (best.location?.identifierRange?.startLine ?? 0)
-        : Infinity;
-      if (!best || extent < bestExtent) best = block;
-    }
-  }
-  return best;
+  const column = location.identifierRange?.startColumn ?? 0;
+  const key = `${line}:${column}`;
+  const cached = context.scopeByPosition.get(key);
+  if (cached !== undefined) return cached;
+  const scope = symbolTable.findContainingBlockSymbol({
+    line,
+    character: column,
+  });
+  context.scopeByPosition.set(key, scope);
+  return scope;
 }
 
 const referenceRangeKey = (reference: SymbolReference): string => {
@@ -744,14 +869,20 @@ function resolveMethodCallReceiverType(
   symbolTable: SymbolTable,
   symbolManager?: ISymbolManagerInterface,
   tier?: ValidationTier,
+  receiverLookupContext?: ReceiverLookupContext,
+  profile?: ReceiverResolutionProfile,
 ): Effect.Effect<string | null, never, never> {
   return Effect.gen(function* () {
     const immediateReceiver = methodCall.chainNodes?.at(-2);
     const receiverMethodId = immediateReceiver?.resolvedSymbolId;
     if (receiverMethodId && symbolManager) {
+      const resolvedSymbolStart = performance.now();
       const receiverMethod = yield* Effect.promise(() =>
         symbolManager.getSymbol(receiverMethodId),
       );
+      if (profile) {
+        profile.resolvedSymbolMs += performance.now() - resolvedSymbolStart;
+      }
       if (isMethodSymbol(receiverMethod) && receiverMethod.returnType) {
         const receiverType = immediateReceiver?.semanticContext?.indexedAccess
           ? indexedAccessResultType(receiverMethod.returnType)
@@ -778,33 +909,43 @@ function resolveMethodCallReceiverType(
         // Resolve the receiver's type
         // Try scope-aware lookup first (method-local variables), then same-file flat search
         const callLocation = methodCall.location;
-        const startScope = getContainingScopeForLocation(
-          symbolTable,
-          callLocation,
-        );
+        const lexicalLookupStart = performance.now();
+        const scopeLookupStart = performance.now();
+        const startScope = receiverLookupContext
+          ? getContainingScopeForLocation(
+              callLocation,
+              symbolTable,
+              receiverLookupContext,
+            )
+          : null;
+        if (profile) {
+          profile.scopeLookupMs += performance.now() - scopeLookupStart;
+        }
+        const scopeSymbolLookupStart = performance.now();
         let receiverSymbol = symbolTable.lookup(
           receiverName,
           startScope ?? null,
         );
+        if (profile) {
+          profile.scopeSymbolLookupMs +=
+            performance.now() - scopeSymbolLookupStart;
+          profile.lexicalLookupMs += performance.now() - lexicalLookupStart;
+        }
         if (!receiverSymbol) {
-          const allSymbols = symbolTable.getAllSymbols();
-          const currentFileUri = symbolTable.getFileUri();
+          const fallbackCandidateStart = performance.now();
+          const candidates =
+            symbolTable.getVariableLikeSymbolsByName(receiverName);
           receiverSymbol =
-            allSymbols.find(
-              (s) =>
-                (s.kind === SymbolKind.Variable ||
-                  s.kind === SymbolKind.Parameter ||
-                  s.kind === SymbolKind.Field) &&
-                s.name.toLowerCase() === receiverName.toLowerCase() &&
-                s.fileUri === currentFileUri,
-            ) ??
-            allSymbols.find(
-              (s) =>
-                (s.kind === SymbolKind.Variable ||
-                  s.kind === SymbolKind.Parameter ||
-                  s.kind === SymbolKind.Field) &&
-                s.name.toLowerCase() === receiverName.toLowerCase(),
-            );
+            candidates.find(
+              (candidate) =>
+                candidate.fileUri ===
+                (receiverLookupContext?.currentFileUri ??
+                  symbolTable.getFileUri()),
+            ) ?? candidates[0];
+          if (profile) {
+            profile.fallbackCandidateMs +=
+              performance.now() - fallbackCandidateStart;
+          }
         }
 
         if (
@@ -820,9 +961,14 @@ function resolveMethodCallReceiverType(
 
         // TIER 2: Cross-file resolution
         if (tier === ValidationTier.THOROUGH && symbolManager) {
+          const managerNameLookupStart = performance.now();
           const symbolsByName = yield* Effect.promise(() =>
             symbolManager.findSymbolByName(receiverName),
           );
+          if (profile) {
+            profile.managerNameLookupMs +=
+              performance.now() - managerNameLookupStart;
+          }
           const currentFileUri = symbolTable.getFileUri();
           // First try same-file match
           let foundVariable = symbolsByName.find(
@@ -849,9 +995,14 @@ function resolveMethodCallReceiverType(
 
           // Defer to symbol manager for built-in/standard type check
           if (receiverName) {
+            const standardLibraryCheckStart = performance.now();
             const isStdLib = yield* Effect.promise(() =>
               symbolManager.isStandardLibraryType(receiverName),
             );
+            if (profile) {
+              profile.standardLibraryCheckMs +=
+                performance.now() - standardLibraryCheckStart;
+            }
             if (isStdLib) {
               return receiverName;
             }

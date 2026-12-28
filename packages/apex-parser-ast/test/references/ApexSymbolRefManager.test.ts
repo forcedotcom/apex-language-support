@@ -27,6 +27,7 @@ import {
   reset as schedulerReset,
 } from '../../src/queue/priority-scheduler-utils';
 import { Effect } from 'effect';
+import { vi } from 'vitest';
 
 describe('ApexSymbolRefManager', () => {
   let graph: ApexSymbolRefManager;
@@ -941,6 +942,52 @@ describe('ApexSymbolRefManager', () => {
       expect(references).toHaveLength(1); // Should only have one reference
     });
 
+    it('allows an outgoing edge to be recreated after its file reference state is cleared', async () => {
+      const sourceUri = 'file:///test/EdgeSource.cls';
+      const targetUri = 'file:///test/EdgeTarget.cls';
+      await compileAndAddToManager(
+        'public class EdgeSource { public void call() {} }',
+        sourceUri,
+      );
+      await compileAndAddToManager('public class EdgeTarget {}', targetUri);
+
+      const source = graph.lookupSymbolByName('call')[0];
+      const target = graph.lookupSymbolByName('EdgeTarget')[0];
+      const location = {
+        symbolRange: {
+          startLine: 0,
+          startColumn: 0,
+          endLine: 0,
+          endColumn: 10,
+        },
+        identifierRange: {
+          startLine: 0,
+          startColumn: 0,
+          endLine: 0,
+          endColumn: 10,
+        },
+      };
+
+      graph.addReference(
+        source,
+        target,
+        ReferenceType.TYPE_REFERENCE,
+        location,
+      );
+      expect(graph.findReferencesTo(target)).toHaveLength(1);
+
+      graph.clearReferenceStateForFile(sourceUri);
+      expect(graph.findReferencesTo(target)).toHaveLength(0);
+
+      graph.addReference(
+        source,
+        target,
+        ReferenceType.TYPE_REFERENCE,
+        location,
+      );
+      expect(graph.findReferencesTo(target)).toHaveLength(1);
+    });
+
     it('should use internal separator for generated ref keys', async () => {
       const sourceCode = `
         public class SourceClass {
@@ -1667,6 +1714,66 @@ describe('ApexSymbolRefManager', () => {
     });
   });
 
+  describe('Name lookup cache invalidation', () => {
+    it('reuses a case-insensitive cached name result', () => {
+      const fileUri = 'file:///test/Cached.cls';
+      const symbol = createTestSymbol(
+        'CachedType',
+        SymbolKind.Class,
+        fileUri,
+        `${fileUri}#CachedType`,
+      );
+      graph.addSymbol(symbol, fileUri);
+      const getSymbol = vi.spyOn(graph, 'getSymbol');
+
+      expect(graph.findSymbolByName('cachedtype')).toEqual([symbol]);
+      expect(graph.findSymbolByName('CACHEDTYPE')).toEqual([symbol]);
+      expect(getSymbol).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes cached name results after symbol additions and file removal', () => {
+      const firstUri = 'file:///test/First.cls';
+      const secondUri = 'file:///test/Second.cls';
+      const first = createTestSymbol(
+        'CachedType',
+        SymbolKind.Class,
+        firstUri,
+        `${firstUri}#CachedType`,
+      );
+      const second = createTestSymbol(
+        'CachedType',
+        SymbolKind.Class,
+        secondUri,
+        `${secondUri}#CachedType`,
+      );
+
+      graph.addSymbol(first, firstUri);
+      expect(graph.findSymbolByName('cachedtype')).toEqual([first]);
+
+      graph.addSymbol(second, secondUri);
+      expect(graph.findSymbolByName('CACHEDTYPE')).toEqual([first, second]);
+
+      graph.removeFile(firstUri);
+      expect(graph.findSymbolByName('CachedType')).toEqual([second]);
+    });
+
+    it('refreshes cached name results after stale declarations are evicted', () => {
+      const fileUri = 'file:///test/Reparsed.cls';
+      const stale = createTestSymbol(
+        'ReparsedType',
+        SymbolKind.Class,
+        fileUri,
+        `${fileUri}#stale`,
+      );
+
+      graph.addSymbol(stale, fileUri);
+      expect(graph.findSymbolByName('ReparsedType')).toEqual([stale]);
+
+      graph.evictStaleFileDeclarations(fileUri, new Set());
+      expect(graph.findSymbolByName('reparsedtype')).toEqual([]);
+    });
+  });
+
   describe('File Operations', () => {
     it('should remove all symbols from a file', async () => {
       const testCode1 = `
@@ -1851,6 +1958,102 @@ describe('ApexSymbolRefManager', () => {
 
       const stats = graph.getStats();
       expect(stats.deferredReferences).toBe(1);
+    });
+
+    it('deduplicates an equivalent deferred reference before queueing', async () => {
+      const sourceCode = `
+        public class SourceClass {
+          public void sourceMethod() {}
+        }
+      `;
+      await compileAndAddToManager(sourceCode, 'file:///test/SourceClass.cls');
+
+      const sourceSymbol = graph.lookupSymbolByName('sourceMethod')[0];
+      const targetSymbol = createTestSymbol(
+        'UnavailableTarget',
+        SymbolKind.Class,
+        'file:///test/UnavailableTarget.cls',
+        'file:///test/UnavailableTarget.cls#UnavailableTarget$class',
+      );
+      const location = {
+        symbolRange: {
+          startLine: 3,
+          startColumn: 10,
+          endLine: 3,
+          endColumn: 27,
+        },
+        identifierRange: {
+          startLine: 3,
+          startColumn: 10,
+          endLine: 3,
+          endColumn: 27,
+        },
+      };
+
+      graph.addReference(
+        sourceSymbol,
+        targetSymbol,
+        ReferenceType.METHOD_CALL,
+        location,
+        { argumentCount: 1, argumentTypes: ['String'] },
+      );
+      graph.addReference(
+        sourceSymbol,
+        targetSymbol,
+        ReferenceType.METHOD_CALL,
+        location,
+        { argumentCount: 1, argumentTypes: ['String'] },
+      );
+
+      expect(graph.getDeferredReferences('UnavailableTarget')).toHaveLength(1);
+    });
+
+    it('keeps deferred references distinct when call-site semantics differ', async () => {
+      const sourceCode = `
+        public class SourceClass {
+          public void sourceMethod() {}
+        }
+      `;
+      await compileAndAddToManager(sourceCode, 'file:///test/SourceClass.cls');
+
+      const sourceSymbol = graph.lookupSymbolByName('sourceMethod')[0];
+      const targetSymbol = createTestSymbol(
+        'UnavailableTarget',
+        SymbolKind.Class,
+        'file:///test/UnavailableTarget.cls',
+        'file:///test/UnavailableTarget.cls#UnavailableTarget$class',
+      );
+      const location = {
+        symbolRange: {
+          startLine: 3,
+          startColumn: 10,
+          endLine: 3,
+          endColumn: 27,
+        },
+        identifierRange: {
+          startLine: 3,
+          startColumn: 10,
+          endLine: 3,
+          endColumn: 27,
+        },
+      };
+
+      graph.addReference(
+        sourceSymbol,
+        targetSymbol,
+        ReferenceType.METHOD_CALL,
+        location,
+        { argumentCount: 1, argumentTypes: ['String'] },
+      );
+      graph.addReference(
+        sourceSymbol,
+        targetSymbol,
+        ReferenceType.METHOD_CALL,
+        location,
+        { argumentCount: 1, argumentTypes: ['Integer'] },
+      );
+
+      expect(graph.getDeferredReferences('UnavailableTarget')).toHaveLength(2);
     });
   });
 

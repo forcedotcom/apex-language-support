@@ -35,6 +35,7 @@ import {
   DispatchRename,
   DispatchDocumentSymbol,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchCodeLens,
   DispatchGenericLspRequest,
   DispatchCrossFileEnrichment,
@@ -59,6 +60,7 @@ describe('workerWireSchemas', () => {
       expect(decoded._tag).toBe('WorkerInit');
       expect(decoded.role).toBe('dataOwner');
       expect(decoded.protocolVersion).toBe(WIRE_PROTOCOL_VERSION);
+      expect(decoded.symbolStateRecorderDetail).toBeUndefined();
     });
 
     it('should encode and decode optional serverMode', () => {
@@ -66,10 +68,12 @@ describe('workerWireSchemas', () => {
         role: 'lspRequest',
         protocolVersion: WIRE_PROTOCOL_VERSION,
         serverMode: 'development',
+        symbolStateRecorderDetail: 'summary',
       });
       const encoded = Schema.encodeSync(WorkerInit)(init);
       const decoded = Schema.decodeSync(WorkerInit)(encoded);
       expect(decoded.serverMode).toBe('development');
+      expect(decoded.symbolStateRecorderDetail).toBe('summary');
     });
 
     it('should reject invalid role', () => {
@@ -431,6 +435,7 @@ describe('workerWireSchemas', () => {
     it('should encode and decode round-trip', () => {
       const req = new DispatchDocumentSymbol({
         textDocument: { uri: 'file:///MyClass.cls' },
+        documentVersion: 7,
       });
       const encoded = Schema.encodeSync(DispatchDocumentSymbol)(req);
       const decoded = Schema.decodeSync(DispatchDocumentSymbol)(encoded);
@@ -443,6 +448,7 @@ describe('workerWireSchemas', () => {
       const req = new DispatchSemanticTokens({
         textDocument: { uri: 'file:///MyClass.cls' },
         content: 'public class MyClass {}',
+        documentVersion: 7,
         semanticTokenLegend: {
           tokenTypes: ['class'],
           tokenModifiers: ['declaration'],
@@ -456,6 +462,21 @@ describe('workerWireSchemas', () => {
         tokenTypes: ['class'],
         tokenModifiers: ['declaration'],
       });
+    });
+  });
+
+  describe('DispatchFoldingRange', () => {
+    it('should round-trip the current document buffer', () => {
+      const req = new DispatchFoldingRange({
+        textDocument: { uri: 'file:///MyClass.cls' },
+        content: 'public class MyClass {}',
+        documentVersion: 7,
+      });
+      const encoded = Schema.encodeSync(DispatchFoldingRange)(req);
+      const decoded = Schema.decodeSync(DispatchFoldingRange)(encoded);
+      expect(decoded.textDocument.uri).toBe('file:///MyClass.cls');
+      expect(decoded.content).toBe('public class MyClass {}');
+      expect(decoded.documentVersion).toBe(7);
     });
   });
 
@@ -680,6 +701,7 @@ describe('workerWireSchemas', () => {
         'DispatchRename',
         'DispatchDocumentSymbol',
         'DispatchSemanticTokens',
+        'DispatchFoldingRange',
         'DispatchCodeLens',
         'DispatchDiagnostic',
         'DispatchCrossFileEnrichment',

@@ -113,6 +113,123 @@ cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "workspace.crossFileEnrichm
 cat ~/.sf/vscode-spans/*.jsonl | jq 'select(.name == "worker.compilation.batchCompile.file") | {file: .attributes.file, duration_ms: (((.endTimeUnixNano | tonumber) - (.startTimeUnixNano | tonumber)) / 1000000)}' | jq -s 'sort_by(.duration_ms) | reverse | .[:10]'
 ```
 
+#### Symbol-Table Graph Ingestion
+
+`symbolManager.addSymbolTable.insertSymbols` reports aggregate timing for
+manager ingestion of one parser-produced symbol table. Its attributes distinguish
+manager identity preparation, existing-graph lookup, and table duplicate checks
+from graph registration, table addition, identity indexing, FQN calculation,
+parent lookup, FQN/name/file indexing, lookup-cache clearing, and deferred-queue
+checks. Registration attributes split new versus existing table registrations by
+count and time; identify accepted replace, merge, and incomplete-parse fallback
+merge decisions; and time metadata normalization. They also time symbol,
+reference, and occurrence-reference reconciliation, with counts for preserved or
+enriched symbols and merged references. Parent-lookup attributes report ID hits
+and name-fallback attempts and hits.
+
+All attributes are aggregate tracing metrics only. They do not identify source
+symbols, alter semantic behavior, or change symbol ownership.
+
+```bash
+cat ~/.sf/vscode-spans/*.jsonl | jq '
+  select(.name == "symbolManager.addSymbolTable.insertSymbols") |
+  {
+    symbol_count: .attributes["symbol.count"],
+    manager_add_ms: .attributes["symbol.manager_add_ms"],
+    identity_preparation_ms: .attributes["symbol.manager_identity_preparation_ms"],
+    existing_graph_lookup_ms: .attributes["symbol.manager_existing_graph_lookup_ms"],
+    table_duplicate_check_ms: .attributes["symbol.manager_table_duplicate_check_ms"],
+    graph_registration_ms: .attributes["symbol.graph_registration_ms"],
+    registration_uri_normalization_ms: .attributes["symbol.graph_registration_uri_normalization_ms"],
+    registration_metadata_read_ms: .attributes["symbol.graph_registration_metadata_read_ms"],
+    registration_new_table_ms: .attributes["symbol.graph_registration_new_table_ms"],
+    registration_new_table_count: .attributes["symbol.graph_registration_new_table_count"],
+    registration_existing_table_ms: .attributes["symbol.graph_registration_existing_table_ms"],
+    registration_existing_table_count: .attributes["symbol.graph_registration_existing_table_count"],
+    registration_same_instance_ms: .attributes["symbol.graph_registration_same_instance_ms"],
+    registration_same_instance_count: .attributes["symbol.graph_registration_same_instance_count"],
+    registration_stale_rejection_ms: .attributes["symbol.graph_registration_stale_rejection_ms"],
+    registration_stale_rejection_count: .attributes["symbol.graph_registration_stale_rejection_count"],
+    registration_merge_or_replace_ms: .attributes["symbol.graph_registration_merge_or_replace_ms"],
+    registration_merge_or_replace_count: .attributes["symbol.graph_registration_merge_or_replace_count"],
+    registration_accepted_replace_count: .attributes["symbol.graph_registration_accepted_replace_count"],
+    registration_accepted_merge_count: .attributes["symbol.graph_registration_accepted_merge_count"],
+    registration_accepted_fallback_merge_count: .attributes["symbol.graph_registration_accepted_fallback_merge_count"],
+    registration_metadata_set_ms: .attributes["symbol.graph_registration_metadata_set_ms"],
+    symbol_reconciliation_ms: .attributes["symbol.graph_registration_symbol_reconciliation_ms"],
+    symbols_preserved_count: .attributes["symbol.graph_registration_symbols_preserved_count"],
+    symbols_enriched_count: .attributes["symbol.graph_registration_symbols_enriched_count"],
+    reference_reconciliation_ms: .attributes["symbol.graph_registration_reference_reconciliation_ms"],
+    references_merged_count: .attributes["symbol.graph_registration_references_merged_count"],
+    occurrence_reconciliation_ms: .attributes["symbol.graph_registration_occurrence_reconciliation_ms"],
+    occurrence_references_merged_count: .attributes["symbol.graph_registration_occurrence_references_merged_count"],
+    graph_table_add_ms: .attributes["symbol.graph_table_add_ms"],
+    graph_identity_index_ms: .attributes["symbol.graph_identity_index_ms"],
+    graph_fqn_calculation_ms: .attributes["symbol.graph_fqn_calculation_ms"],
+    graph_parent_lookup_ms: .attributes["symbol.graph_parent_lookup_ms"],
+    graph_parent_lookup_count: .attributes["symbol.graph_parent_lookup_count"],
+    graph_parent_id_hit_count: .attributes["symbol.graph_parent_id_hit_count"],
+    graph_parent_name_fallback_count: .attributes["symbol.graph_parent_name_fallback_count"],
+    graph_parent_name_fallback_hit_count: .attributes["symbol.graph_parent_name_fallback_hit_count"],
+    graph_fqn_index_ms: .attributes["symbol.graph_fqn_index_ms"],
+    graph_name_index_ms: .attributes["symbol.graph_name_index_ms"],
+    graph_file_index_ms: .attributes["symbol.graph_file_index_ms"],
+    graph_lookup_cache_clear_ms: .attributes["symbol.graph_lookup_cache_clear_ms"],
+    graph_deferred_queue_check_ms: .attributes["symbol.graph_deferred_queue_check_ms"]
+  }' | jq -s .
+```
+
+#### Cross-File Resolver
+
+`symbolManager.resolveCrossFile.buildResolutionIndex` isolates index construction
+from reference processing. Its `symbol.count` and `reference.count` attributes
+size the input for each invocation.
+
+The parent `symbolManager.resolveCrossFileReferencesForFile` span includes
+`reference.cross_file_operation_profile`: a JSON array of `{ operation, count,
+elapsedMs }` aggregates. Local candidate classification reports separate lookup
+and selection entries:
+
+- `classification.local-qualified-candidate-lookup`
+- `classification.local-qualified-candidate-selection`
+- `classification.local-unqualified-candidate-lookup`
+- `classification.local-unqualified-candidate-selection`
+
+When a `CrossFileReferenceResolutionIndex` is supplied, these classifications
+consult only its parser-derived, case-insensitive name bucket. A missing bucket
+means that the current parser table has no local symbol with that name; it is
+not recovered by scanning every symbol in the table. This removes repeated
+full-table scans while retaining parser-only semantic resolution. Callers that
+do not supply the index retain the compatibility path, which scans the symbol
+table and preserves the established first-match behavior.
+
+For an indexed pass, expect lookup time to remain small as a file's total
+symbol count grows. Selection time still scales with the matching name bucket,
+not with all symbols in the file. Compare indexed and compatibility-path traces
+only for equivalent parser-produced tables and reference workloads.
+
+```bash
+# Index-build duration and input sizes.
+cat ~/.sf/vscode-spans/*.jsonl | jq '
+  select(.name == "symbolManager.resolveCrossFile.buildResolutionIndex") |
+  {
+    symbol_count: .attributes["symbol.count"],
+    reference_count: .attributes["reference.count"],
+    duration_ms: (((.endTimeUnixNano | tonumber) - (.startTimeUnixNano | tonumber)) / 1000000)
+  }' | jq -s .
+
+# Local candidate lookup/selection aggregate time and call count per file.
+cat ~/.sf/vscode-spans/*.jsonl | jq '
+  select(.name == "symbolManager.resolveCrossFileReferencesForFile") |
+  {
+    document: .attributes["document.normalized_uri"],
+    operations: (
+      (.attributes["reference.cross_file_operation_profile"] | fromjson) |
+      map(select(.operation | startswith("classification.local-")))
+    )
+  }' | jq -s .
+```
+
 #### Contention Evidence
 
 ```bash

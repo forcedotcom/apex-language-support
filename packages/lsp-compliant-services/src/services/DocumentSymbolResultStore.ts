@@ -13,6 +13,7 @@ type DocumentSymbolResult = SymbolInformation[] | DocumentSymbol[] | null;
 
 interface DocumentSymbolCacheValue {
   version: number;
+  content: string;
   result: DocumentSymbolResult;
 }
 
@@ -35,15 +36,25 @@ export class DocumentSymbolResultStore {
     return this.instance;
   }
 
-  get(uri: string, version: number): DocumentSymbolResult | undefined {
+  get(
+    uri: string,
+    version: number,
+    content: string,
+  ): DocumentSymbolResult | undefined {
     const entry = this.cache.get<DocumentSymbolCacheValue>(uri);
     if (!entry) return undefined;
-    if (entry.version !== version) return undefined;
+    if (entry.version !== version || entry.content !== content)
+      return undefined;
     return entry.result;
   }
 
-  set(uri: string, version: number, result: DocumentSymbolResult): void {
-    this.cache.set(uri, { version, result }, 'symbol_lookup');
+  set(
+    uri: string,
+    version: number,
+    content: string,
+    result: DocumentSymbolResult,
+  ): void {
+    this.cache.set(uri, { version, content, result }, 'symbol_lookup');
   }
 
   invalidate(uri: string): void {

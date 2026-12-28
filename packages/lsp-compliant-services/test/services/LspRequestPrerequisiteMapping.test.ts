@@ -86,4 +86,10 @@ describe('LSP request preparation policies', () => {
     expect(completion.reuseUnchangedCursor).toBe(true);
     expect(completion.writeBack).toBe(true);
   });
+
+  it('keeps code-action enrichment request-local', () => {
+    const codeAction = getLspRequestPreparationPolicy('codeAction');
+
+    expect(codeAction.writeBack).toBe(false);
+  });
 });

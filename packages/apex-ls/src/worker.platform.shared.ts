@@ -63,6 +63,7 @@ import {
   DispatchImplementation,
   DispatchDocumentSymbol,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchCodeLens,
   DispatchDiagnostic,
   DispatchCrossFileEnrichment,
@@ -272,6 +273,7 @@ export const AllWorkerRequests = Schema.Union([
   DispatchImplementation,
   DispatchDocumentSymbol,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchCodeLens,
   DispatchDiagnostic,
   DispatchCrossFileEnrichment,
@@ -391,19 +393,26 @@ export {
   setWarmRemoteStdlibNamespaceCache,
 };
 
+type SymbolStateRecorderDetail = 'off' | 'summary' | 'full';
+
+function symbolStateRecorderDetail(): SymbolStateRecorderDetail {
+  return ((globalThis as Record<string, unknown>)
+    .__apexWorkerInitSymbolStateRecorderDetail ??
+    'off') as SymbolStateRecorderDetail;
+}
+
 function symbolStateTracingEnabled(): boolean {
-  return (
-    (globalThis as Record<string, unknown>).__apexWorkerInitServerMode ===
-    'development'
-  );
+  return symbolStateRecorderDetail() !== 'off';
 }
 
 type SymbolStateTableSnapshot = {
   readonly detailLevel: string | null;
   readonly tableVersion?: number;
   readonly parseCompleteness: string;
-  readonly symbols: readonly unknown[];
-  readonly references: readonly SymbolStateReference[];
+  readonly symbolCount: number;
+  readonly referenceCount: number;
+  readonly symbols?: readonly unknown[];
+  readonly references?: readonly SymbolStateReference[];
   readonly cursorReferences: readonly SymbolStateReference[];
   readonly cursorSymbols: readonly SymbolStateSymbol[];
   readonly cursorPosition?: {
@@ -452,6 +461,10 @@ async function captureSymbolStateTable(
   svc: RequestServices | DataOwnerServices,
   uri: string,
   position?: { line: number; character: number },
+  detail: Exclude<
+    SymbolStateRecorderDetail,
+    'off'
+  > = symbolStateRecorderDetail() as Exclude<SymbolStateRecorderDetail, 'off'>,
 ): Promise<SymbolStateTableSnapshot> {
   const table = await svc.symbolManager.getSymbolTableForFile(uri);
   if (!table) {
@@ -459,8 +472,9 @@ async function captureSymbolStateTable(
       detailLevel: null,
       tableVersion: undefined,
       parseCompleteness: 'unknown',
-      symbols: [],
-      references: [],
+      symbolCount: 0,
+      referenceCount: 0,
+      ...(detail === 'full' ? { symbols: [], references: [] } : {}),
       cursorReferences: [],
       cursorSymbols: [],
       cursorPosition: position
@@ -469,8 +483,7 @@ async function captureSymbolStateTable(
     };
   }
   const tableSymbols = table.getAllSymbols();
-  const symbols = tableSymbols.map(compactSymbolForState);
-  const references = table.getAllReferences().map(compactReferenceForState);
+  const tableReferences = table.getAllReferences();
   const parserPosition = position
     ? { line: position.line + 1, character: position.character }
     : undefined;
@@ -499,8 +512,14 @@ async function captureSymbolStateTable(
     detailLevel: table.getDetailLevel(),
     tableVersion: metadata.documentVersion,
     parseCompleteness: metadata.parseCompleteness,
-    symbols,
-    references,
+    symbolCount: tableSymbols.length,
+    referenceCount: tableReferences.length,
+    ...(detail === 'full'
+      ? {
+          symbols: tableSymbols.map(compactSymbolForState),
+          references: tableReferences.map(compactReferenceForState),
+        }
+      : {}),
     cursorReferences,
     cursorSymbols,
     cursorPosition: parserPosition,
@@ -508,9 +527,12 @@ async function captureSymbolStateTable(
 }
 
 function symbolStateAttributes(
-  input: Parameters<typeof recordSymbolStateEvent>[0],
+  input: (
+    detail: Exclude<SymbolStateRecorderDetail, 'off'>,
+  ) => Parameters<typeof recordSymbolStateEvent>[0],
 ): SymbolStateSpanAttributes {
-  return symbolStateTracingEnabled() ? recordSymbolStateEvent(input) : {};
+  const detail = symbolStateRecorderDetail();
+  return detail === 'off' ? {} : recordSymbolStateEvent(input(detail));
 }
 
 export interface StandardNamespacePreloadResult {
@@ -809,10 +831,17 @@ export const effectRequestHandler =
 export type SemanticTokensReq = {
   textDocument: { uri: string };
   content: string;
+  documentVersion: number;
   semanticTokenLegend: {
     tokenTypes: readonly string[];
     tokenModifiers: readonly string[];
   };
+};
+
+export type FoldingRangeReq = {
+  textDocument: { uri: string };
+  content: string;
+  documentVersion: number;
 };
 
 export function processSemanticTokensRequest(
@@ -822,7 +851,11 @@ export function processSemanticTokensRequest(
   return Effect.gen(function* () {
     // Semantic tokens are Tier 1 parser output for the live editor buffer.
     // Do not load the data-owner graph or run enrichment for this request.
-    const document = makeWorkerDocument(req.textDocument.uri, req.content);
+    const document = makeWorkerDocument(
+      req.textDocument.uri,
+      req.content,
+      req.documentVersion,
+    );
     svc.storageManager
       .getStorage()
       .setDocument(req.textDocument.uri, document as never);
@@ -831,6 +864,31 @@ export function processSemanticTokensRequest(
         req.textDocument.uri,
         req.semanticTokenLegend,
       ),
+    );
+  });
+}
+
+export function processFoldingRangeRequest(
+  svc: Pick<RequestServices, 'storageManager' | 'factory'>,
+  req: FoldingRangeReq,
+): Effect.Effect<unknown, never, never> {
+  return Effect.gen(function* () {
+    // Folding is parser-only output for the live editor buffer. Keep it in the
+    // request pool: it must not contend with data-owner graph mutations.
+    const document = makeWorkerDocument(
+      req.textDocument.uri,
+      req.content,
+      req.documentVersion,
+    );
+    const storage = svc.storageManager.getStorage();
+    yield* Effect.promise(() =>
+      storage.setDocument(req.textDocument.uri, document as never),
+    );
+    const foldingRangeService = svc.factory.createFoldingRangeService();
+    return yield* Effect.promise(() =>
+      foldingRangeService.processFoldingRange({
+        textDocument: { uri: req.textDocument.uri },
+      }),
     );
   });
 }
@@ -2577,7 +2635,16 @@ export function prepareLspRequestCursor(
 
     const stateSnapshot = symbolStateTracingEnabled()
       ? yield* Effect.tryPromise({
-          try: () => captureSymbolStateTable(svc, uri, position),
+          try: () =>
+            captureSymbolStateTable(
+              svc,
+              uri,
+              position,
+              symbolStateRecorderDetail() as Exclude<
+                SymbolStateRecorderDetail,
+                'off'
+              >,
+            ),
           catch: (cause) => String(cause),
         }).pipe(
           Effect.tapError((error) =>
@@ -2589,7 +2656,7 @@ export function prepareLspRequestCursor(
         )
       : undefined;
     const stateAnomaly =
-      ready && content !== undefined && stateSnapshot?.symbols.length === 0
+      ready && content !== undefined && stateSnapshot?.symbolCount === 0
         ? 'prepared-request-has-no-cursor-symbol-table'
         : undefined;
 
@@ -2613,7 +2680,7 @@ export function prepareLspRequestCursor(
         cursorTargetTelemetry.ingestedCount,
       'request.ready': ready,
       'request.write_back_required': writeBackRequired,
-      ...symbolStateAttributes({
+      ...symbolStateAttributes((detail) => ({
         phase: `request.prepare.${requestType}`,
         uri,
         workerId,
@@ -2625,8 +2692,15 @@ export function prepareLspRequestCursor(
         content,
         detailLevel:
           stateSnapshot?.detailLevel ?? achievedSymbolCollectionLevel,
-        symbols: stateSnapshot?.symbols,
-        references: stateSnapshot?.references,
+        ...(detail === 'full'
+          ? {
+              symbols: stateSnapshot?.symbols,
+              references: stateSnapshot?.references,
+            }
+          : {
+              symbolCount: stateSnapshot?.symbolCount,
+              referenceCount: stateSnapshot?.referenceCount,
+            }),
         cursorReferences: stateSnapshot?.cursorReferences,
         cursorSymbols: stateSnapshot?.cursorSymbols,
         cursorPosition: stateSnapshot?.cursorPosition,
@@ -2638,7 +2712,7 @@ export function prepareLspRequestCursor(
           'symbol_state.cursor_cache_hit': cacheHit,
           'symbol_state.local_table_changed': localTableChanged,
         },
-      }),
+      })),
     });
 
     return {
@@ -3061,7 +3135,7 @@ async function captureResolutionStateAttributes(
         : result == null
           ? 0
           : 1;
-  return symbolStateAttributes({
+  return symbolStateAttributes((detail) => ({
     phase: `request.resolve.${requestType}`,
     uri,
     workerId,
@@ -3072,8 +3146,12 @@ async function captureResolutionStateAttributes(
     parseCompleteness: snapshot.parseCompleteness,
     content: req.content,
     detailLevel: snapshot.detailLevel,
-    symbols: snapshot.symbols,
-    references: snapshot.references,
+    ...(detail === 'full'
+      ? { symbols: snapshot.symbols, references: snapshot.references }
+      : {
+          symbolCount: snapshot.symbolCount,
+          referenceCount: snapshot.referenceCount,
+        }),
     cursorReferences: snapshot.cursorReferences,
     cursorSymbols: snapshot.cursorSymbols,
     cursorPosition: snapshot.cursorPosition,
@@ -3089,7 +3167,7 @@ async function captureResolutionStateAttributes(
       'symbol_state.result_count': itemCount,
       ...selectedReferenceAttributes,
     },
-  });
+  }));
 }
 
 function safelyCaptureResolutionStateAttributes(
@@ -3281,6 +3359,10 @@ const requestHandlers = {
               typeof svc.codeActionService.processCodeAction
             >[0],
           ),
+        ).pipe(
+          Effect.withSpan('worker.codeAction.process', {
+            attributes: { uri: req.textDocument.uri },
+          }),
         );
         yield* writeBackPreparedLspRequest(svc, prepared);
         return result;
@@ -3393,51 +3475,49 @@ const requestHandlers = {
         return result;
       }),
   ),
-  DispatchDocumentSymbol: effectRequestHandler<DocWithContentReq>(
-    'DispatchDocumentSymbol',
-    (svc, req) =>
-      Effect.gen(function* () {
-        // documentSymbol re-compiles the file from its TEXT
-        // (DefaultApexDocumentSymbolProvider parses with
-        // FullSymbolCollectorListener for a complete hierarchy) rather than
-        // reading the dataOwner symbol graph. So the pool worker must have the
-        // document text in local storage: thread req.content into
-        // loadSymbolDataForEnrichment, which stores it before the provider runs.
-        // Without it the provider's storage.getDocument() returns null and the
-        // outline is empty (the cold-open regression).
-        yield* loadSymbolDataForEnrichment(
-          svc,
-          req.textDocument.uri,
-          req.content,
-        );
-        return yield* Effect.promise(() =>
-          svc.documentSymbolService.processDocumentSymbol({
-            textDocument: { uri: req.textDocument.uri },
-          }),
-        );
-      }),
+  DispatchDocumentSymbol: effectRequestHandler<
+    DocWithContentReq & { documentVersion: number }
+  >('DispatchDocumentSymbol', (svc, req) =>
+    Effect.gen(function* () {
+      // documentSymbol re-compiles the file from its TEXT
+      // (DefaultApexDocumentSymbolProvider parses with
+      // FullSymbolCollectorListener for a complete hierarchy) rather than
+      // reading the dataOwner symbol graph. So the pool worker must have the
+      // document text in local storage: thread req.content into
+      // loadSymbolDataForEnrichment, which stores it before the provider runs.
+      // Without it the provider's storage.getDocument() returns null and the
+      // outline is empty (the cold-open regression).
+      yield* loadSymbolDataForEnrichment(
+        svc,
+        req.textDocument.uri,
+        req.content,
+        { sourceVersion: req.documentVersion },
+      );
+      return yield* Effect.promise(() =>
+        svc.documentSymbolService.processDocumentSymbol({
+          textDocument: { uri: req.textDocument.uri },
+        }),
+      );
+    }),
   ),
   DispatchSemanticTokens: effectRequestHandler<SemanticTokensReq>(
     'DispatchSemanticTokens',
     processSemanticTokensRequest,
   ),
+  DispatchFoldingRange: effectRequestHandler<FoldingRangeReq>(
+    'DispatchFoldingRange',
+    processFoldingRangeRequest,
+  ),
   DispatchCodeLens: effectRequestHandler<DocOnlyReq>(
     'DispatchCodeLens',
     (svc, req) =>
       Effect.gen(function* () {
-        // The owner-side documentOpen compile is asynchronous and can time out.
-        // Compile the live buffer locally so CodeLens descriptors remain available
-        // rather than returning an empty response while that write is pending.
-        if (req.content !== undefined) {
-          yield* Effect.promise(() =>
-            recompileCursorFileAtFullDetail(
-              svc,
-              req.textDocument.uri,
-              req.content,
-              { resolveCrossFileReferences: false },
-            ),
-          );
-        }
+        // The data owner compiles each open/change/save buffer asynchronously.
+        // Code Lens is low-priority initial-editor decoration, so it must not
+        // start another full-detail compilation while that version is pending.
+        // Loading the currently committed local subset lets an existing table
+        // produce lenses; a cold large file returns no temporary lenses until
+        // the normal editor refresh asks again after semantic state advances.
         yield* loadCodeLensSymbolData(svc, req.textDocument.uri, req.content);
         return yield* Effect.promise(() =>
           svc.codeLensService.processCodeLens({
@@ -3469,14 +3549,60 @@ const requestHandlers = {
         // client to re-pull diagnostics. The parser-owned result remains the
         // response to the current request.
         const backgroundEnrichment = Effect.gen(function* () {
-          const prerequisitesChanged = yield* Effect.tryPromise({
-            try: () =>
-              svc.diagnosticService.runDiagnosticPrerequisiteEnrichment(
-                req.textDocument.uri,
-              ),
-            catch: () => false,
-          }).pipe(Effect.orElseSucceed(() => false));
-          if (!prerequisitesChanged) return;
+          const prerequisitesChanged = yield* Effect.gen(function* () {
+            // Capture the prerequisite-run span before crossing into the
+            // promise-based service. Each phase recreates that parent in the
+            // worker's Effect tracer so it exports as a child rather than as an
+            // unrelated OpenTelemetry span from the shared-services runtime.
+            const traceContext = yield* workerTracingHooks.activeTraceContext();
+            return yield* Effect.tryPromise({
+              try: () =>
+                svc.diagnosticService.runDiagnosticPrerequisiteEnrichment(
+                  req.textDocument.uri,
+                  {
+                    traceContext,
+                    tracePhase: (spanName, fn, attributes) =>
+                      Effect.runPromise(
+                        workerTracingHooks.withParent(
+                          { traceContext },
+                          Effect.tryPromise({
+                            try: fn,
+                            catch: (error) =>
+                              error instanceof Error
+                                ? error
+                                : new Error(String(error)),
+                          }).pipe(Effect.withSpan(spanName, { attributes })),
+                        ),
+                      ),
+                    traceEffectPhase: (spanName, effect, attributes) =>
+                      Effect.runPromise(
+                        workerTracingHooks.withParent(
+                          { traceContext },
+                          effect.pipe(
+                            Effect.withSpan(spanName, { attributes }),
+                          ),
+                        ),
+                      ),
+                  },
+                ),
+              catch: () => false,
+            });
+          }).pipe(
+            Effect.orElseSucceed(() => false),
+            Effect.withSpan('diagnostic.prerequisite.run', {
+              attributes: {
+                'document.uri': req.textDocument.uri,
+                'document.version': version,
+              },
+            }),
+          );
+          if (!prerequisitesChanged) {
+            yield* Effect.annotateCurrentSpan({
+              'diagnostic.prerequisite_changed': false,
+              'diagnostic.write_back_attempted': false,
+            });
+            return;
+          }
 
           const table = yield* Effect.promise(() =>
             svc.symbolManager.getSymbolTableForFile(req.textDocument.uri),
@@ -3493,6 +3619,14 @@ const requestHandlers = {
                 achievedSymbolCollectionLevel,
               )
             : false;
+
+          yield* Effect.annotateCurrentSpan({
+            'diagnostic.prerequisite_changed': true,
+            'diagnostic.write_back_attempted': canWriteBack,
+            'diagnostic.write_back_accepted': wroteBack,
+            'diagnostic.achieved_detail_level':
+              achievedSymbolCollectionLevel ?? 'none',
+          });
 
           if (canWriteBack && !wroteBack) {
             svc.diagnosticService.invalidateCompletedDiagnosticPrerequisites(
@@ -3517,6 +3651,13 @@ const requestHandlers = {
             }).pipe(Effect.ignore);
           }
         });
+        const activeSpan = yield* Effect.option(Effect.currentSpan);
+        const traceContext =
+          activeSpan._tag === 'Some'
+            ? `00-${activeSpan.value.traceId}-${activeSpan.value.spanId}-${
+                activeSpan.value.sampled ? '01' : '00'
+              }`
+            : undefined;
         const result = yield* Effect.promise(() =>
           svc.diagnosticService.processDiagnostic(
             {
@@ -3529,6 +3670,10 @@ const requestHandlers = {
               // coordinator to refresh only after the data owner accepts it.
               queuePrerequisiteEnrichment: false,
               semanticGraphRevision: graphRevision,
+              runValidatorEffect: (effect) =>
+                Effect.runPromise(
+                  workerTracingHooks.withParent({ traceContext }, effect),
+                ),
             },
           ),
         );
@@ -3538,6 +3683,14 @@ const requestHandlers = {
         );
         const diagnosticState = documentState?.diagnosticState;
         const lifecycleStage = documentSemanticLifecycleStage(diagnosticState);
+        yield* Effect.annotateCurrentSpan({
+          'diagnostic.item_count': result.length,
+          'diagnostic.lifecycle_stage': lifecycleStage,
+          'diagnostic.outstanding_prerequisite_count':
+            diagnosticState?.outstandingPrerequisites?.length ?? 0,
+          'diagnostic.deferred_validator_count':
+            diagnosticState?.deferredValidatorNames?.length ?? 0,
+        });
         yield* Effect.tryPromise({
           try: () =>
             requestCoordinatorAssistancePromiseShared(
@@ -3559,7 +3712,18 @@ const requestHandlers = {
         // Worker request scopes close as soon as their response is serialized.
         // Detach this follow-up so returning parser diagnostics cannot interrupt
         // enrichment, the accepted write-back, or the refresh signal.
-        yield* Effect.forkDetach(backgroundEnrichment.pipe(Effect.ignore));
+        yield* Effect.forkDetach(
+          backgroundEnrichment.pipe(
+            Effect.withSpan('diagnostic.prerequisiteEnrichment', {
+              attributes: {
+                'document.uri': req.textDocument.uri,
+                'document.version': version,
+                'diagnostic.detail_level': detailLevel,
+              },
+            }),
+            Effect.ignore,
+          ),
+        );
 
         return result;
       }),
@@ -3619,6 +3783,16 @@ const writeBackMetrics: WriteBackMetrics = {
   rejectedDetailLevel: 0,
   totalSymbolsMerged: 0,
 };
+
+/**
+ * Latest lifecycle snapshot with an accepted owner parser and cross-file graph
+ * pass. Versions restart after close, so content distinguishes a reopened
+ * document from its previous editor session.
+ */
+const completedInteractiveCompileSnapshots = new Map<string, string>();
+
+const interactiveCompileSnapshotKey = (version: number, content: string) =>
+  JSON.stringify([version, content]);
 
 // ---------------------------------------------------------------------------
 // Handlers — one per _tag in AllWorkerRequests
@@ -3688,6 +3862,10 @@ export const initializeResourceLoaderWorker = (
   ApexCapabilitiesManager.getInstance().setMode(
     request.serverMode ?? 'production',
   );
+  (
+    globalThis as Record<string, unknown>
+  ).__apexWorkerInitSymbolStateRecorderDetail =
+    request.symbolStateRecorderDetail ?? 'off';
 
   return Effect.gen(function* () {
     if (request.spanCollectorUrl) {
@@ -3860,6 +4038,10 @@ export const workerHandlers = {
     ApexCapabilitiesManager.getInstance().setMode(resolvedServerMode);
     (globalThis as Record<string, unknown>).__apexWorkerInitServerMode =
       resolvedServerMode;
+    (
+      globalThis as Record<string, unknown>
+    ).__apexWorkerInitSymbolStateRecorderDetail =
+      req.symbolStateRecorderDetail ?? 'off';
 
     return Effect.gen(function* () {
       if (req.spanCollectorUrl) {
@@ -4164,14 +4346,14 @@ export const workerHandlers = {
                 'rejected-document-missing',
               );
               yield* Effect.annotateCurrentSpan(
-                symbolStateAttributes({
+                symbolStateAttributes(() => ({
                   phase: 'enrichment.write_back.reject',
                   uri: req.uri,
                   workerId,
                   workerRole: assignedRole ?? 'unassigned',
                   documentVersion: req.documentVersion,
                   outcome: 'rejected-document-missing',
-                }),
+                })),
               );
               yield* Effect.logDebug(
                 `[DATA-OWNER] Write-back rejected: document not found for ${req.uri}`,
@@ -4192,7 +4374,7 @@ export const workerHandlers = {
               yield* Effect.annotateCurrentSpan({
                 'data_owner.outcome': 'rejected-version-mismatch',
                 'document.current_version': currentDoc.version,
-                ...symbolStateAttributes({
+                ...symbolStateAttributes(() => ({
                   phase: 'enrichment.write_back.reject',
                   uri: req.uri,
                   workerId,
@@ -4201,7 +4383,7 @@ export const workerHandlers = {
                   ownerVersion: currentDoc.version,
                   content: currentDoc.getText(),
                   outcome: 'rejected-version-mismatch',
-                }),
+                })),
               });
               yield* Effect.logDebug(
                 '[DATA-OWNER] Write-back rejected: version mismatch ' +
@@ -4251,7 +4433,7 @@ export const workerHandlers = {
                 'data_owner.outcome': 'rejected-detail-level',
                 'document.cached_version': cachedVersion,
                 'symbol.current_detail_level': rawLevel ?? 'none',
-                ...symbolStateAttributes({
+                ...symbolStateAttributes(() => ({
                   phase: 'enrichment.write_back.skip',
                   uri: req.uri,
                   workerId,
@@ -4261,7 +4443,7 @@ export const workerHandlers = {
                   content: currentDoc.getText(),
                   detailLevel: rawLevel,
                   outcome: 'already-current-or-richer',
-                }),
+                })),
               });
               yield* Effect.logDebug(
                 `[DATA-OWNER] Write-back skipped: already have ${rawLevel ?? 'none'} ` +
@@ -4340,7 +4522,7 @@ export const workerHandlers = {
               'data_owner.outcome': 'accepted',
               'symbol.count': mergedCount,
               'reference.count': referenceCount,
-              ...symbolStateAttributes({
+              ...symbolStateAttributes((detail) => ({
                 phase: 'enrichment.write_back.accept',
                 uri: req.uri,
                 workerId,
@@ -4351,12 +4533,21 @@ export const workerHandlers = {
                 parseCompleteness: enrichedSt.getMetadata().parseCompleteness,
                 content: currentDoc.getText(),
                 detailLevel: enrichedSt.getDetailLevel(),
-                symbols: enrichedSt.getAllSymbols().map(compactSymbolForState),
-                references: enrichedSt
-                  .getAllReferences()
-                  .map(compactReferenceForState),
+                ...(detail === 'full'
+                  ? {
+                      symbols: enrichedSt
+                        .getAllSymbols()
+                        .map(compactSymbolForState),
+                      references: enrichedSt
+                        .getAllReferences()
+                        .map(compactReferenceForState),
+                    }
+                  : {
+                      symbolCount: mergedCount,
+                      referenceCount,
+                    }),
                 outcome: 'accepted',
-              }),
+              })),
             });
 
             // Symbols for this version are now in the graph — release any
@@ -5084,6 +5275,11 @@ export const workerHandlers = {
               yield* Effect.promise(() =>
                 storage.setDocument(entry.uri, doc as never),
               );
+              // A workspace commit is public-api detail and can replace an
+              // older private lifecycle table at the same version. It must
+              // therefore make any prior lifecycle completion ineligible for
+              // reopen suppression.
+              completedInteractiveCompileSnapshots.delete(entry.uri);
               // Workspace origin: a later didClose keeps this stored text
               // rather than dropping it (W-23631139).
               DocumentLifecycleState.getInstance().markWorkspaceDocument(
@@ -5283,7 +5479,7 @@ export const workerHandlers = {
         // awaits it.
         armReadiness(req.uri, req.version);
         yield* Effect.annotateCurrentSpan(
-          symbolStateAttributes({
+          symbolStateAttributes(() => ({
             phase: 'document.open.store',
             uri: req.uri,
             workerId,
@@ -5292,7 +5488,7 @@ export const workerHandlers = {
             ownerVersion: req.version,
             content: req.content,
             outcome: 'stored-and-armed',
-          }),
+          })),
         );
         return { accepted: true };
       }),
@@ -5326,7 +5522,7 @@ export const workerHandlers = {
         // for the old version stops waiting and re-evaluates.
         armReadiness(req.uri, req.version);
         yield* Effect.annotateCurrentSpan(
-          symbolStateAttributes({
+          symbolStateAttributes(() => ({
             phase: 'document.change.store',
             uri: req.uri,
             workerId,
@@ -5335,7 +5531,7 @@ export const workerHandlers = {
             ownerVersion: req.version,
             content: req.content,
             outcome: 'stored-and-armed',
-          }),
+          })),
         );
         return { accepted: true };
       }),
@@ -5397,6 +5593,7 @@ export const workerHandlers = {
         // Release any awaiter and drop the latch so the Map doesn't grow
         // unbounded across a long session of opens/closes.
         clearReadiness(req.uri);
+        completedInteractiveCompileSnapshots.delete(req.uri);
         clearSymbolStateForUri(req.uri);
         return { accepted: true };
       }),
@@ -5415,6 +5612,9 @@ export const workerHandlers = {
         const outcome = yield* Effect.promise(() =>
           dataOwnerFileLifecycle(svc).deleteFiles(req.uris),
         );
+        req.uris.forEach((uri) =>
+          completedInteractiveCompileSnapshots.delete(uri),
+        );
         yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
         return outcome;
       }),
@@ -5431,6 +5631,10 @@ export const workerHandlers = {
         const outcome = yield* Effect.promise(() =>
           dataOwnerFileLifecycle(svc).renameFiles(req.files),
         );
+        req.files.forEach((file) => {
+          completedInteractiveCompileSnapshots.delete(file.oldUri);
+          completedInteractiveCompileSnapshots.delete(file.newUri);
+        });
         yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
         return outcome;
       }),
@@ -5439,7 +5643,12 @@ export const workerHandlers = {
   DispatchFilesCreated: dataOwnerDocHandler(
     'DispatchFilesCreated',
     (svc, req) =>
-      Effect.sync(() => dataOwnerFileLifecycle(svc).createFiles(req.uris)),
+      Effect.sync(() => {
+        req.uris.forEach((uri) =>
+          completedInteractiveCompileSnapshots.delete(uri),
+        );
+        return dataOwnerFileLifecycle(svc).createFiles(req.uris);
+      }),
   ),
 
   DispatchUriSchemeEvicted: dataOwnerDocHandler(
@@ -5448,6 +5657,9 @@ export const workerHandlers = {
       Effect.gen(function* () {
         const outcome = yield* Effect.promise(() =>
           dataOwnerFileLifecycle(svc).evictUriScheme(req.scheme),
+        );
+        outcome.evictedUris.forEach((uri) =>
+          completedInteractiveCompileSnapshots.delete(uri),
         );
         yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
         return outcome;
@@ -5467,6 +5679,107 @@ export const workerHandlers = {
               message:
                 'Interactive compilation requires the data-owner-managed compilation pool',
             });
+          }
+
+          // The data owner stores every lifecycle notification before scheduling
+          // its deferred compilation. A newer document version may therefore
+          // already be authoritative by the time this request reaches the pool.
+          // Skip that obsolete parser work; retain the post-compile check below
+          // because a newer notification can still arrive while this compiles.
+          const services = yield* ensureDataOwnerServices;
+          const storage = services.storageManager.getStorage();
+          const staleSession =
+            DocumentLifecycleState.getInstance().isStaleSessionEpoch(
+              req.uri,
+              req.sessionEpoch,
+            );
+          const currentDocument = yield* Effect.promise(() =>
+            storage.getDocument(req.uri),
+          );
+          if (
+            staleSession ||
+            !currentDocument ||
+            currentDocument.version !== req.version
+          ) {
+            if (!staleSession) {
+              resolveReadiness(req.uri, req.version);
+            }
+            yield* Effect.annotateCurrentSpan({
+              'interactive.compile_outcome': staleSession
+                ? 'skipped-stale-session'
+                : !currentDocument
+                  ? 'skipped-document-missing'
+                  : 'skipped-version-mismatch',
+              'interactive.compile.trigger': req.trigger ?? 'unknown',
+              'document.current_version': currentDocument?.version ?? -1,
+              ...symbolStateAttributes(() => ({
+                phase: 'interactive.compile.skip',
+                uri: req.uri,
+                workerId,
+                workerRole: assignedRole ?? 'unassigned',
+                documentVersion: req.version,
+                ownerVersion: currentDocument?.version,
+                content: req.content,
+                outcome: staleSession
+                  ? 'skipped-stale-session'
+                  : !currentDocument
+                    ? 'skipped-document-missing'
+                    : 'skipped-version-mismatch',
+              })),
+            });
+            yield* Effect.logDebug(
+              `[DATA-OWNER] Skipping obsolete CompileDocument for ${req.uri} ` +
+                `(requested=${req.version}, current=${currentDocument?.version ?? 'missing'})`,
+            );
+            return { compiledCount: 0, elapsedMs: Date.now() - startTime };
+          }
+
+          if (
+            completedInteractiveCompileSnapshots.get(req.uri) ===
+            interactiveCompileSnapshotKey(req.version, req.content)
+          ) {
+            yield* Effect.sync(() => {
+              getDocumentStateCache().merge(req.uri, {
+                documentVersion: req.version,
+                symbolCollectionLevel: 'private',
+                timestamp: Date.now(),
+              });
+              resolveReadiness(req.uri, req.version);
+            });
+            yield* Effect.annotateCurrentSpan({
+              'interactive.compile_outcome': 'skipped-already-current',
+              'interactive.compile.trigger': req.trigger ?? 'unknown',
+              'document.current_version': currentDocument.version,
+              ...symbolStateAttributes(() => ({
+                phase: 'interactive.compile.skip',
+                uri: req.uri,
+                workerId,
+                workerRole: assignedRole ?? 'unassigned',
+                documentVersion: req.version,
+                ownerVersion: currentDocument.version,
+                content: req.content,
+                outcome: 'skipped-already-current',
+              })),
+            });
+            yield* Effect.withSpan('interactive.compile.publishSemanticState')(
+              Effect.tryPromise({
+                try: () =>
+                  requestCoordinatorAssistancePromiseShared(
+                    'coordinator:PublishDocumentSemanticState',
+                    {
+                      uri: req.uri,
+                      documentVersion: req.version,
+                      lifecycleStage: 'parser-current',
+                      detailLevel: 'private',
+                      currentness: 'current',
+                      unresolvedPrerequisites: ['symbol-enrichment'],
+                    },
+                    false,
+                  ),
+                catch: () => undefined,
+              }).pipe(Effect.ignore),
+            );
+            return { compiledCount: 0, elapsedMs: Date.now() - startTime };
           }
 
           const compiled = yield* pool.execute(
@@ -5489,14 +5802,32 @@ export const workerHandlers = {
               const currentDocument = yield* Effect.promise(() =>
                 storage.getDocument(req.uri),
               );
-              if (!currentDocument || currentDocument.version !== req.version) {
-                resolveReadiness(req.uri, req.version);
+              const contentMatches = currentDocument?.getText() === req.content;
+              const staleSession =
+                DocumentLifecycleState.getInstance().isStaleSessionEpoch(
+                  req.uri,
+                  req.sessionEpoch,
+                );
+              if (
+                staleSession ||
+                !currentDocument ||
+                currentDocument.version !== req.version ||
+                !contentMatches
+              ) {
+                if (!staleSession) {
+                  resolveReadiness(req.uri, req.version);
+                }
                 yield* Effect.annotateCurrentSpan({
-                  'interactive.compile_outcome': !currentDocument
-                    ? 'rejected-document-missing'
-                    : 'rejected-version-mismatch',
+                  'interactive.compile_outcome': staleSession
+                    ? 'rejected-stale-session'
+                    : !currentDocument
+                      ? 'rejected-document-missing'
+                      : !contentMatches
+                        ? 'rejected-content-mismatch'
+                        : 'rejected-version-mismatch',
+                  'interactive.compile.trigger': req.trigger ?? 'unknown',
                   'document.current_version': currentDocument?.version ?? -1,
-                  ...symbolStateAttributes({
+                  ...symbolStateAttributes(() => ({
                     phase: 'interactive.compile.reject',
                     uri: req.uri,
                     workerId,
@@ -5504,10 +5835,14 @@ export const workerHandlers = {
                     documentVersion: req.version,
                     ownerVersion: currentDocument?.version,
                     content: req.content,
-                    outcome: !currentDocument
-                      ? 'rejected-document-missing'
-                      : 'rejected-version-mismatch',
-                  }),
+                    outcome: staleSession
+                      ? 'rejected-stale-session'
+                      : !currentDocument
+                        ? 'rejected-document-missing'
+                        : !contentMatches
+                          ? 'rejected-content-mismatch'
+                          : 'rejected-version-mismatch',
+                  })),
                 });
                 return 0;
               }
@@ -5522,6 +5857,7 @@ export const workerHandlers = {
                 existingTable?.getMetadata().documentVersion;
               const supersede =
                 ingestPendingSession(req.uri) !== undefined ||
+                req.trigger === 'didOpen' ||
                 (existingTableVersion !== undefined &&
                   existingTableVersion > req.version);
 
@@ -5558,6 +5894,10 @@ export const workerHandlers = {
                 })(
                   svc.symbolManager.resolveCrossFileReferencesForFile(req.uri),
                 );
+                completedInteractiveCompileSnapshots.set(
+                  req.uri,
+                  interactiveCompileSnapshotKey(req.version, req.content),
+                );
               }
               yield* Effect.withSpan('interactive.compile.finalize')(
                 Effect.sync(() => {
@@ -5569,24 +5909,29 @@ export const workerHandlers = {
                   resolveReadiness(req.uri, req.version);
                 }),
               );
-              yield* Effect.tryPromise({
-                try: () =>
-                  requestCoordinatorAssistancePromiseShared(
-                    'coordinator:PublishDocumentSemanticState',
-                    {
-                      uri: req.uri,
-                      documentVersion: req.version,
-                      lifecycleStage: 'parser-current',
-                      detailLevel: 'private',
-                      currentness: 'current',
-                      unresolvedPrerequisites: ['symbol-enrichment'],
-                    },
-                    false,
-                  ),
-                catch: () => undefined,
-              }).pipe(Effect.ignore);
+              yield* Effect.withSpan(
+                'interactive.compile.publishSemanticState',
+              )(
+                Effect.tryPromise({
+                  try: () =>
+                    requestCoordinatorAssistancePromiseShared(
+                      'coordinator:PublishDocumentSemanticState',
+                      {
+                        uri: req.uri,
+                        documentVersion: req.version,
+                        lifecycleStage: 'parser-current',
+                        detailLevel: 'private',
+                        currentness: 'current',
+                        unresolvedPrerequisites: ['symbol-enrichment'],
+                      },
+                      false,
+                    ),
+                  catch: () => undefined,
+                }).pipe(Effect.ignore),
+              );
               yield* Effect.annotateCurrentSpan({
                 'interactive.compile_outcome': 'compiled',
+                'interactive.compile.trigger': req.trigger ?? 'unknown',
                 'interactive.cross_file_resolution_skipped':
                   workspaceLoadSessionActive,
                 'interactive.compile_ms': compiled.metrics.compileMs,
@@ -5595,7 +5940,7 @@ export const workerHandlers = {
                   compiled.metrics.payloadSizeBytes,
                 'symbol.count': compiled.metrics.symbolCount,
                 'reference.count': compiled.metrics.referenceCount,
-                ...symbolStateAttributes({
+                ...symbolStateAttributes((detail) => ({
                   phase: 'interactive.compile.commit',
                   uri: req.uri,
                   workerId,
@@ -5607,14 +5952,21 @@ export const workerHandlers = {
                     symbolTable.getMetadata().parseCompleteness,
                   content: req.content,
                   detailLevel: symbolTable.getDetailLevel(),
-                  symbols: symbolTable
-                    .getAllSymbols()
-                    .map(compactSymbolForState),
-                  references: symbolTable
-                    .getAllReferences()
-                    .map(compactReferenceForState),
+                  ...(detail === 'full'
+                    ? {
+                        symbols: symbolTable
+                          .getAllSymbols()
+                          .map(compactSymbolForState),
+                        references: symbolTable
+                          .getAllReferences()
+                          .map(compactReferenceForState),
+                      }
+                    : {
+                        symbolCount: compiled.metrics.symbolCount,
+                        referenceCount: compiled.metrics.referenceCount,
+                      }),
                   outcome: 'accepted',
-                }),
+                })),
               });
               return 1;
             }),
@@ -5827,6 +6179,7 @@ export const requestPoolWorkerHandlers = {
   DispatchImplementation: workerHandlers.DispatchImplementation,
   DispatchDocumentSymbol: workerHandlers.DispatchDocumentSymbol,
   DispatchSemanticTokens: workerHandlers.DispatchSemanticTokens,
+  DispatchFoldingRange: workerHandlers.DispatchFoldingRange,
   DispatchCodeLens: workerHandlers.DispatchCodeLens,
   DispatchDiagnostic: workerHandlers.DispatchDiagnostic,
   DispatchCrossFileEnrichment: workerHandlers.DispatchCrossFileEnrichment,

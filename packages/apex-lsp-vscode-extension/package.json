@@ -250,6 +250,16 @@
           "default": "production",
           "description": "%configuration.apex-ls-ts.environment.serverMode.description%"
         },
+        "apex.environment.symbolStateRecorderDetail": {
+          "type": "string",
+          "enum": [
+            "off",
+            "summary",
+            "full"
+          ],
+          "default": "off",
+          "description": "%configuration.apex-ls-ts.environment.symbolStateRecorderDetail.description%"
+        },
         "apex.commentCollection.enableCommentCollection": {
           "type": "boolean",
           "default": true,

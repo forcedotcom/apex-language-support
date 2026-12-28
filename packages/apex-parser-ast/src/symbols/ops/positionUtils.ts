@@ -23,6 +23,13 @@ import {
   inTypeSymbolGroup,
 } from '../../utils/symbolNarrowing';
 
+/** Per-pass timings for parser-table source-declaration attribution. */
+export interface ContainingSymbolLookupStats {
+  calls: number;
+  scopeHierarchyMs: number;
+  ownerLookupMs: number;
+}
+
 /** Check if a position is within a symbol's identifierRange */
 export function isPositionInIdentifierRange(
   position: { line: number; character: number },
@@ -178,51 +185,46 @@ export function findChainMemberAtPosition(
 export function findContainingSymbolFromSymbolTable(
   typeRef: SymbolReference,
   symbolTable: SymbolTable,
+  lookupStats?: ContainingSymbolLookupStats,
 ): ApexSymbol | null {
   const position = {
     line: typeRef.location.identifierRange.startLine,
     character: typeRef.location.identifierRange.startColumn,
   };
 
-  const scopeHierarchy = symbolTable.getScopeHierarchy(position);
-  const allSymbols = symbolTable.getAllSymbols();
+  const scopeHierarchyStartedAt = Date.now();
+  const containingBlock = symbolTable.findContainingBlockSymbol(position);
+  if (lookupStats) {
+    lookupStats.calls += 1;
+    lookupStats.scopeHierarchyMs += Date.now() - scopeHierarchyStartedAt;
+  }
+  const ownerLookupStartedAt = Date.now();
+  const recordOwnerLookup = (): void => {
+    if (lookupStats) {
+      lookupStats.ownerLookupMs += Date.now() - ownerLookupStartedAt;
+    }
+  };
 
-  for (const blockSymbol of [...scopeHierarchy].reverse()) {
-    if (blockSymbol.parentId) {
-      const parent = allSymbols.find((s) => s.id === blockSymbol.parentId);
-      if (parent) {
-        if (parent.kind === SymbolKind.Method || inTypeSymbolGroup(parent)) {
-          return parent;
-        }
-
-        if (isBlockSymbol(parent) && parent.parentId) {
-          let currentId: string | undefined = parent.parentId;
-          const visited = new Set<string>();
-          visited.add(parent.id);
-
-          while (currentId && !visited.has(currentId)) {
-            visited.add(currentId);
-            const ancestor = allSymbols.find((s) => s.id === currentId);
-            if (!ancestor) {
-              break;
-            }
-            if (
-              ancestor.kind === SymbolKind.Method ||
-              inTypeSymbolGroup(ancestor)
-            ) {
-              return ancestor;
-            }
-            if (isBlockSymbol(ancestor) && ancestor.parentId) {
-              currentId = ancestor.parentId;
-            } else {
-              break;
-            }
-          }
-        }
-      }
+  let currentId = containingBlock?.parentId;
+  const visited = new Set<string>();
+  while (currentId && !visited.has(currentId)) {
+    visited.add(currentId);
+    const ancestor = symbolTable.getSymbolById(currentId);
+    if (!ancestor) {
+      break;
+    }
+    if (ancestor.kind === SymbolKind.Method || inTypeSymbolGroup(ancestor)) {
+      recordOwnerLookup();
+      return ancestor;
+    }
+    if (isBlockSymbol(ancestor) && ancestor.parentId) {
+      currentId = ancestor.parentId;
+    } else {
+      break;
     }
   }
 
-  const topLevelSymbol = allSymbols.find(inTypeSymbolGroup);
+  const topLevelSymbol = symbolTable.getRoots().find(inTypeSymbolGroup);
+  recordOwnerLookup();
   return topLevelSymbol || null;
 }

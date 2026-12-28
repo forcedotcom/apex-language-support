@@ -204,7 +204,7 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
     expect((symbols as unknown[]).length).toBeGreaterThan(0);
   }, 120_000);
 
-  it('returns test CodeLens descriptors when the owner document is unavailable', async () => {
+  it('returns no temporary CodeLens descriptors when the owner document is unavailable', async () => {
     const program = Effect.gen(function* () {
       const topology = yield* initializeTopology({
         poolSize: 1,
@@ -223,8 +223,8 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
       wireProductionMediator(topology, dispatcher, logger);
       yield* runRemoteStdlibWarmupPhase(topology, 1);
 
-      // Deliberately skip documentOpen. CodeLens must compile the authoritative
-      // editor buffer rather than depending on an owner-side asynchronous open.
+      // Deliberately skip documentOpen. Code Lens must not compile the live
+      // editor buffer itself while lifecycle compilation is unavailable.
       return yield* Effect.promise(() =>
         dispatcher.dispatch('codeLens', { textDocument: { uri: URI } }),
       );
@@ -234,14 +234,7 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
       command?: { command?: string };
     }>;
 
-    expect(lenses.map((lens) => lens.command?.command)).toEqual(
-      expect.arrayContaining([
-        'sf.apex.test.class.run.delegate',
-        'sf.apex.debug.class.run.delegate',
-        'sf.apex.test.method.run.delegate',
-        'sf.apex.debug.method.run.delegate',
-      ]),
-    );
+    expect(lenses).toEqual([]);
   }, 120_000);
 
   it('returns parser diagnostics first, then re-pulls current diagnostics after accepted enrichment', async () => {
@@ -583,8 +576,8 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
           originUri: uri,
         }),
       )) as { installed: number };
-      const pendingInvalidations = diagnosticRefresh.getPendingInvalidations();
       yield* Effect.promise(() => refreshReceived);
+      const pendingInvalidations = diagnosticRefresh.getPendingInvalidations();
       const refreshedDiagnostics = yield* Effect.promise(() =>
         dispatcher.dispatch('diagnostics', { textDocument: { uri } }),
       );
@@ -864,6 +857,19 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
           textDocument: { uri: artifactUri },
           text: artifactSource,
         }),
+      );
+      const artifactReady = yield* Effect.promise(() =>
+        dispatcher.awaitSymbolDataReady!(artifactUri, 1, 10_000),
+      );
+      expect(artifactReady.ready).toBe(true);
+      yield* Effect.promise(() =>
+        vi.waitFor(() =>
+          expect(diagnosticRefresh.getPendingInvalidations()).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ reason: 'artifact-installation' }),
+            ]),
+          ),
+        ),
       );
       const pendingInvalidations = diagnosticRefresh.getPendingInvalidations();
       yield* Effect.promise(() => refreshReceived);

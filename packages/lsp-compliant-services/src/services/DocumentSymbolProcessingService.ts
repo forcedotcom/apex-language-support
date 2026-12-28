@@ -113,6 +113,7 @@ export class DocumentSymbolProcessingService implements IDocumentSymbolProcessor
         const cachedSymbols = this.symbolResultStore.get(
           params.textDocument.uri,
           document.version,
+          document.getText(),
         );
         if (cachedSymbols !== undefined) {
           return cachedSymbols;
@@ -131,10 +132,15 @@ export class DocumentSymbolProcessingService implements IDocumentSymbolProcessor
         const latestDocument = await storage.getDocument(
           params.textDocument.uri,
         );
-        if (latestDocument && latestDocument.version === document.version) {
+        if (
+          latestDocument &&
+          latestDocument.version === document.version &&
+          latestDocument.getText() === document.getText()
+        ) {
           this.symbolResultStore.set(
             params.textDocument.uri,
             document.version,
+            document.getText(),
             symbols,
           );
         }

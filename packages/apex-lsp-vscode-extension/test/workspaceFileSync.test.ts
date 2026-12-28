@@ -218,33 +218,22 @@ describe('workspace file sync middleware (W-23631139)', () => {
     expect(core.sendWorkspaceBatch).not.toHaveBeenCalled();
   });
 
-  it('close: sends the close first, then re-pushes the on-disk text', async () => {
+  it('close: forwards the lifecycle notification without re-pushing disk text', async () => {
     const { sync, next, order } = setup({
       [`${WS}/classes/Edited.cls`]: 'public class Edited { /* on disk */ }',
     });
     const document = { uri: uri(`${WS}/classes/Edited.cls`) };
 
     await sync.middleware.didClose!(document as never, next);
-    await sync.whenIdle();
-
-    expect(order).toEqual([
-      'next',
-      'sendWorkspaceBatch',
-      'processWorkspaceBatches',
-    ]);
-    expect(pushedFiles()).toEqual([
-      {
-        uri: `${WS}/classes/Edited.cls`,
-        content: 'public class Edited { /* on disk */ }',
-      },
-    ]);
+    expect(order).toEqual(['next']);
+    expect(pushedFiles()).toEqual([]);
   });
 
   it.each([
     ['untitled buffer', 'untitled:Untitled-1'],
     ['non-workspace scheme', 'apexlib://resources/StandardApexLibrary/A.cls'],
     ['non-Apex document', `${WS}/classes/A.cls-meta.xml`],
-  ])('close: does not push a %s', async (_label, value) => {
+  ])('close: forwards a %s without pushing it', async (_label, value) => {
     const { core, sync, next } = setup({ [value]: 'x' });
 
     await sync.middleware.didClose!({ uri: uri(value) } as never, next);
@@ -254,7 +243,7 @@ describe('workspace file sync middleware (W-23631139)', () => {
     expect(core.sendWorkspaceBatch).not.toHaveBeenCalled();
   });
 
-  it('close of a file that no longer exists on disk pushes nothing', async () => {
+  it('close of a deleted file does not read or push it', async () => {
     const { core, sync, next } = setup({});
 
     await sync.middleware.didClose!(

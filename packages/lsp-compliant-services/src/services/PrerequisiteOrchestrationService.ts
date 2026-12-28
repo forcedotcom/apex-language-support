@@ -65,6 +65,47 @@ const strictBlockingArtifactRequestTypes = new Set<
   LSPRequestType | 'workspace-load' | 'file-open-single'
 >(['signatureHelp', 'references', 'rename']);
 
+type PrerequisiteSpanAttributes = Record<
+  string,
+  string | number | boolean | undefined
+>;
+
+export type PrerequisitePhaseTracer = <T>(
+  spanName: string,
+  fn: () => Promise<T>,
+  attributes: PrerequisiteSpanAttributes,
+) => Promise<T>;
+
+export type PrerequisiteEffectPhaseTracer = <T>(
+  spanName: string,
+  effect: Effect.Effect<T, never, never>,
+  attributes: PrerequisiteSpanAttributes,
+) => Promise<T>;
+
+type PrerequisiteOptions = {
+  workDoneToken?: ProgressToken | SharedProgressToken;
+  skipIfUnavailable?: boolean;
+  traceContext?: string;
+  tracePhase?: PrerequisitePhaseTracer;
+  traceEffectPhase?: PrerequisiteEffectPhaseTracer;
+};
+
+const runPrerequisitePhase = <T>(
+  options: PrerequisiteOptions | undefined,
+  spanName: string,
+  fn: () => Promise<T>,
+  attributes: PrerequisiteSpanAttributes,
+): Promise<T> => options?.tracePhase?.(spanName, fn, attributes) ?? fn();
+
+const runPrerequisiteEffectPhase = <T>(
+  options: PrerequisiteOptions | undefined,
+  spanName: string,
+  effect: Effect.Effect<T, never, never>,
+  attributes: PrerequisiteSpanAttributes,
+): Promise<T> =>
+  options?.traceEffectPhase?.(spanName, effect, attributes) ??
+  Effect.runPromise(effect);
+
 const pickHighestDetailLevel = (
   a: SymbolCollectionLevel | undefined,
   b: SymbolCollectionLevel | undefined,
@@ -238,10 +279,7 @@ export class PrerequisiteOrchestrationService {
   async runPrerequisitesForLspRequestType(
     requestType: LSPRequestType | 'workspace-load' | 'file-open-single',
     fileUri: string,
-    options?: {
-      workDoneToken?: ProgressToken | SharedProgressToken;
-      skipIfUnavailable?: boolean;
-    },
+    options?: PrerequisiteOptions,
   ): Promise<boolean> {
     // Use the well-defined mapping from LSP request types to prerequisites
     const requirements = getPrerequisitesForLspRequestType(requestType, {
@@ -274,6 +312,26 @@ export class PrerequisiteOrchestrationService {
       cachedSymbolCollectionLevel,
     );
     const symbolTable = await this.symbolManager.getSymbolTableForFile(fileUri);
+    const symbolTableMetadata = symbolTable?.getMetadata();
+
+    const cachedDocumentVersion =
+      getDocumentStateCache().getCurrentState(fileUri)?.documentVersion;
+
+    // Diagnostics must not promote a recovered parser snapshot to semantic
+    // validation. Other editor features can still enrich its useful declarations.
+    // A table from an older document version cannot describe the current parser
+    // snapshot, so it must not block the current version's prerequisites.
+    if (
+      requestType === 'diagnostics' &&
+      symbolTableMetadata?.documentVersion === cachedDocumentVersion &&
+      symbolTableMetadata?.parseCompleteness === 'incomplete'
+    ) {
+      this.logger.debug(
+        () =>
+          `Skipping semantic prerequisites for syntax-incomplete file ${fileUri}`,
+      );
+      return false;
+    }
 
     // Determine what needs to be done.
     // Skip enrichment when a previous attempt failed (e.g. missing superclass); the failure flag
@@ -401,6 +459,7 @@ export class PrerequisiteOrchestrationService {
           requirements.enrichmentRequirement,
           'same-file',
           options?.workDoneToken,
+          options?.traceContext,
         );
         didChange = true;
       }
@@ -504,10 +563,7 @@ export class PrerequisiteOrchestrationService {
     key: string,
     fileUri: string,
     requestType: LSPRequestType | 'workspace-load' | 'file-open-single',
-    options?: {
-      workDoneToken?: ProgressToken | SharedProgressToken;
-      skipIfUnavailable?: boolean;
-    },
+    options?: PrerequisiteOptions,
   ): Promise<boolean> {
     const MAX_REVISION_ITERATIONS = 10;
     let lastObservedRevision = -1;
@@ -516,52 +572,96 @@ export class PrerequisiteOrchestrationService {
     let didChange = false;
 
     do {
-      const entry = this.inFlightRegistry.get(key);
-      if (!entry) {
+      const state = await runPrerequisitePhase(
+        options,
+        'prerequisiteOrchestration.inspectState',
+        async () => {
+          const entry = this.inFlightRegistry.get(key);
+          if (!entry) return undefined;
+
+          const cachedSymbolCollectionLevel =
+            getDocumentStateCache().getCurrentState(
+              fileUri,
+            )?.symbolCollectionLevel;
+          const currentSymbolCollectionLevel = pickHighestDetailLevel(
+            (await this.symbolManager.getDetailLevelForFile(fileUri)) ??
+              undefined,
+            cachedSymbolCollectionLevel,
+          );
+          const symbolTable =
+            await this.symbolManager.getSymbolTableForFile(fileUri);
+          return {
+            entry,
+            needsEnrichment:
+              requiresEnrichment(entry.enrichmentRequirement) &&
+              (!currentSymbolCollectionLevel ||
+                getLayerOrderIndex(currentSymbolCollectionLevel) <
+                  getLayerOrderIndex(entry.enrichmentRequirement)),
+            needsCrossFileResolution:
+              entry.needsCrossFileResolution &&
+              !hasCrossFileResolution(symbolTable),
+          };
+        },
+        { fileUri, requestType, iteration: iterations },
+      );
+      if (!state) {
         return false;
       }
 
+      const { entry, needsEnrichment, needsCrossFileResolution } = state;
       const revision = entry.revision;
-      const cachedSymbolCollectionLevel =
-        getDocumentStateCache().getCurrentState(fileUri)?.symbolCollectionLevel;
-      const currentSymbolCollectionLevel = pickHighestDetailLevel(
-        (await this.symbolManager.getDetailLevelForFile(fileUri)) ?? undefined,
-        cachedSymbolCollectionLevel,
-      );
-      const symbolTable =
-        await this.symbolManager.getSymbolTableForFile(fileUri);
-      const needsEnrichment =
-        requiresEnrichment(entry.enrichmentRequirement) &&
-        (!currentSymbolCollectionLevel ||
-          getLayerOrderIndex(currentSymbolCollectionLevel) <
-            getLayerOrderIndex(entry.enrichmentRequirement));
-      const needsCrossFileResolution =
-        entry.needsCrossFileResolution && !hasCrossFileResolution(symbolTable);
 
       if (needsEnrichment && requiresEnrichment(entry.enrichmentRequirement)) {
-        await this.layerEnrichmentService.enrichFiles(
-          [fileUri],
-          entry.enrichmentRequirement,
-          'same-file',
-          options?.workDoneToken,
+        const enrichmentRequirement = entry.enrichmentRequirement;
+        await runPrerequisitePhase(
+          options,
+          'prerequisiteOrchestration.enrichFiles',
+          () =>
+            this.layerEnrichmentService.enrichFiles(
+              [fileUri],
+              enrichmentRequirement,
+              'same-file',
+              options?.workDoneToken,
+              options?.traceContext,
+            ),
+          {
+            fileUri,
+            requestType,
+            iteration: iterations,
+            detailLevel: enrichmentRequirement,
+          },
         );
         didChange = true;
       }
 
       if (needsCrossFileResolution) {
-        await Effect.runPromise(
+        await runPrerequisiteEffectPhase(
+          options,
+          'prerequisiteOrchestration.resolveCrossFile',
           this.symbolManager.resolveCrossFileReferencesForFile(fileUri),
+          { fileUri, requestType, iteration: iterations },
         );
         didChange = true;
         if (requestType !== 'diagnostics') {
-          await this.handleMissingArtifactsAfterCrossFileResolution(
-            fileUri,
-            requestType,
+          await runPrerequisitePhase(
+            options,
+            'prerequisiteOrchestration.resolveMissingArtifacts',
+            () =>
+              this.handleMissingArtifactsAfterCrossFileResolution(
+                fileUri,
+                requestType,
+              ),
+            { fileUri, requestType, iteration: iterations },
           );
         }
       }
 
-      const latestEntry = this.inFlightRegistry.get(key);
+      const latestEntry = await runPrerequisitePhase(
+        options,
+        'prerequisiteOrchestration.stabilizeRevision',
+        async () => this.inFlightRegistry.get(key),
+        { fileUri, requestType, iteration: iterations, revision },
+      );
       if (!latestEntry) {
         return didChange;
       }
@@ -570,9 +670,15 @@ export class PrerequisiteOrchestrationService {
         const shouldSignalRefresh =
           requestType === 'file-open-single' || requestType === 'documentOpen';
         if (shouldSignalRefresh) {
-          await Effect.runPromise(
-            getDiagnosticRefreshService().signalEnrichmentComplete(),
-          ).catch(() => {});
+          await runPrerequisitePhase(
+            options,
+            'prerequisiteOrchestration.signalRefresh',
+            () =>
+              Effect.runPromise(
+                getDiagnosticRefreshService().signalEnrichmentComplete(),
+              ).catch(() => {}),
+            { fileUri, requestType, iteration: iterations },
+          );
         }
         if (observabilityRequestTypes.has(requestType)) {
           this.logger.debug(

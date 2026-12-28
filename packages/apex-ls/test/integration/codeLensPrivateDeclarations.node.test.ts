@@ -56,7 +56,7 @@ describe('CodeLens for private test declarations (live worker topology)', () => 
     clearRawWorkers();
   });
 
-  it('returns class and qualified method run/debug descriptors without owner write-back or dependencies', async () => {
+  it('returns class and qualified method run/debug descriptors from the committed owner subset', async () => {
     const program = Effect.gen(function* () {
       const logger = getLogger();
       const topology = yield* initializeTopology({
@@ -112,6 +112,10 @@ describe('CodeLens for private test declarations (live worker topology)', () => 
           text: SAMPLE,
         }),
       );
+      const readiness = yield* Effect.promise(() =>
+        dispatcher.awaitSymbolDataReady!(URI, 1, 10_000),
+      );
+      expect(readiness.ready).toBe(true);
       const before = yield* topology.dataOwner.QuerySymbolSubset(
         new QuerySymbolSubset({ uris: [URI] }),
       );

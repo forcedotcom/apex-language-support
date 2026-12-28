@@ -15,7 +15,7 @@
  * removes every async_hooks/OTEL exporter import from web bundles.
  */
 
-import type * as Effect from 'effect/Effect';
+import { Effect } from 'effect';
 
 export async function initWorkerTracing(
   _url: string,
@@ -39,6 +39,8 @@ export function getCollectorUrl(): string | undefined {
 export function getActiveWorkerTraceContext(): string | undefined {
   return undefined;
 }
+
+export const getActiveWorkerTraceContextEffect = Effect.succeed(undefined);
 
 export function withExtractedTraceContext<A, E>(
   _request: { readonly traceContext?: string },

@@ -36,6 +36,7 @@ import {
   resolveMissingNamesViaDataOwner,
   completionResultForWire,
   makeWorkerDocument,
+  processFoldingRangeRequest,
   processSemanticTokensRequest,
   loadCodeLensSymbolData,
   loadSymbolDataForEnrichment,
@@ -73,7 +74,9 @@ describe('worker.platform.shared', () => {
     it('stores the live buffer before parser-only token processing', async () => {
       const uri = 'file:///Tokens.cls';
       const content = 'public class Tokens {}';
-      const setDocument = vi.fn();
+      const setDocument = vi.fn(
+        async (_uri: string, _document: unknown) => undefined,
+      );
       const processSemanticTokens = vi.fn(async (requestedUri: string) => {
         expect(requestedUri).toBe(uri);
         expect(setDocument).toHaveBeenCalledOnce();
@@ -93,6 +96,7 @@ describe('worker.platform.shared', () => {
           processSemanticTokensRequest(svc, {
             textDocument: { uri },
             content,
+            documentVersion: 7,
             semanticTokenLegend: {
               tokenTypes: ['class'],
               tokenModifiers: ['declaration'],
@@ -104,6 +108,45 @@ describe('worker.platform.shared', () => {
         tokenTypes: ['class'],
         tokenModifiers: ['declaration'],
       });
+    });
+  });
+
+  describe('processFoldingRangeRequest', () => {
+    it('stores the live buffer and does not access symbol data', async () => {
+      const uri = 'file:///Folding.cls';
+      const content = 'public class Folding {}';
+      const setDocument = vi.fn(
+        async (_uri: string, _document: unknown) => undefined,
+      );
+      const processFoldingRange = vi.fn(
+        async (params: { textDocument: { uri: string } }) => {
+          expect(params).toEqual({ textDocument: { uri } });
+          expect(setDocument).toHaveBeenCalledOnce();
+          return [{ startLine: 0, endLine: 1 }];
+        },
+      );
+      const svc = {
+        storageManager: { getStorage: () => ({ setDocument }) },
+        factory: {
+          createFoldingRangeService: () => ({ processFoldingRange }),
+        },
+      } as unknown as Parameters<typeof processFoldingRangeRequest>[0];
+
+      await expect(
+        Effect.runPromise(
+          processFoldingRangeRequest(svc, {
+            textDocument: { uri },
+            content,
+            documentVersion: 7,
+          }),
+        ),
+      ).resolves.toEqual([{ startLine: 0, endLine: 1 }]);
+      expect(
+        (setDocument.mock.calls[0][1] as { getText(): string }).getText(),
+      ).toBe(content);
+      expect(
+        (setDocument.mock.calls[0][1] as { version: number }).version,
+      ).toBe(7);
     });
   });
 

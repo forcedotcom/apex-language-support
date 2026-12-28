@@ -33,11 +33,32 @@ The server handles all standard LSP document synchronization events (`didOpen`, 
 
 ### Parse Result Caching
 
-A unified cache stores parse results keyed by document URI and version:
+A unified cache stores parse results keyed by document URI and version during an
+editor session. Response caches that can outlive that session also validate the
+exact document content:
 
 - **Version-based invalidation**: Cache entries are invalidated when document versions change.
+- **Reopen safety**: A reused document-symbol response must match URI, version,
+  and content because LSP versions restart after `didClose`.
 - **LRU eviction**: Least recently used entries are evicted when the cache is full.
 - **Type-safe retrieval**: Specialized getter methods for symbol tables and folding ranges.
+
+### Document Symbols
+
+Document-symbol requests compile a request-local declaration outline rather than
+reusing an arbitrary cached symbol table. The outline retains declarations,
+visibility, hierarchy, and source ranges (including private members), while
+skipping method-body locals, nested body scopes, expression references, and
+same-file reference correction. This keeps the outline complete without paying
+for semantic data that an LSP document-symbol response does not consume.
+Cached outline responses are reusable only for the same URI, version, and
+content snapshot.
+
+### Folding Ranges
+
+Folding ranges are cached only for the same URI, version, and source snapshot.
+The provider recompiles after a reopen that reuses a version with different
+content.
 
 ### Diagnostic Freshness
 
@@ -48,8 +69,14 @@ graph revision (when complete), completeness, and any known prerequisite state.
 - Parser diagnostics remain available while semantic enrichment is pending.
 - A result is marked `parser`, `partial`, `complete`, or `blocked`; incomplete
   results are never treated as complete semantic diagnostics.
+- A syntax-incomplete parse remains parser-only: its recovered symbols can
+  support editor mechanics, but diagnostics skip semantic validation,
+  enrichment, and cross-file resolution until a later error-free parse.
 - Cached semantic diagnostics are reused only when both the document version and
   semantic graph revision match the current request.
+- Semantic validators run only when the retrieved symbol table matches the
+  current document version. Otherwise, diagnostics remain parser-only and
+  `diagnosticState` records the pending symbol-table prerequisite.
 - Every newer document version invalidates both parser and semantic diagnostics.
   In particular, a metadata-only lifecycle merge cannot relabel diagnostics from
   prior source text as diagnostics for the new version.
@@ -57,13 +84,13 @@ graph revision (when complete), completeness, and any known prerequisite state.
 - Local diagnostic requests await the exact parser snapshot through an
   event-driven URI-and-version waiter rather than polling the cache.
 
-The following services automatically benefit from caching:
+The following services produce or use cached document state:
 
 - **DocumentProcessingService**: Handles `didOpen` and `didChange` events
 - **DocumentSaveProcessingService**: Handles `didSave` events
 - **DiagnosticProcessingService**: Provides diagnostic information
 - **ApexDocumentSymbolProvider**: Provides document outline/symbols
-- **ApexFoldingRangeProvider**: Provides code folding ranges
+- **ApexFoldingRangeProvider**: Computes and reuses folding ranges for the current source snapshot
 
 ### Document Processing Pipeline
 
@@ -83,6 +110,11 @@ The document state cache (`DocumentStateCache`) holds up to 100 documents by def
 
 The `PrerequisiteOrchestrationService` ensures all LSP requests have the required symbol enrichment level before processing.
 
+Syntax-incomplete symbol tables are an exception. ANTLR recovery can retain
+useful declarations, but cannot establish a complete semantic model, so the
+service does not promote those tables through enrichment or cross-file
+resolution.
+
 ### Detail Levels
 
 Symbol tables are progressively enriched through layered compilation:
@@ -94,7 +126,10 @@ Symbol tables are progressively enriched through layered compilation:
 
 ### Prerequisite Requirements by Request Type
 
-Defined in `src/config/lspRequestPolicy.ts` (`LSP_REQUEST_POLICY`):
+Canonical enrichment requirements are defined in
+`src/config/lspRequestPolicy.ts` (`LSP_REQUEST_POLICY`). Worker-facing content,
+dependency, failure, cache-reuse, and write-back behavior is defined in
+`src/services/LspRequestPreparationPolicy.ts`.
 
 | Request Type     | Required Detail Level | Rationale                                   |
 | ---------------- | --------------------- | ------------------------------------------- |
@@ -102,8 +137,16 @@ Defined in `src/config/lspRequestPolicy.ts` (`LSP_REQUEST_POLICY`):
 | `hover`          | `'full'`              | Resolve symbols inside method bodies        |
 | `completion`     | `'private'`           | Same-file members for completion context    |
 | `diagnostics`    | `'full'`              | Need all members for complete validation    |
+| `codeAction`     | `'full'`              | Analyze the current editor buffer           |
 | `references`     | `'full'`              | Need all members to find all references     |
 | `definition`     | `'full'`              | Need all members for accurate navigation    |
+
+Code-action preparation requires live content and a full request-local table,
+but uses no dependency prefetch and does not write that table back to the data
+owner. Code actions are advisory; completing a request-local table does not
+prove that the authoritative cross-file graph is complete. This avoids a large
+body-reference write-back merely because VS Code requested actions for an open
+document.
 
 ### Enrichment Process
 
@@ -153,6 +196,13 @@ The package exports a parser-owned `SemanticTokenSpan` contract and
 The encoder accepts single-line, already-classified spans and discards invalid or
 overlapping spans. For identical ranges, declaration spans take precedence;
 compatible modifiers are merged.
+
+Semantic-token requests compile the current document with the full collector's
+`'references-only'` body mode. This retains parser-owned body references needed
+for token classification while avoiding construction of method-local symbols and
+nested body scopes that the token response does not consume. The performance
+suite compares this profile with full body collection, and its attribution test
+verifies semantic-token parity.
 
 ```typescript
 import {

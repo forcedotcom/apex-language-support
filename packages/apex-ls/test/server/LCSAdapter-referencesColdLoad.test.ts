@@ -63,7 +63,7 @@ const params = {
 };
 const token = {
   isCancellationRequested: false,
-  onCancellationRequested: vi.fn(() => ({ dispose: vi.fn() })),
+  onCancellationRequested: vi.fn((_cb: () => void) => ({ dispose: vi.fn() })),
 };
 
 const spanRuns = vi.hoisted(() => ({ calls: [] as Array<[string, any]> }));

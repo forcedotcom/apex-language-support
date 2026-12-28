@@ -44,11 +44,21 @@ export type WorkerRole = Schema.Schema.Type<typeof WorkerRole>;
 export const WorkerServerMode = Schema.Literals(['production', 'development']);
 export type WorkerServerMode = Schema.Schema.Type<typeof WorkerServerMode>;
 
+export const SymbolStateRecorderDetail = Schema.Literals([
+  'off',
+  'summary',
+  'full',
+]);
+export type SymbolStateRecorderDetail = Schema.Schema.Type<
+  typeof SymbolStateRecorderDetail
+>;
+
 export class WorkerInit extends Schema.TaggedClass<WorkerInit>()('WorkerInit', {
   role: WorkerRole,
   protocolVersion: Schema.Number,
   logLevel: Schema.optional(Schema.String),
   serverMode: Schema.optional(WorkerServerMode),
+  symbolStateRecorderDetail: Schema.optional(SymbolStateRecorderDetail),
   spanCollectorUrl: Schema.optional(Schema.String),
 }) {
   static readonly success = Schema.Struct({ ready: Schema.Boolean });
@@ -326,6 +336,12 @@ export class CompileDocument extends Schema.TaggedClass<CompileDocument>()(
     languageId: Schema.String,
     version: Schema.Number,
     priority: Schema.Literals(['high', 'low']),
+    /** Editor-session epoch captured with the lifecycle notification. */
+    sessionEpoch: Schema.optional(Schema.Number),
+    /** Lifecycle notification that scheduled this interactive compilation. */
+    trigger: Schema.optional(
+      Schema.Literals(['didOpen', 'didChange', 'didSave']),
+    ),
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),
   },
@@ -906,6 +922,8 @@ export class DispatchDocumentSymbol extends Schema.TaggedClass<DispatchDocumentS
     // the text. Without it the pool worker's storage has no document and the
     // provider returns an empty outline (the cold-open regression).
     content: Schema.optional(Schema.String),
+    /** Exact editor-buffer version for version-bound request-pool caching. */
+    documentVersion: Schema.Number,
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),
   },
@@ -920,10 +938,27 @@ export class DispatchSemanticTokens extends Schema.TaggedClass<DispatchSemanticT
   {
     textDocument: WireTextDocumentId,
     content: Schema.String,
+    /** Exact editor-buffer version for version-bound request-pool caching. */
+    documentVersion: Schema.Number,
     semanticTokenLegend: Schema.Struct({
       tokenTypes: Schema.Array(Schema.String),
       tokenModifiers: Schema.Array(Schema.String),
     }),
+    /** W3C traceparent for distributed tracing (optional) */
+    traceContext: Schema.optional(Schema.String),
+  },
+) {
+  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly failure = DispatchError;
+}
+
+/** Parser-only folding ranges for the current, possibly unsaved document buffer. */
+export class DispatchFoldingRange extends Schema.TaggedClass<DispatchFoldingRange>()(
+  'DispatchFoldingRange',
+  {
+    textDocument: WireTextDocumentId,
+    content: Schema.String,
+    documentVersion: Schema.Number,
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),
   },
@@ -1516,6 +1551,7 @@ export const LspRequestTags = [
   'DispatchImplementation',
   'DispatchDocumentSymbol',
   'DispatchSemanticTokens',
+  'DispatchFoldingRange',
   'DispatchCodeLens',
   'DispatchDiagnostic',
   'DispatchCrossFileEnrichment',
@@ -1604,6 +1640,7 @@ export type LspRequestMessage =
   | DispatchImplementation
   | DispatchDocumentSymbol
   | DispatchSemanticTokens
+  | DispatchFoldingRange
   | DispatchCodeLens
   | DispatchDiagnostic
   | DispatchCrossFileEnrichment

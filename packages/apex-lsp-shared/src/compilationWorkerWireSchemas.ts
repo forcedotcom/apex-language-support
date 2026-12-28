@@ -8,6 +8,8 @@
 
 import { Schema } from 'effect';
 
+const SymbolStateRecorderDetail = Schema.Literals(['off', 'summary', 'full']);
+
 /**
  * Portable protocol for the dedicated Apex compilation worker pool.
  *
@@ -99,6 +101,8 @@ export class InitializeCompilationWorker extends Schema.TaggedClass<InitializeCo
   {
     logLevel: Schema.optional(Schema.String),
     projectNamespace: Schema.optional(Schema.String),
+    spanCollectorUrl: Schema.optional(Schema.String),
+    symbolStateRecorderDetail: Schema.optional(SymbolStateRecorderDetail),
   },
 ) {
   static readonly success = Schema.Struct({ ready: Schema.Literal(true) });
