@@ -132,4 +132,55 @@ describe('findOccurrencesInFile (parser-owned occurrence scan of a symbol table)
     // reference identifier equals a whitespace string, so nothing matches.
     expect(findOccurrencesInFile(table, uri, { name: '   ' })).toEqual([]);
   });
+
+  describe('type-position contexts for enums and interfaces (W-25371142 gap #7)', () => {
+    const uri = 'file:///t/Positions.cls';
+    const code = [
+      'public class Positions {', //                                          1
+      '  public enum Color { RED, BLUE }', //                                 2
+      '  public interface IFoo {}', //                                        3
+      '  public interface IBar extends IFoo {}', //                           4
+      '  void go(Object o) {', //                                             5
+      '    List<Color> cs = new List<Color>();', //                           6
+      '    Color c = (Color) o;', //                                          7
+      '    Boolean isColor = o instanceof Color;', //                         8
+      '    IFoo f = (IFoo) o;', //                                            9
+      '    Boolean isFoo = o instanceof IFoo;', //                            10
+      '    Color red = Color.RED;', //                                        11
+      '  }', //                                                                12
+      '}',
+    ].join('\n');
+    const cols = (name: string, kind: string): string[] =>
+      findOccurrencesInFile(parse(code, uri), uri, { name, kind })
+        .map(
+          (m) =>
+            `${m.identifierRange.startLine}:${m.identifierRange.startColumn}`,
+        )
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+    it('finds every enum type position: generic arg, cast, instanceof, declaration, qualifier head', () => {
+      expect(cols('Color', 'enum')).toEqual(
+        expect.arrayContaining([
+          '6:9', // List<Color>
+          '6:30', // new List<Color>
+          '7:4', // Color c
+          '7:15', // (Color) o
+          '8:35', // instanceof Color
+          '11:4', // Color red
+          '11:16', // Color.RED head
+        ]),
+      );
+    });
+
+    it('finds every interface type position: cast, instanceof, extends', () => {
+      expect(cols('IFoo', 'interface')).toEqual(
+        expect.arrayContaining([
+          '4:32', // interface IBar extends IFoo
+          '9:4', // IFoo f
+          '9:14', // (IFoo) o
+          '10:33', // instanceof IFoo
+        ]),
+      );
+    });
+  });
 });

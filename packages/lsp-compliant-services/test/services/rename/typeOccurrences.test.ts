@@ -446,11 +446,13 @@ describe('scanTypeOccurrences nested types (W-25227671)', () => {
       '9:23',
       '11:6',
       '11:18',
+      '12:20',
       '12:46',
       '13:18',
     ]);
-    // `RenameBugDemo.Foo y`: a qualified head, rewritten by the caller.
-    expect(starts(r.qualifiedHeads)).toEqual(['12:20']);
+    // `RenameBugDemo.Foo y` is a pure type position: a certain edit, not a
+    // deferred qualified head (W-25371142).
+    expect(starts(r.qualifiedHeads)).toEqual([]);
     expect(r.outerMayHaveMember).toBe(false);
     expect(r.declaresNestedType).toBe(true);
     expect(r.declaresTopLevelType).toBe(false);
@@ -514,8 +516,9 @@ describe('scanTypeOccurrences nested types (W-25227671)', () => {
     const r = nestedScan(src, elsewhere);
     expect(r.unsafe).toEqual([]);
     expect(r.declarations).toBeNull();
-    expect(starts(r.edits)).toEqual(['2:42']);
-    expect(starts(r.qualifiedHeads)).toEqual(['2:16']);
+    // Both are type positions (`Outer.Foo a`, `new Outer.Foo()`): certain edits.
+    expect(starts(r.edits)).toEqual(['2:16', '2:42']);
+    expect(starts(r.qualifiedHeads)).toEqual([]);
   });
 
   it('rewrites qualified generic arguments (`List<Outer.Foo>`) in another file', () => {
@@ -603,5 +606,98 @@ describe('scanTypeOccurrences nested types (W-25227671)', () => {
     expect(
       nestedScan('public class Other {}', elsewhere).declaresTopLevelOuter,
     ).toBe(false);
+  });
+});
+
+describe('scanTypeOccurrences qualified type positions (W-25371142 gap #3)', () => {
+  // `Outer` extends something, so `outerMayHaveMember` is true: before the fix
+  // every qualified type position was a deferred "head" and the rename declined.
+  const target = { outerName: 'Outer', isDeclaringFile: false };
+  const scanNested = (src: string) =>
+    scanTypeOccurrences(parse(src), tokensOf(src), 'Inner', target);
+
+  it('rewrites `Inner` in every pure type position as a certain edit, not a deferred head', () => {
+    const src = [
+      'public class User {',
+      '  Outer.Inner fld;', //                              2
+      '  Outer.Inner m(Outer.Inner p) {', //                3
+      '    Object o = (Outer.Inner) p;', //                 4
+      '    Boolean b = o instanceof Outer.Inner;', //       5
+      '    Object c = Outer.Inner.class;', //               6
+      '    for (Outer.Inner x : new List<Integer>()) {}', //7
+      '    return null;', //
+      '  }',
+      '}',
+    ].join('\n');
+    const r = scanNested(src);
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toEqual([
+      '2:8',
+      '3:8',
+      '3:22',
+      '4:22',
+      '5:35',
+      '6:21',
+      '7:15',
+    ]);
+    expect(r.qualifiedHeads).toEqual([]);
+  });
+
+  it('rewrites the `Outer` head of a type position when renaming the top-level type', () => {
+    const src = [
+      'public class User {',
+      '  Outer.Inner fld;',
+      '  Outer.Inner m(Outer.Inner p) { return p; }',
+      '}',
+    ].join('\n');
+    const r = scanTypeOccurrences(parse(src), tokensOf(src), 'Outer');
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.edits)).toEqual(['2:2', '3:2', '3:16']);
+  });
+});
+
+describe('scanTypeOccurrences constructor and catch qualifiers (PR #915 review C3)', () => {
+  const topLevel = (src: string) =>
+    scanTypeOccurrences(parse(src), tokensOf(src), 'Outer');
+  const nested = (src: string) =>
+    scanTypeOccurrences(parse(src), tokensOf(src), 'Inner', {
+      outerName: 'Outer',
+      isDeclaringFile: false,
+    });
+
+  it('treats the `Outer` qualifier of `new Outer.Inner()` as a certain edit', () => {
+    const src = 'public class U {\n  Object o = new Outer.Inner();\n}';
+    const r = topLevel(src);
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.edits)).toEqual(['2:17']);
+  });
+
+  it('treats the `Outer` qualifier of `catch (Outer.MyEx e)` as a certain edit', () => {
+    const src =
+      'public class U {\n  void m() {\n    try {} catch (Outer.MyEx e) {}\n  }\n}';
+    const r = topLevel(src);
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.edits)).toEqual(['3:18']);
+  });
+
+  it('keeps `new Outer.Inner()` an edit for a nested rename of `Inner`', () => {
+    const r = nested('public class U {\n  Object o = new Outer.Inner();\n}');
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toEqual(['2:23']);
+  });
+
+  // Soundness boundary: in an EXPRESSION chain the head may be a variable or an
+  // inherited field, so it must stay a deferred head (never a certain edit).
+  it.each([
+    'Object o = Outer.Inner.go();',
+    'Object o = Outer.CONSTANT;',
+    'Object o = Outer.Color.RED;',
+  ])('keeps the `Outer` head of `%s` deferred', (stmt) => {
+    const r = topLevel(`public class U {\n  void m() {\n    ${stmt}\n  }\n}`);
+    expect(r.edits).toEqual([]);
+    expect(starts(r.deferredHeads)).toEqual(['3:15']);
   });
 });

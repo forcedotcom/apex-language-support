@@ -43,6 +43,7 @@ import {
   loadReferencedTypesForFile,
 } from '../cursor/crossFileResolution';
 import type { PositionReq, RenameReq } from '../cursor/requestTypes';
+import { offTokenRanges } from './renameTokenOracle';
 import {
   isUserOwnedApexUri,
   type WorkspaceEditResult,
@@ -169,6 +170,7 @@ async function resolveMethodContextForCursor(
   signature: string[];
   isStatic: boolean;
   isPrivate: boolean;
+  declaringTypeIsolated: boolean;
 } | null> {
   try {
     const parserPosition = {
@@ -208,11 +210,21 @@ async function resolveMethodContextForCursor(
     const isPrivate =
       visibility === SymbolVisibility.Private ||
       visibility === SymbolVisibility.Default;
+    // Isolated: cannot be extended/implemented AND has no supertypes, so its
+    // type family is exactly itself (W-25371142).
+    const typeSym = containingType as TypeSymbol;
+    const declaringTypeIsolated =
+      containingType.kind === SymbolKind.Class &&
+      !containingType.modifiers?.isVirtual &&
+      !containingType.modifiers?.isAbstract &&
+      !typeSym.superClass &&
+      (typeSym.interfaces ?? []).length === 0;
     return {
       declaringTypeFqn,
       signature,
       isStatic: methodSym.modifiers?.isStatic === true,
       isPrivate,
+      declaringTypeIsolated,
     };
   } catch {
     return null;
@@ -384,6 +396,7 @@ export async function resolveMethodRename(
       signature,
       isStatic,
       isPrivate,
+      declaringTypeIsolated,
     } = ctx;
     // An empty signature slot means a parameter's declared type could not be read
     // (parse degradation). doesSignatureMatch would then fail to match the real
@@ -547,7 +560,11 @@ export async function resolveMethodRename(
           candidate.content,
           candidate.uri,
           new FullSymbolCollectorListener(t),
-          { collectReferences: true, resolveReferences: true },
+          {
+            collectReferences: true,
+            resolveReferences: true,
+            collectTokens: true,
+          },
         );
         const syntaxErrorCount = (compiled?.errors ?? []).filter(
           (e) => e.type === ErrorType.Syntax,
@@ -574,9 +591,32 @@ export async function resolveMethodRename(
           candidate.uri,
           methodTarget,
           declaringType,
-          { familyFqns, familyArityAmbiguous, unrelatedFqns },
+          {
+            familyFqns,
+            familyArityAmbiguous,
+            unrelatedFqns,
+            declaringTypeIsolated,
+          },
+        );
+        // W-25371142 defence in depth (PR #915 review C4): an edit range that is
+        // not exactly a lexer token spelling the method would overwrite
+        // unrelated text. Decline rather than emit it — dropping just that edit
+        // would leave a partial rename.
+        const offToken = new Set(
+          offTokenRanges(
+            occurrences.map((o) => o.identifierRange),
+            compiled.tokens,
+            target.name,
+          ),
         );
         for (const occ of occurrences) {
+          if (offToken.has(occ.identifierRange)) {
+            unsafeOccurrences.push({
+              uri: candidate.uri,
+              reason: `edit-range-off-token:${occ.identifierRange.startLine}:${occ.identifierRange.startColumn}`,
+            });
+            continue;
+          }
           allOccurrences.push({ uri: occ.uri, range: occ.identifierRange });
         }
         totalSkipped += skipped.length;
@@ -611,7 +651,11 @@ export async function resolveMethodRename(
           content,
           site.fileUri,
           new FullSymbolCollectorListener(declTable),
-          { collectReferences: true, resolveReferences: true },
+          {
+            collectReferences: true,
+            resolveReferences: true,
+            collectTokens: true,
+          },
         );
         const parsed =
           declCompiled?.result instanceof SymbolTable
@@ -624,7 +668,17 @@ export async function resolveMethodRename(
           site.signature ?? signature,
         );
         if (range) {
-          allOccurrences.push({ uri: site.fileUri, range });
+          if (
+            offTokenRanges([range], declCompiled?.tokens, target.name).length >
+            0
+          ) {
+            unsafeOccurrences.push({
+              uri: site.fileUri,
+              reason: `edit-range-off-token:${range.startLine}:${range.startColumn}`,
+            });
+          } else {
+            allOccurrences.push({ uri: site.fileUri, range });
+          }
         } else {
           unsafeOccurrences.push({
             uri: site.fileUri,

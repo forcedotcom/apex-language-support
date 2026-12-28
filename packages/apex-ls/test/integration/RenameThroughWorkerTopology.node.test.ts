@@ -1333,7 +1333,86 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       );
     }, 120_000);
 
-    it('declines rename when another file has an unprovable non-local receiver (W-23631086 #1)', async () => {
+    // A `virtual` Other can be extended, so a receiver typed `Account` (declared
+    // in another file) might inherit Other.total.
+    const VIRTUAL_OTHER_SRC = OTHER_SRC.replace(
+      'public class Other',
+      'public virtual class Other',
+    );
+    const VIRTUAL_SOURCES: Record<string, string> = {
+      ...FIELD_SOURCES,
+      [OTHER_URI]: VIRTUAL_OTHER_SRC,
+    };
+
+    it('declines on an unprovable non-local receiver of a virtual type', async () => {
+      // Other is `virtual` here, so Account could extend it.
+      // Renaming Other.total. Caller.cls contains `acct.total` where `acct` is
+      // typed `Account` — a type NOT declared in Caller.cls. Standalone, this
+      // parse cannot prove Account is outside Other's subtype cone (Account could
+      // `extends Other` in Account.cls), so `acct.total` MIGHT be an inherited
+      // Other.total. Renaming Other.total's declaration while dropping it would
+      // emit a broken partial edit, so the whole rename must DECLINE rather than
+      // silently skip the unprovable receiver. (Proving the cone needs the
+      // data-owner hierarchy graph this pool path does not have.)
+      const program = Effect.gen(function* () {
+        const topology = yield* initializeTopology({
+          poolSize: 1,
+          enableResourceLoader: true,
+          logger,
+          logLevel: LOG_LEVEL,
+          compilationPoolSize: COMPILATION_POOL_SIZE,
+          compilationConcurrency: 1,
+          workerLayerFactory,
+        });
+        const dispatcher = makeWorkerDispatcher(
+          topology,
+          logger,
+          (uri) => VIRTUAL_SOURCES[uri],
+        );
+        wireProductionMediator(topology, dispatcher, logger);
+        yield* runRemoteStdlibWarmupPhase(topology, 1);
+
+        for (const uri of [ACCOUNT_URI, CALLER_URI, OTHER_URI]) {
+          yield* Effect.promise(() =>
+            dispatcher.dispatch('documentOpen', {
+              document: {
+                uri,
+                languageId: 'apex',
+                version: 1,
+                getText: () => VIRTUAL_SOURCES[uri],
+              },
+              textDocument: { uri },
+              text: VIRTUAL_SOURCES[uri],
+            }),
+          );
+        }
+
+        // Rename Other.total (not Account.total).
+        const result = yield* Effect.promise(() =>
+          dispatcher.dispatch('rename', {
+            textDocument: { uri: OTHER_URI },
+            position: { line: 1, character: 23 },
+            newName: 'count',
+            content: VIRTUAL_OTHER_SRC,
+          }),
+        );
+
+        return { result };
+      }).pipe(Effect.scoped);
+
+      const { result } = await Effect.runPromise(program);
+
+      // Declines with an error — never a partial WorkspaceEdit that renames
+      // Other.total while leaving Caller's acct.total (an unprovable receiver)
+      // dangling.
+      expect(result).not.toBeNull();
+      expect(result).toHaveProperty('error');
+      expect(result).not.toHaveProperty('changes');
+      const errResult = result as { error: { code: number; message: string } };
+      expect(errResult.error.message).toContain('Cannot safely rename');
+    }, 120_000);
+
+    it('renames when the declaring type cannot be extended (W-25371142)', async () => {
       // Renaming Other.total. Caller.cls contains `acct.total` where `acct` is
       // typed `Account` — a type NOT declared in Caller.cls. Standalone, this
       // parse cannot prove Account is outside Other's subtype cone (Account could
@@ -1390,14 +1469,14 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
 
       const { result } = await Effect.runPromise(program);
 
-      // Declines with an error — never a partial WorkspaceEdit that renames
-      // Other.total while leaving Caller's acct.total (an unprovable receiver)
-      // dangling.
+      // Other is neither virtual nor abstract, so Account cannot extend it:
+      // `acct.total` in Caller.cls is provably NOT Other.total. The rename
+      // succeeds and edits only Other.cls.
       expect(result).not.toBeNull();
-      expect(result).toHaveProperty('error');
-      expect(result).not.toHaveProperty('changes');
-      const errResult = result as { error: { code: number; message: string } };
-      expect(errResult.error.message).toContain('Cannot safely rename');
+      expect(result).not.toHaveProperty('error');
+      const edit = result as { changes: Record<string, unknown[]> };
+      expect(Object.keys(edit.changes)).toEqual([OTHER_URI]);
+      expect(edit.changes[OTHER_URI]).toHaveLength(2);
     }, 120_000);
 
     it('handles implicit-this usage inside the declaring class', async () => {
