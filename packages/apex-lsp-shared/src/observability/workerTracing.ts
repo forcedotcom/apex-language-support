@@ -15,7 +15,6 @@
 
 import * as OtlpTracer from 'effect/observability/OtlpTracer';
 import { layerJson as OtlpSerializationLayer } from 'effect/observability/OtlpSerialization';
-import * as EffectTracer from 'effect/Tracer';
 import { layer as FetchHttpClientLayer } from 'effect/http/FetchHttpClient';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
@@ -25,6 +24,7 @@ import { context, propagation } from '@opentelemetry/api';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { getLogger } from '../logger';
+import { withExtractedTraceContext as withParentTraceContext } from './traceContext';
 
 let tracerRuntime: ManagedRuntime.ManagedRuntime<never, never> | undefined;
 let collectorUrl: string | undefined;
@@ -207,47 +207,5 @@ export function withExtractedTraceContext<A, E>(
   request: { traceContext?: string },
   effect: Effect.Effect<A, E, never>,
 ): Effect.Effect<A, E, never> {
-  if (!request.traceContext) {
-    // No coordinator parent: run in the worker tracer runtime without one.
-    return runWithWorkerTracer(effect);
-  }
-
-  // Parse W3C traceparent format: 00-{traceId}-{spanId}-{flags}
-  // Example: 00-06c39d7869fe71eefe5fdb316c051c4f-68e12f83a3ffd969-01
-  try {
-    const parts = request.traceContext.split('-');
-    if (parts.length !== 4 || parts[0] !== '00') {
-      getLogger().log(
-        'warning',
-        `[traceContext] Invalid traceparent format: ${request.traceContext}`,
-      );
-      return runWithWorkerTracer(effect);
-    }
-
-    const [, traceId, spanId, flagsHex] = parts;
-    const traceFlags = parseInt(flagsHex, 16);
-
-    getLogger().log(
-      'debug',
-      `[traceContext] Extracted parent: traceId=${traceId} spanId=${spanId} ` +
-        `flags=${traceFlags} from ${request.traceContext}`,
-    );
-
-    // Create an ExternalSpan from the coordinator's trace context.
-    // This tells Effect that spans created within this Effect should be
-    // children of the coordinator span.
-    const parentSpan = EffectTracer.externalSpan({
-      traceId,
-      spanId,
-      sampled: (traceFlags & 1) === 1,
-    });
-
-    // Apply the worker-lifetime tracer and set the coordinator parent span.
-    const effectWithParent = Effect.withParentSpan(effect, parentSpan);
-    return runWithWorkerTracer(effectWithParent);
-  } catch (error) {
-    // Trace context extraction failed: run in the worker tracer runtime without a parent.
-    getLogger().log('error', `Failed to extract trace context: ${error}`);
-    return runWithWorkerTracer(effect);
-  }
+  return runWithWorkerTracer(withParentTraceContext(request, effect));
 }

@@ -426,6 +426,16 @@ This prevents ANTLR's ESM-only `createRequire(import.meta.url)` path from being
 emitted into the CommonJS worker bundle. Browser worker bundles remain IIFEs
 with browser/worker export conditions.
 
+Browser builds must also alias
+`@salesforce/apex-lsp-shared/observability/workerTracing` to its `.browser`
+replacement in both the web-server and nested-worker builds. The Node module
+uses `@opentelemetry/context-async-hooks`, which must not enter a browser
+bundle. W3C `traceparent` parsing and Effect parent-span application live in a
+platform-neutral shared module, so parent context remains available to browser
+worker code without enabling a collector, exporter, or Node tracing runtime.
+Keep the browser bundle test's assertions that the worker source contains
+neither `@opentelemetry/context-async-hooks` nor `async_hooks`.
+
 ## Server Mode and Capabilities
 
 The language server supports two operational modes (`ServerMode = 'production' | 'development'`):

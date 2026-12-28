@@ -170,6 +170,8 @@ const builds: BuildOptions[] = [
     alias: {
       '@salesforce/apex-lsp-shared/observability/coordinatorEffectTracing':
         '@salesforce/apex-lsp-shared/observability/coordinatorEffectTracing.browser',
+      '@salesforce/apex-lsp-shared/observability/workerTracing':
+        '@salesforce/apex-lsp-shared/observability/workerTracing.browser',
     },
     conditions: ['browser', 'worker', 'import', 'module', 'default'],
     mainFields: ['browser', 'module', 'main'],
@@ -198,6 +200,8 @@ const builds: BuildOptions[] = [
     alias: {
       '@salesforce/apex-lsp-shared/observability/coordinatorEffectTracing':
         '@salesforce/apex-lsp-shared/observability/coordinatorEffectTracing.browser',
+      '@salesforce/apex-lsp-shared/observability/workerTracing':
+        '@salesforce/apex-lsp-shared/observability/workerTracing.browser',
     },
     conditions: ['browser', 'worker', 'import', 'module', 'default'],
     mainFields: ['browser', 'module', 'main'],

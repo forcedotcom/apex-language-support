@@ -130,6 +130,14 @@ The collector, replay, exporter selection, and sink lifecycle remain
 extension/client-owned. Browser workers do not use the desktop loopback
 collector.
 
+`workerTracing` is Node-only because it uses
+`@opentelemetry/context-async-hooks`. Browser server and nested-worker builds
+must alias that module to `workerTracing.browser`; do not rely on tree shaking
+or externalization to keep the Node dependency out of browser bundles. Keep
+W3C `traceparent` parsing and Effect parent-span application in a
+platform-neutral module so browser worker code can preserve propagated
+parentage without loading the Node tracing runtime, collector, or exporter.
+
 Compilation workers extract the `CompileApexFile` trace context and emit
 `compiler.compile` and `compiler.serializeSymbols` child spans. Do not route
 span payloads through the coordinator or LSP.

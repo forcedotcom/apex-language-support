@@ -5782,12 +5782,19 @@ export const workerHandlers = {
               const currentDocument = yield* Effect.promise(() =>
                 storage.getDocument(req.uri),
               );
-              if (!currentDocument || currentDocument.version !== req.version) {
+              const contentMatches = currentDocument?.getText() === req.content;
+              if (
+                !currentDocument ||
+                currentDocument.version !== req.version ||
+                !contentMatches
+              ) {
                 resolveReadiness(req.uri, req.version);
                 yield* Effect.annotateCurrentSpan({
                   'interactive.compile_outcome': !currentDocument
                     ? 'rejected-document-missing'
-                    : 'rejected-version-mismatch',
+                    : !contentMatches
+                      ? 'rejected-content-mismatch'
+                      : 'rejected-version-mismatch',
                   'interactive.compile.trigger': req.trigger ?? 'unknown',
                   'document.current_version': currentDocument?.version ?? -1,
                   ...symbolStateAttributes(() => ({
@@ -5800,7 +5807,9 @@ export const workerHandlers = {
                     content: req.content,
                     outcome: !currentDocument
                       ? 'rejected-document-missing'
-                      : 'rejected-version-mismatch',
+                      : !contentMatches
+                        ? 'rejected-content-mismatch'
+                        : 'rejected-version-mismatch',
                   })),
                 });
                 return 0;
