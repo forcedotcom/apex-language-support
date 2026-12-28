@@ -136,12 +136,14 @@ export type WorkerTracingHooks = {
     request: { readonly traceContext?: string },
     effect: Effect.Effect<A, E, never>,
   ) => Effect.Effect<A, E, never>;
+  readonly activeTraceContext: () => Effect.Effect<string | undefined>;
 };
 
 export let workerTracingHooks: WorkerTracingHooks = {
   initialize: async () => {},
   provide: (effect) => effect,
   withParent: (_request, effect) => effect,
+  activeTraceContext: () => Effect.succeed(undefined),
 };
 
 /**

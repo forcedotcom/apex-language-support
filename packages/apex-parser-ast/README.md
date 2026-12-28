@@ -143,24 +143,62 @@ The `SymbolTable` class manages all symbols using parentId-based containment:
 - `getSymbolsInScope(scopeId)`: Returns all symbols where `parentId === scopeId`
 - `getCurrentScopePath(parentScope)`: Builds the scope path for ID generation
 - `findSymbolInScope(scopeId, name)`: Finds a symbol by name within a specific scope
+- `hasExactSymbolInScope(scopeId, name)`: Checks for an exact-case declaration within a specific scope
 - `getVariableLikeSymbolsByName(name)`: Returns read-only parser-owned candidates for a case-insensitive variable, parameter, field, or property name
 - `getTypeSymbolsByName(name)`: Returns read-only parser-owned candidates for a case-insensitive class, interface, enum, or sObject declaration in this table only
 - `getMethodsForTypeByName(typeId, name)`: Returns read-only parser-owned methods declared directly on a type or in its class blocks
 
 #### Parser-Owned Lexical Lookup Indexes
 
-`SymbolTable` lazily derives lexical lookup indexes from its parser-populated
-`symbolArray`: block scopes; all symbols grouped by parent scope ID (or the
-file root) and lowercased Apex name; case-insensitive variable-like candidates
-(variables, parameters, fields, and properties); and type-declaration candidates
-(classes, interfaces, enums, and sObjects). `addSymbol` invalidates these
-indexes, so a later lookup always rebuilds from the table's current symbols.
+`SymbolTable` incrementally maintains a parser-owned scope-and-name index,
+keyed by parent scope ID (or the file root) and lowercased Apex name.
+`addSymbol` populates it as declarations are collected, and wire rehydration
+repopulates it from serialized symbols. This lets scope-local declaration
+validation query the current table between additions without rebuilding the
+broader lazy lexical indexes.
 
-`findSymbolInScope(scopeId, name)` uses the scope-and-name index. When multiple
-candidates differ only by case, it preserves exact-case preference; otherwise,
-it returns the first case-insensitive candidate. These indexes are table-local,
-derived on demand, and neither infer semantic state from raw source text nor
-form a persistent cache.
+The broader lexical indexes are lazily derived from the parser-populated
+`symbolArray`: block scopes; case-insensitive variable-like candidates
+(variables, parameters, fields, and properties); type-declaration candidates
+(classes, interfaces, enums, and sObjects); and class-block ownership.
+
+`findSymbolInScope(scopeId, name)` and `findSymbolInCurrentScope(name, scope)`
+use the incremental scope-and-name index. When multiple candidates differ only
+by case, they preserve exact-case preference; otherwise, they return the first
+case-insensitive candidate, consistent with Apex identifier semantics. All
+indexes are table-local, parser-owned, and neither infer semantic state from raw
+source text nor form a persistent cache.
+
+`hasExactSymbolInScope(scopeId, name)` uses that same incremental index for
+exact-case-only existence checks. The collector uses it while narrowing chained
+references, preserving that chain classification's historical case-sensitive
+behavior without filtering every symbol in the scope.
+
+Structural blocks have a separate incremental reconciliation index, keyed by
+the parser-derived file URI, `scopeType`, and block `symbolRange` start
+position. `StructureListener` creates the blocks first; later collector passes
+use that exact key to reuse the structural block and attach its semantic parent.
+Wire rehydration rebuilds the same index. Reconciliation does not compare raw
+source text or search overlapping ranges.
+
+`addTypeReference` also indexes references by the exact end position of their
+parser-provided identifier range. When the collector prevents a duplicate
+generic type reference, it narrows that end-position bucket by the complete
+identifier range and name, then applies the caller's context predicate. This
+avoids scanning every reference while retaining the existing caller-defined
+semantic constraints.
+
+References also have an exact identifier-start index. An initializer whose
+type is known links to its parser-owned reference by that exact start position
+and the expected reference context. The established range-containment query is
+retained only as a compatibility fallback for references whose outer parser
+range contains the expression start.
+
+Finalized chain references are additionally retained as an insertion-ordered
+parser-owned subset of the complete reference list. Initializer inference uses
+that subset for its chain-overlap fallback, rather than taking a snapshot of
+and filtering every reference. This preserves the previous overlap semantics
+while avoiding unrelated reference work.
 
 `findContainingBlockSymbol` and `resolveVariableAtPosition` reuse the shared
 block-scope and variable-like indexes. `getVariableLikeSymbolsByName(name)`
@@ -181,6 +219,17 @@ Position-based containment starts with the parser-owned scope hierarchy.
 top-level type fallback. These table lookups replace repeated flat-table scans;
 they preserve the existing parser-table ownership rules and do not infer
 semantic state from source text.
+
+When `ApexSymbolCollectorListener` needs the current method name, it first uses
+the direct method scope. Its scope fallback follows each parent ID through
+`getSymbolById`, returning only method or constructor symbols and continuing
+only through block scopes. This preserves the existing scope traversal and kind
+guards without repeatedly scanning every symbol in the table.
+
+Current-type resolution follows the same ownership model: for a class block,
+the collector resolves its parent ID with `getSymbolById` and accepts it only
+when it passes the existing type-symbol guard. This preserves class-block parent
+semantics without a flat `getAllSymbols()` search.
 
 For a cross-file method query, `ApexSymbolManager.findMethodsInType(type, name)`
 routes the type to its current parser table, then delegates to that table's

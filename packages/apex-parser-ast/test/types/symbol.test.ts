@@ -979,6 +979,28 @@ describe('SymbolTable', () => {
     expect(foundFileScope2?.name).toBe('file');
   });
 
+  it('finds structural blocks by their parser start position', () => {
+    const location: SymbolLocation = {
+      symbolRange: { startLine: 3, startColumn: 2, endLine: 8, endColumn: 3 },
+      identifierRange: {
+        startLine: 3,
+        startColumn: 2,
+        endLine: 3,
+        endColumn: 4,
+      },
+    };
+    const block = table.enterScope(
+      'body',
+      'block',
+      location,
+      'file:///Test.cls',
+    );
+
+    expect(
+      table.getBlockByScopeTypeAndStart('file:///Test.cls', 'block', location),
+    ).toBe(block);
+  });
+
   it('should add and find a symbol in the current scope', () => {
     // Create file scope first
     const fileLocation: SymbolLocation = {
@@ -1003,6 +1025,73 @@ describe('SymbolTable', () => {
 
     const found = table.findSymbolInCurrentScope('myVar', fileScope ?? null);
     expect(found).toBe(symbol);
+  });
+
+  it('finds current-scope symbols incrementally after later additions', () => {
+    const location: SymbolLocation = {
+      symbolRange: { startLine: 1, startColumn: 0, endLine: 1, endColumn: 0 },
+      identifierRange: {
+        startLine: 1,
+        startColumn: 0,
+        endLine: 1,
+        endColumn: 0,
+      },
+    };
+    const scope = table.enterScope('method', 'method', location);
+    const first = {
+      name: 'firstValue',
+      kind: SymbolKind.Variable,
+      ...MOCK_SYMBOL_PROPS,
+      id: 'first-value-id',
+      parentId: scope?.id ?? null,
+    } as ApexSymbol;
+    const second = {
+      name: 'secondValue',
+      kind: SymbolKind.Variable,
+      ...MOCK_SYMBOL_PROPS,
+      id: 'second-value-id',
+      parentId: scope?.id ?? null,
+    } as ApexSymbol;
+
+    table.addSymbol(first, scope ?? null);
+    expect(table.findSymbolInCurrentScope('FIRSTVALUE', scope ?? null)).toBe(
+      first,
+    );
+
+    table.addSymbol(second, scope ?? null);
+    expect(table.findSymbolInCurrentScope('secondvalue', scope ?? null)).toBe(
+      second,
+    );
+  });
+
+  it('finds exact-case scoped declarations without widening the lookup', () => {
+    const location: SymbolLocation = {
+      symbolRange: { startLine: 1, startColumn: 0, endLine: 1, endColumn: 0 },
+      identifierRange: {
+        startLine: 1,
+        startColumn: 0,
+        endLine: 1,
+        endColumn: 0,
+      },
+    };
+    const scope = table.enterScope('method', 'method', location);
+    table.addSymbol(
+      {
+        name: 'exactName',
+        kind: SymbolKind.Variable,
+        ...MOCK_SYMBOL_PROPS,
+        id: 'exact-name-id',
+        parentId: scope?.id ?? null,
+      } as ApexSymbol,
+      scope ?? null,
+    );
+
+    expect(table.hasExactSymbolInScope(scope?.id ?? null, 'exactName')).toBe(
+      true,
+    );
+    expect(table.hasExactSymbolInScope(scope?.id ?? null, 'EXACTNAME')).toBe(
+      false,
+    );
   });
 
   it('should look up a symbol from the current scope to parent scopes', () => {

@@ -3549,13 +3549,23 @@ const requestHandlers = {
         // client to re-pull diagnostics. The parser-owned result remains the
         // response to the current request.
         const backgroundEnrichment = Effect.gen(function* () {
+          const traceContext = yield* workerTracingHooks.activeTraceContext();
           const prerequisitesChanged = yield* Effect.tryPromise({
             try: () =>
               svc.diagnosticService.runDiagnosticPrerequisiteEnrichment(
                 req.textDocument.uri,
+                { traceContext },
               ),
             catch: () => false,
-          }).pipe(Effect.orElseSucceed(() => false));
+          }).pipe(
+            Effect.orElseSucceed(() => false),
+            Effect.withSpan('diagnostic.prerequisite.run', {
+              attributes: {
+                'document.uri': req.textDocument.uri,
+                'document.version': version,
+              },
+            }),
+          );
           if (!prerequisitesChanged) {
             yield* Effect.annotateCurrentSpan({
               'diagnostic.prerequisite_changed': false,

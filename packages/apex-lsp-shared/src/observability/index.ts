@@ -42,5 +42,10 @@ export type {
 
 export { CommandPerformanceAggregator } from './commandPerformanceAggregator';
 
+export {
+  getActiveWorkerTraceContextEffect,
+  withExtractedTraceContext,
+} from './workerTracing';
+
 export { collectStartupSnapshot, generateSessionId } from './startupSnapshot';
 export type { StartupSnapshotParams } from './startupSnapshot';

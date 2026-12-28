@@ -86,6 +86,10 @@ export {
   type CommandPerformanceEvent,
   type TelemetryEvent,
 } from './observability';
+export {
+  getActiveWorkerTraceContextEffect,
+  withExtractedTraceContext,
+} from './observability/workerTracing';
 
 // Experimental protocol: Missing Artifact Resolution
 export type RequestKind =

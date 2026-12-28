@@ -850,6 +850,15 @@ export interface SymbolTableMetadata {
   occurrencesIncomplete?: boolean;
 }
 
+/** Invocation-local parser-table mutation metrics for one synchronous tree walk. */
+export interface SymbolTableMutationMetrics {
+  addSymbolMs: number;
+  semanticSymbolAddCount: number;
+  blockSymbolAddCount: number;
+  addReferenceMs: number;
+  referenceAddCount: number;
+}
+
 /**
  * Pure-data shape accepted by {@link SymbolTable.fromSerializedData}. Mirrors
  * what a data-owner worker puts on the wire so a receiving worker can rehydrate
@@ -880,7 +889,13 @@ export class SymbolTable {
   // idIndex removed: symbolMap now serves both purposes since keys are always unifiedId
   // and symbol.id is synchronized with key.unifiedId, so symbolMap.get(id) === idIndex.get(id)
   private references: SymbolReference[] = []; // Store symbol references
+  /** Finalized parser-owned chain references, in reference insertion order. */
+  private chainedReferences: SymbolReference[] = [];
   private referencesByEndPosition = new Map<string, SymbolReference[]>();
+  private referencesByIdentifierStartPosition = new Map<
+    string,
+    SymbolReference[]
+  >();
   private memberAccessByOperatorStart = new Map<string, SymbolReference>();
   /**
    * Method-body call-site references a declaration-level (Visibility) compile
@@ -903,6 +918,15 @@ export class SymbolTable {
         classBlocksByTypeId: Map<string, ScopeSymbol[]>;
       }
     | undefined;
+  /**
+   * Incrementally maintained parser-owned lookup for current-scope declarations.
+   * Unlike the broader lexical indexes, local declaration validation queries this
+   * during collection, between individual symbol additions.
+   */
+  private symbolsByScopeAndLowerName = new Map<string, ApexSymbol[]>();
+  /** Incremental parser-owned index for structural block reconciliation. */
+  private blocksByScopeTypeAndStart = new Map<string, ScopeSymbol>();
+  private activeMutationMetrics: SymbolTableMutationMetrics | undefined;
   private fileUri: string = 'unknown';
   private metadata: SymbolTableMetadata = {
     fileUri: 'unknown',
@@ -971,6 +995,7 @@ export class SymbolTable {
    * Updated for Phase 6.5.2: Symbol Key System Unification
    */
   addSymbol(symbol: ApexSymbol, currentScope?: ScopeSymbol | null): void {
+    const mutationStartedAt = performance.now();
     this.lexicalLookupIndexes = undefined;
     // Ensure symbol key has unified ID for graph operations
     if (!symbol.key.unifiedId) {
@@ -1147,12 +1172,16 @@ export class SymbolTable {
         }
         // Add the enriched symbol once
         this.symbolArray.push(symbolToAdd);
+        this.indexSymbolByScopeAndLowerName(symbolToAdd);
+        this.indexStructuralBlock(symbolToAdd);
         // Update roots array if needed
         this.updateRootsArray(symbolToAdd, previousParentId);
+        this.recordSymbolMutation(symbol, mutationStartedAt);
         return;
       } else if (newLevel < existingLevel) {
         // Existing symbol has higher detail level, skip enrichment
         // Keep existing symbol and return early (no duplicate detection needed)
+        this.recordSymbolMutation(symbol, mutationStartedAt);
         return;
       } else if (newLevel === existingLevel) {
         // Same detail level - check if this is a legitimate duplicate (different locations)
@@ -1170,6 +1199,7 @@ export class SymbolTable {
               `[SymbolTable.addSymbol] Skipping duplicate top-level class: ${symbol.name}, ` +
               `same detail level=${symbol._detailLevel}`,
           );
+          this.recordSymbolMutation(symbol, mutationStartedAt);
           return;
         }
 
@@ -1181,6 +1211,7 @@ export class SymbolTable {
               `[SymbolTable.addSymbol] Skipping duplicate ${symbol.kind} with same location: ${symbol.name}, ` +
               `line=${symbol.location.symbolRange.startLine}`,
           );
+          this.recordSymbolMutation(symbol, mutationStartedAt);
           return;
         }
         // Different locations - legitimate duplicate, fall through to duplicate detection
@@ -1202,6 +1233,8 @@ export class SymbolTable {
       // For the first symbol, this prevents the same symbol object from being added multiple times
       if (!this.symbolArray.includes(symbolToAdd)) {
         this.symbolArray.push(symbolToAdd);
+        this.indexSymbolByScopeAndLowerName(symbolToAdd);
+        this.indexStructuralBlock(symbolToAdd);
       }
     } else if (isDuplicate) {
       // Already have duplicates - add to array (existing is ApexSymbol[] when isDuplicate)
@@ -1224,11 +1257,15 @@ export class SymbolTable {
       // legitimate duplicates (same ID, different objects) to both appear
       if (!this.symbolArray.includes(symbolToAdd)) {
         this.symbolArray.push(symbolToAdd);
+        this.indexSymbolByScopeAndLowerName(symbolToAdd);
+        this.indexStructuralBlock(symbolToAdd);
       }
       // Ensure all existing duplicates are also in symbolArray
       for (const dup of existingArr) {
         if (!this.symbolArray.includes(dup)) {
           this.symbolArray.push(dup);
+          this.indexSymbolByScopeAndLowerName(dup);
+          this.indexStructuralBlock(dup);
         }
       }
     } else if (existingSymbol) {
@@ -1243,6 +1280,7 @@ export class SymbolTable {
           );
         }
         // Same object - don't add as duplicate, just return
+        this.recordSymbolMutation(symbol, mutationStartedAt);
         return;
       }
       if (symbol.kind === SymbolKind.Class && symbol.parentId === null) {
@@ -1262,10 +1300,14 @@ export class SymbolTable {
       // same object appearing twice, but allow legitimate duplicates.
       if (!this.symbolArray.includes(symbolToAdd)) {
         this.symbolArray.push(symbolToAdd);
+        this.indexSymbolByScopeAndLowerName(symbolToAdd);
+        this.indexStructuralBlock(symbolToAdd);
       }
       // Ensure existingSymbol is also in array (check by object reference)
       if (!this.symbolArray.includes(existingSymbol)) {
         this.symbolArray.push(existingSymbol);
+        this.indexSymbolByScopeAndLowerName(existingSymbol);
+        this.indexStructuralBlock(existingSymbol);
       }
     } else {
       // Fallback: should not happen, but handle gracefully
@@ -1280,11 +1322,42 @@ export class SymbolTable {
       // Add to array (check by ID to avoid duplicates)
       if (!this.symbolArray.some((s) => s.id === symbolToAdd.id)) {
         this.symbolArray.push(symbolToAdd);
+        this.indexSymbolByScopeAndLowerName(symbolToAdd);
+        this.indexStructuralBlock(symbolToAdd);
       }
     }
 
     // Update roots array if needed
     this.updateRootsArray(symbolToAdd, previousParentId);
+    this.recordSymbolMutation(symbol, mutationStartedAt);
+  }
+
+  /** Measure parser-table mutations for one synchronous parser walk. */
+  measureMutations<T>(
+    metrics: SymbolTableMutationMetrics,
+    operation: () => T,
+  ): T {
+    const priorMetrics = this.activeMutationMetrics;
+    this.activeMutationMetrics = metrics;
+    try {
+      return operation();
+    } finally {
+      this.activeMutationMetrics = priorMetrics;
+    }
+  }
+
+  private recordSymbolMutation(
+    symbol: ApexSymbol,
+    mutationStartedAt: number,
+  ): void {
+    const metrics = this.activeMutationMetrics;
+    if (!metrics) return;
+    metrics.addSymbolMs += performance.now() - mutationStartedAt;
+    if (symbol.kind === SymbolKind.Block) {
+      metrics.blockSymbolAddCount++;
+    } else {
+      metrics.semanticSymbolAddCount++;
+    }
   }
 
   /**
@@ -1715,10 +1788,9 @@ export class SymbolTable {
     scopeId: string | null,
     name: string,
   ): ApexSymbol | undefined {
-    const candidates =
-      this.getLexicalLookupIndexes().symbolsByScopeAndLowerName.get(
-        this.scopeNameKey(scopeId, name),
-      );
+    const candidates = this.symbolsByScopeAndLowerName.get(
+      this.scopeNameKey(scopeId, name),
+    );
     if (!candidates) return undefined;
     // Preserve the existing exact-match preference where declarations differ
     // only by case, then use Apex's case-insensitive identifier semantics.
@@ -1738,6 +1810,20 @@ export class SymbolTable {
     // For file level, use null as scopeId
     const scopeId = currentScope ? currentScope.id : null;
     return this.findSymbolInScope(scopeId, name);
+  }
+
+  /**
+   * Check for an exact-case declaration in one scope.
+   *
+   * Chain narrowing historically compares names exactly, so this intentionally
+   * does not apply Apex's case-insensitive lookup fallback.
+   */
+  hasExactSymbolInScope(scopeId: string | null, name: string): boolean {
+    return (
+      this.symbolsByScopeAndLowerName
+        .get(this.scopeNameKey(scopeId, name))
+        ?.some((symbol) => symbol.name === name) ?? false
+    );
   }
 
   /**
@@ -2074,6 +2160,48 @@ export class SymbolTable {
     return `${scopeId ?? '<file>'}:${name.toLowerCase()}`;
   }
 
+  private indexSymbolByScopeAndLowerName(symbol: ApexSymbol): void {
+    const key = this.scopeNameKey(symbol.parentId, symbol.name);
+    const candidates = this.symbolsByScopeAndLowerName.get(key) ?? [];
+    if (!candidates.includes(symbol)) {
+      candidates.push(symbol);
+      this.symbolsByScopeAndLowerName.set(key, candidates);
+    }
+  }
+
+  private blockStartKey(
+    fileUri: string,
+    scopeType: ScopeType,
+    range: Range,
+  ): string {
+    return `${fileUri}:${scopeType}:${range.startLine}:${range.startColumn}`;
+  }
+
+  private indexStructuralBlock(symbol: ApexSymbol): void {
+    if (symbol.kind !== SymbolKind.Block) return;
+    const block = symbol as ScopeSymbol;
+    if (!block.location?.symbolRange) return;
+    this.blocksByScopeTypeAndStart.set(
+      this.blockStartKey(
+        block.fileUri,
+        block.scopeType,
+        block.location.symbolRange,
+      ),
+      block,
+    );
+  }
+
+  /** Find the structural block created for an exact parser start position. */
+  getBlockByScopeTypeAndStart(
+    fileUri: string,
+    scopeType: ScopeType,
+    location: SymbolLocation,
+  ): ScopeSymbol | undefined {
+    return this.blocksByScopeTypeAndStart.get(
+      this.blockStartKey(fileUri, scopeType, location.symbolRange),
+    );
+  }
+
   /**
    * Lookup a symbol by key
    * @param key The key of the symbol to find
@@ -2146,13 +2274,27 @@ export class SymbolTable {
    * @param ref The type reference to add
    */
   addTypeReference(ref: SymbolReference): void {
+    const mutationStartedAt = performance.now();
     this.references.push(ref);
+    if (Array.isArray(ref.chainNodes)) {
+      this.chainedReferences.push(ref);
+    }
     const range = ref.location.identifierRange;
     const key = `${range.endLine}:${range.endColumn}`;
     const endingAtPosition = this.referencesByEndPosition.get(key) ?? [];
     endingAtPosition.push(ref);
     this.referencesByEndPosition.set(key, endingAtPosition);
+    const startKey = `${range.startLine}:${range.startColumn}`;
+    const startingAtPosition =
+      this.referencesByIdentifierStartPosition.get(startKey) ?? [];
+    startingAtPosition.push(ref);
+    this.referencesByIdentifierStartPosition.set(startKey, startingAtPosition);
     this.indexReferenceSemanticContext(ref);
+    const metrics = this.activeMutationMetrics;
+    if (metrics) {
+      metrics.addReferenceMs += performance.now() - mutationStartedAt;
+      metrics.referenceAddCount++;
+    }
   }
 
   /** Refresh indexes after a listener attaches semantic context post-insert. */
@@ -2176,6 +2318,45 @@ export class SymbolTable {
     ];
   }
 
+  /** Return references whose identifier starts at the exact parser position. */
+  getReferencesStartingAtPosition(
+    line: number,
+    character: number,
+  ): SymbolReference[] {
+    return [
+      ...(this.referencesByIdentifierStartPosition.get(
+        `${line}:${character}`,
+      ) ?? []),
+    ];
+  }
+
+  /**
+   * Check a parser-owned, exact identifier-range bucket for a reference.
+   *
+   * This avoids scanning the complete reference list for duplicate prevention
+   * during collection while leaving the caller's semantic predicate explicit.
+   */
+  hasReferenceAtIdentifierRange(
+    name: string,
+    range: Range,
+    predicate: (reference: SymbolReference) => boolean,
+  ): boolean {
+    return (
+      this.referencesByEndPosition
+        .get(`${range.endLine}:${range.endColumn}`)
+        ?.some(
+          (reference) =>
+            reference.name === name &&
+            reference.location.identifierRange.startLine === range.startLine &&
+            reference.location.identifierRange.startColumn ===
+              range.startColumn &&
+            reference.location.identifierRange.endLine === range.endLine &&
+            reference.location.identifierRange.endColumn === range.endColumn &&
+            predicate(reference),
+        ) ?? false
+    );
+  }
+
   getReferenceByMemberAccessOperatorStart(
     line: number,
     character: number,
@@ -2191,6 +2372,11 @@ export class SymbolTable {
     return [...this.references]; // Return a copy to prevent external modification
   }
 
+  /** Finalized chained references, in the same order as the main reference list. */
+  getChainedReferences(): SymbolReference[] {
+    return [...this.chainedReferences];
+  }
+
   /**
    * Drop every collected reference (and its position/member-access indexes) so
    * a re-collection from the same parse tree starts from a clean list. Does not
@@ -2198,7 +2384,9 @@ export class SymbolTable {
    */
   clearReferences(): void {
     this.references = [];
+    this.chainedReferences = [];
     this.referencesByEndPosition.clear();
+    this.referencesByIdentifierStartPosition.clear();
     this.memberAccessByOperatorStart.clear();
   }
 
@@ -2532,6 +2720,8 @@ export class SymbolTable {
       const key = sym.key?.unifiedId ?? sym.id;
       table.symbolMap.set(key, sym);
       table.symbolArray.push(sym);
+      table.indexSymbolByScopeAndLowerName(sym);
+      table.indexStructuralBlock(sym);
       if (sym.parentId === null || sym.parentId === undefined) {
         table.root = sym;
       }
@@ -2539,6 +2729,26 @@ export class SymbolTable {
 
     if (data.references) {
       table.references = data.references;
+      for (const reference of data.references) {
+        if (Array.isArray(reference.chainNodes)) {
+          table.chainedReferences.push(reference);
+        }
+        const range = reference.location.identifierRange;
+        const endKey = `${range.endLine}:${range.endColumn}`;
+        const endingAtPosition =
+          table.referencesByEndPosition.get(endKey) ?? [];
+        endingAtPosition.push(reference);
+        table.referencesByEndPosition.set(endKey, endingAtPosition);
+        const startKey = `${range.startLine}:${range.startColumn}`;
+        const startingAtPosition =
+          table.referencesByIdentifierStartPosition.get(startKey) ?? [];
+        startingAtPosition.push(reference);
+        table.referencesByIdentifierStartPosition.set(
+          startKey,
+          startingAtPosition,
+        );
+        table.indexReferenceSemanticContext(reference);
+      }
     }
     if (data.hierarchicalReferences) {
       table.hierarchicalReferences = data.hierarchicalReferences;

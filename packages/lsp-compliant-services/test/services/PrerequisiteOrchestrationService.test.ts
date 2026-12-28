@@ -742,6 +742,7 @@ describe('PrerequisiteOrchestrationService', () => {
       'full',
       'same-file',
       undefined,
+      undefined,
     );
   });
 

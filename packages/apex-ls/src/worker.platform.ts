@@ -383,6 +383,7 @@ setWorkerTracingHooks({
   provide: <A, E>(effect: Effect.Effect<A, E, never>) =>
     provideWorkerTracing<A, E>()(effect),
   withParent: withExtractedTraceContext,
+  activeTraceContext: () => getActiveWorkerTraceContextEffect,
 });
 
 // ---------------------------------------------------------------------------

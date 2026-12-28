@@ -241,6 +241,7 @@ export class PrerequisiteOrchestrationService {
     options?: {
       workDoneToken?: ProgressToken | SharedProgressToken;
       skipIfUnavailable?: boolean;
+      traceContext?: string;
     },
   ): Promise<boolean> {
     // Use the well-defined mapping from LSP request types to prerequisites
@@ -421,6 +422,7 @@ export class PrerequisiteOrchestrationService {
           requirements.enrichmentRequirement,
           'same-file',
           options?.workDoneToken,
+          options?.traceContext,
         );
         didChange = true;
       }
@@ -527,6 +529,7 @@ export class PrerequisiteOrchestrationService {
     options?: {
       workDoneToken?: ProgressToken | SharedProgressToken;
       skipIfUnavailable?: boolean;
+      traceContext?: string;
     },
   ): Promise<boolean> {
     const MAX_REVISION_ITERATIONS = 10;
@@ -564,6 +567,7 @@ export class PrerequisiteOrchestrationService {
           entry.enrichmentRequirement,
           'same-file',
           options?.workDoneToken,
+          options?.traceContext,
         );
         didChange = true;
       }

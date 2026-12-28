@@ -342,3 +342,11 @@ records the document URI, version, requested detail level, whether prerequisites
 changed, and whether a write-back was attempted and accepted. These attributes
 distinguish an intentionally parser-first response from a failed or rejected
 follow-up commit.
+
+Each detached prerequisite run also captures its active W3C Effect trace
+context. `DiagnosticProcessingService` passes it through
+`PrerequisiteOrchestrationService` to `LayerEnrichmentService`, which reapplies
+it when running its internal Effect through worker tracing. The resulting
+`layerEnrichment.*` spans are therefore children of
+`diagnostic.prerequisite.run`. Browser tracing hooks are intentionally no-ops;
+this propagation adds no browser tracing or exporter behavior.

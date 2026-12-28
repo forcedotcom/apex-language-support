@@ -159,11 +159,15 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
    * commit the enriched table through the data owner before requesting a
    * coordinator-owned diagnostic refresh.
    */
-  public runDiagnosticPrerequisiteEnrichment(uri: string): Promise<boolean> {
+  public runDiagnosticPrerequisiteEnrichment(
+    uri: string,
+    options?: { traceContext?: string },
+  ): Promise<boolean> {
     return this.prerequisiteOrchestrationService
       ? this.prerequisiteOrchestrationService.runPrerequisitesForLspRequestType(
           'diagnostics',
           uri,
+          options,
         )
       : Promise.resolve(false);
   }
