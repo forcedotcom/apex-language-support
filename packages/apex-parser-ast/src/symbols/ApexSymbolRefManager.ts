@@ -105,6 +105,50 @@ export interface ApexSymbolGraphCounts {
   deferredReferences: number;
 }
 
+/** Aggregate costs captured while a manager ingests one symbol table. */
+export interface SymbolGraphInsertionMetrics {
+  managerIdentityPreparationMs: number;
+  managerExistingGraphLookupMs: number;
+  managerTableDuplicateCheckMs: number;
+  registrationUriNormalizationMs: number;
+  registrationMetadataReadMs: number;
+  registrationSameInstanceMs: number;
+  registrationSameInstanceCount: number;
+  registrationStaleRejectionMs: number;
+  registrationStaleRejectionCount: number;
+  registrationMergeOrReplaceMs: number;
+  registrationMergeOrReplaceCount: number;
+  registrationNewTableMs: number;
+  registrationNewTableCount: number;
+  registrationExistingTableMs: number;
+  registrationExistingTableCount: number;
+  registrationAcceptedReplaceCount: number;
+  registrationAcceptedMergeCount: number;
+  registrationAcceptedFallbackMergeCount: number;
+  registrationMetadataSetMs: number;
+  registrationSymbolReconciliationMs: number;
+  registrationSymbolsPreservedCount: number;
+  registrationSymbolsEnrichedCount: number;
+  registrationReferenceReconciliationMs: number;
+  registrationReferencesMergedCount: number;
+  registrationOccurrenceReconciliationMs: number;
+  registrationOccurrenceReferencesMergedCount: number;
+  registrationMs: number;
+  tableAddMs: number;
+  identityIndexMs: number;
+  fqnCalculationMs: number;
+  parentLookupMs: number;
+  parentLookupCount: number;
+  parentIdHitCount: number;
+  parentNameFallbackCount: number;
+  parentNameFallbackHitCount: number;
+  fqnIndexMs: number;
+  nameIndexMs: number;
+  fileIndexMs: number;
+  lookupCacheClearMs: number;
+  deferredQueueCheckMs: number;
+}
+
 /**
  * Result of a symbol lookup with confidence scoring
  */
@@ -963,6 +1007,8 @@ export class ApexSymbolRefManager {
     symbol: ApexSymbol,
     fileUri: string,
     symbolTable?: SymbolTable,
+    metrics?: SymbolGraphInsertionMetrics,
+    options?: { tableAlreadyRegistered?: boolean },
   ): void {
     // Normalize URI once at the start to ensure consistency throughout
     const normalizedFileUri = extractFilePathFromUri(fileUri);
@@ -970,10 +1016,17 @@ export class ApexSymbolRefManager {
 
     // OPTIMIZED: Register SymbolTable immediately for delegation
     let targetSymbolTable: SymbolTable;
+    const registrationStart = performance.now();
     if (symbolTable) {
-      // Register with normalized URI to match what getSymbol() will look up
-      // registerSymbolTable() is now idempotent and will skip if same instance already registered
-      this.registerSymbolTable(symbolTable, normalizedFileUri);
+      if (!options?.tableAlreadyRegistered) {
+        // Direct callers may not have established the table ownership yet.
+        this.registerSymbolTable(
+          symbolTable,
+          normalizedFileUri,
+          undefined,
+          metrics,
+        );
+      }
       targetSymbolTable = symbolTable;
     } else {
       // For backward compatibility, create a minimal SymbolTable if none provided
@@ -981,10 +1034,18 @@ export class ApexSymbolRefManager {
       this.ensureSymbolTableForFile(normalizedFileUri);
       targetSymbolTable = this.fileToSymbolTable.get(normalizedFileUri)!;
     }
+    if (metrics) {
+      metrics.registrationMs += performance.now() - registrationStart;
+    }
 
     // Add the symbol to the SymbolTable (handles duplicates via union type)
+    const tableAddStart = performance.now();
     targetSymbolTable.addSymbol(symbol);
+    if (metrics) {
+      metrics.tableAddMs += performance.now() - tableAddStart;
+    }
 
+    const identityIndexStart = performance.now();
     const isNewSymbolId = !this.symbolIdIndex.has(symbolId);
     // Add to symbolIdIndex for O(1) lookups by ID (store first symbol for this ID)
     if (isNewSymbolId) {
@@ -997,6 +1058,9 @@ export class ApexSymbolRefManager {
 
     // Add to indexes for fast lookups (use normalized URI)
     this.symbolFileMap.set(symbolId, normalizedFileUri);
+    if (metrics) {
+      metrics.identityIndexMs += performance.now() - identityIndexStart;
+    }
 
     // Calculate and store FQN, recalculating if needed to include parent hierarchy
     // For child symbols (methods, fields, etc.), the initial FQN might only be namespace.name
@@ -1005,29 +1069,47 @@ export class ApexSymbolRefManager {
 
     // Create a parent resolution function that works with the symbol's parent relationship
     const getParent = (parentId: string): ApexSymbol | null => {
+      const parentLookupStart = performance.now();
+      if (metrics) metrics.parentLookupCount++;
       // First try to find by parentId in the symbol table
       const allSymbols = targetSymbolTable.getAllSymbols();
       const parentSymbol = allSymbols.find((s) => s.id === parentId);
       if (parentSymbol) {
+        if (metrics) {
+          metrics.parentLookupMs += performance.now() - parentLookupStart;
+          metrics.parentIdHitCount++;
+        }
         return parentSymbol;
       }
 
       // If not found, try to find by name (for backward compatibility)
+      if (metrics) metrics.parentNameFallbackCount++;
       const symbolsByName = allSymbols.filter((s) => s.name === parentId);
       if (symbolsByName.length > 0) {
+        if (metrics) {
+          metrics.parentLookupMs += performance.now() - parentLookupStart;
+          metrics.parentNameFallbackHitCount++;
+        }
         return symbolsByName[0];
       }
 
+      if (metrics) {
+        metrics.parentLookupMs += performance.now() - parentLookupStart;
+      }
       return null;
     };
 
     // Recalculate FQN to ensure it includes the full parent hierarchy
     // Exclude block symbols for cleaner FQNs (e.g. "outerclass.innerclass" not "outerclass.outerclass.innerclass")
+    const fqnCalculationStart = performance.now();
     const recalculatedFQN = calculateFQN(
       symbol,
       { normalizeCase: true, excludeBlockSymbols: true },
       getParent,
     );
+    if (metrics) {
+      metrics.fqnCalculationMs += performance.now() - fqnCalculationStart;
+    }
 
     // Use recalculated FQN if:
     // 1. No FQN was set initially, OR
@@ -1041,27 +1123,39 @@ export class ApexSymbolRefManager {
 
     // Exclude scope symbols from FQN index (they're structural, not semantic)
     if (fqnToUse && !isBlockSymbol(symbol)) {
+      const fqnIndexStart = performance.now();
       const existing = this.fqnIndex.get(fqnToUse) || [];
       if (!existing.includes(symbolId)) {
         existing.push(symbolId);
         this.fqnIndex.set(fqnToUse, existing);
       }
+      if (metrics) {
+        metrics.fqnIndexMs += performance.now() - fqnIndexStart;
+      }
     }
 
     // Exclude scope symbols from name index (users shouldn't search for "block1" or "if_2")
     if (!isBlockSymbol(symbol)) {
+      const nameIndexStart = performance.now();
       const existingNames = this.nameIndex.get(symbol.name) || [];
       if (!existingNames.includes(symbolId)) {
         existingNames.push(symbolId);
         this.nameIndex.set(symbol.name, existingNames);
       }
+      if (metrics) {
+        metrics.nameIndexMs += performance.now() - nameIndexStart;
+      }
     }
 
     // Use normalized URI for fileIndex to ensure consistency
+    const fileIndexStart = performance.now();
     const fileSymbols = this.fileIndex.get(normalizedFileUri) || [];
     if (!fileSymbols.includes(symbolId)) {
       fileSymbols.push(symbolId);
       this.fileIndex.set(normalizedFileUri, fileSymbols);
+    }
+    if (metrics) {
+      metrics.fileIndexMs += performance.now() - fileIndexStart;
     }
 
     // Update memory statistics for new symbols
@@ -1071,7 +1165,11 @@ export class ApexSymbolRefManager {
 
     // Name/FQN buckets and symbol identities may change together while a table
     // is merged; invalidate every derived name-result entry conservatively.
+    const lookupCacheClearStart = performance.now();
     this.clearSymbolLookupCache();
+    if (metrics) {
+      metrics.lookupCacheClearMs += performance.now() - lookupCacheClearStart;
+    }
 
     // NOTE: Deferred references are NOT automatically processed when symbols are added.
     // They are stored and only processed on-demand when explicitly requested
@@ -1079,6 +1177,7 @@ export class ApexSymbolRefManager {
     // This ensures we remain lazy and don't overwhelm the queue during workspace load.
 
     // Queue pending deferred references that were waiting for this source symbol.
+    const deferredQueueCheckStart = performance.now();
     if (this.pendingDeferredReferences.has(symbol.name)) {
       // Sync Refs with class fields before queueing
       this.syncRefsToClassFields();
@@ -1105,6 +1204,10 @@ export class ApexSymbolRefManager {
             `Failed to create pending deferred reference tasks for ${symbol.name}: ${errorMessage}`,
         );
       }
+    }
+    if (metrics) {
+      metrics.deferredQueueCheckMs +=
+        performance.now() - deferredQueueCheckStart;
     }
 
     // If this is a standard Apex class, ensure it's properly registered
@@ -2519,16 +2622,28 @@ export class ApexSymbolRefManager {
        */
       supersede?: boolean;
     },
+    metrics?: SymbolGraphInsertionMetrics,
   ): SymbolTableRegistrationResult {
+    const registrationStart = performance.now();
     // Normalize URI the same way getSymbolId() does to ensure consistency
     // This ensures SymbolTable lookup in getSymbol() will succeed
+    const uriNormalizationStart = performance.now();
     const normalizedUri = extractFilePathFromUri(fileUri);
+    if (metrics) {
+      metrics.registrationUriNormalizationMs +=
+        performance.now() - uriNormalizationStart;
+    }
 
     // Check if the same SymbolTable instance is already registered
     const existing = this.fileToSymbolTable.get(normalizedUri);
     if (existing === symbolTable) {
       // Same instance already registered, skip redundant registration
       const sameInstanceMetadata = existing.getMetadata();
+      if (metrics) {
+        metrics.registrationSameInstanceCount++;
+        metrics.registrationSameInstanceMs +=
+          performance.now() - registrationStart;
+      }
       return {
         decision: 'noop-same-instance',
         fileUri: normalizedUri,
@@ -2538,9 +2653,19 @@ export class ApexSymbolRefManager {
       };
     }
 
+    const metadataReadStart = performance.now();
     const incomingMetadata = symbolTable.getMetadata();
     const incomingVersion = incomingMetadata.documentVersion;
     const storedVersion = existing?.getMetadata().documentVersion;
+    if (metrics) {
+      metrics.registrationMetadataReadMs +=
+        performance.now() - metadataReadStart;
+      if (existing) {
+        metrics.registrationExistingTableCount++;
+      } else {
+        metrics.registrationNewTableCount++;
+      }
+    }
 
     this.logger.debug(
       () =>
@@ -2551,9 +2676,13 @@ export class ApexSymbolRefManager {
     );
 
     // Keep metadata normalized at registration boundary.
+    const metadataSetStart = performance.now();
     symbolTable.setMetadata({
       fileUri: normalizedUri,
     });
+    if (metrics) {
+      metrics.registrationMetadataSetMs += performance.now() - metadataSetStart;
+    }
 
     if (
       !options?.supersede &&
@@ -2566,6 +2695,11 @@ export class ApexSymbolRefManager {
           `[registerSymbolTable] Rejecting stale registration for ${normalizedUri}: ` +
           `incomingVersion=${incomingVersion} < storedVersion=${storedVersion}`,
       );
+      if (metrics) {
+        metrics.registrationStaleRejectionCount++;
+        metrics.registrationStaleRejectionMs +=
+          performance.now() - registrationStart;
+      }
       return {
         decision: 'rejected-stale',
         fileUri: normalizedUri,
@@ -2641,44 +2775,38 @@ export class ApexSymbolRefManager {
             `discarding ${existingSymbols.length - newSymbols.length} symbols not in new parse`,
         );
       } else {
+        const symbolReconciliationStart = performance.now();
         // MERGE MODE: Same/unknown version or enrichment scenario.
         // Preserve symbols from old SymbolTable that aren't in the new one.
         // This is critical for private/protected symbols that won't be in PublicAPISymbolListener results
         let symbolsPreserved = 0;
-        const newSymbolKeys = new Set(
-          newSymbols.map((s) => keyToString(s.key)),
+        let symbolsEnriched = 0;
+        const newSymbolsByKey = new Map(
+          newSymbols.map((symbol) => [keyToString(symbol.key), symbol]),
         );
         for (const symbol of existingSymbols) {
           const symbolKey = keyToString(symbol.key);
-          if (!newSymbolKeys.has(symbolKey)) {
+          const existingInNew = newSymbolsByKey.get(symbolKey);
+          if (!existingInNew) {
             // Symbol doesn't exist in new SymbolTable - preserve it
             symbolTable.addSymbol(symbol);
             symbolsPreserved++;
           } else {
             // Symbol exists in both - only merge if enrichment is needed
-            const existingInNew = newSymbols.find(
-              (s) => keyToString(s.key) === symbolKey,
-            );
-            if (existingInNew) {
-              const detailLevelOrder: Record<string, number> = {
-                'public-api': 1,
-                protected: 2,
-                private: 3,
-                full: 4,
-              };
-              const existingLevel =
-                detailLevelOrder[existingInNew._detailLevel || ''] || 0;
-              const newLevel = detailLevelOrder[symbol._detailLevel || ''] || 0;
-              const needsEnrichment = newLevel > existingLevel;
+            const detailLevelOrder: Record<string, number> = {
+              'public-api': 1,
+              protected: 2,
+              private: 3,
+              full: 4,
+            };
+            const existingLevel =
+              detailLevelOrder[existingInNew._detailLevel || ''] || 0;
+            const newLevel = detailLevelOrder[symbol._detailLevel || ''] || 0;
+            const needsEnrichment = newLevel > existingLevel;
 
-              if (needsEnrichment) {
-                symbolTable.addSymbol(symbol);
-              }
-            } else {
-              this.logger.warn(
-                () =>
-                  '[DEBUG-DUP] registerSymbolTable: Symbol key matched but symbol not found in newSymbols',
-              );
+            if (needsEnrichment) {
+              symbolTable.addSymbol(symbol);
+              symbolsEnriched++;
             }
           }
         }
@@ -2687,6 +2815,12 @@ export class ApexSymbolRefManager {
             () =>
               `[registerSymbolTable] Preserved ${symbolsPreserved} symbols from existing SymbolTable`,
           );
+        }
+        if (metrics) {
+          metrics.registrationSymbolReconciliationMs +=
+            performance.now() - symbolReconciliationStart;
+          metrics.registrationSymbolsPreservedCount += symbolsPreserved;
+          metrics.registrationSymbolsEnrichedCount += symbolsEnriched;
         }
       }
 
@@ -2702,6 +2836,7 @@ export class ApexSymbolRefManager {
         existingReferences.length > 0 &&
         newReferences.length === 0
       ) {
+        const referenceReconciliationStart = performance.now();
         this.logger.debug(
           () =>
             `[registerSymbolTable] Merging ${existingReferences.length} references from existing SymbolTable`,
@@ -2709,11 +2844,18 @@ export class ApexSymbolRefManager {
         for (const ref of existingReferences) {
           symbolTable.addTypeReference(ref);
         }
+        if (metrics) {
+          metrics.registrationReferencesMergedCount +=
+            existingReferences.length;
+          metrics.registrationReferenceReconciliationMs +=
+            performance.now() - referenceReconciliationStart;
+        }
       } else if (
         shouldMergeReferences &&
         existingReferences.length > 0 &&
         newReferences.length > 0
       ) {
+        const referenceReconciliationStart = performance.now();
         // Both have references - merge unique ones (avoid duplicates)
         const newRefSet = new Set(
           newReferences.map(
@@ -2743,6 +2885,11 @@ export class ApexSymbolRefManager {
               'existing references already present in new SymbolTable)',
           );
         }
+        if (metrics) {
+          metrics.registrationReferencesMergedCount += mergedCount;
+          metrics.registrationReferenceReconciliationMs +=
+            performance.now() - referenceReconciliationStart;
+        }
       }
 
       // Occurrence references (method-body call sites kept apart from the
@@ -2753,6 +2900,7 @@ export class ApexSymbolRefManager {
       // commits pass `supersede`. Replacement and the incomplete-parse fallback
       // may hold stale ranges and never carry.
       if (!useReplace && !isIncompleteParse && incomingDetailLevel !== 'full') {
+        const occurrenceReconciliationStart = performance.now();
         const mainKeys = new Set(
           symbolTable.getAllReferences().map(referenceKey),
         );
@@ -2770,6 +2918,11 @@ export class ApexSymbolRefManager {
           }
         }
         symbolTable.setOccurrenceReferences([...merged.values()]);
+        if (metrics) {
+          metrics.registrationOccurrenceReferencesMergedCount += merged.size;
+          metrics.registrationOccurrenceReconciliationMs +=
+            performance.now() - occurrenceReconciliationStart;
+        }
       }
     }
 
@@ -2783,6 +2936,25 @@ export class ApexSymbolRefManager {
         () =>
           `[registerSymbolTable] Failed to register SymbolTable for URI: ${normalizedUri}`,
       );
+      if (metrics) {
+        metrics.registrationMergeOrReplaceCount++;
+        metrics.registrationMergeOrReplaceMs +=
+          performance.now() - registrationStart;
+        if (existing) {
+          metrics.registrationExistingTableMs +=
+            performance.now() - registrationStart;
+        } else {
+          metrics.registrationNewTableMs +=
+            performance.now() - registrationStart;
+        }
+        if (useReplace) {
+          metrics.registrationAcceptedReplaceCount++;
+        } else if (isIncompleteParse) {
+          metrics.registrationAcceptedFallbackMergeCount++;
+        } else {
+          metrics.registrationAcceptedMergeCount++;
+        }
+      }
       return {
         decision: useReplace
           ? 'accepted-replace'
@@ -2801,6 +2973,25 @@ export class ApexSymbolRefManager {
           `[registerSymbolTable] Successfully registered SymbolTable for URI: ${normalizedUri} ` +
           `(references: ${finalRefCount})`,
       );
+      if (metrics) {
+        metrics.registrationMergeOrReplaceCount++;
+        metrics.registrationMergeOrReplaceMs +=
+          performance.now() - registrationStart;
+        if (existing) {
+          metrics.registrationExistingTableMs +=
+            performance.now() - registrationStart;
+        } else {
+          metrics.registrationNewTableMs +=
+            performance.now() - registrationStart;
+        }
+        if (useReplace) {
+          metrics.registrationAcceptedReplaceCount++;
+        } else if (isIncompleteParse) {
+          metrics.registrationAcceptedFallbackMergeCount++;
+        } else {
+          metrics.registrationAcceptedMergeCount++;
+        }
+      }
       return {
         decision: useReplace
           ? 'accepted-replace'

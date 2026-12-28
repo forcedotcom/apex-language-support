@@ -236,6 +236,7 @@ import {
   ApexReferenceResolver,
   ApexSymbolManager,
 } from '@salesforce/apex-lsp-parser-ast';
+import { Effect } from 'effect';
 
 // 1. Compile Apex source and collect symbols
 const compiler = new CompilerService();
@@ -264,9 +265,7 @@ const layeredResult = compiler.compileLayered(
 
 // 4. Register symbols with a manager for cross-file queries
 const manager = new ApexSymbolManager();
-for (const s of symbolTable.getAllSymbols()) {
-  manager.addSymbol(s, 'MyClass.cls', symbolTable);
-}
+await Effect.runPromise(manager.addSymbolTable(symbolTable, 'MyClass.cls'));
 
 // 5. Run semantic validation
 import {
@@ -275,7 +274,6 @@ import {
   ValidationTier,
   ValidatorRegistryLive,
 } from '@salesforce/apex-lsp-parser-ast';
-import { Effect } from 'effect';
 
 await Effect.runPromise(
   initializeValidators().pipe(Effect.provide(ValidatorRegistryLive)),
@@ -332,6 +330,24 @@ constructor type references.
 - **`ApexReferenceResolver`**: A standalone service that resolves symbol references to their definitions. Provides context correction, same-file resolution, scope-aware lookup, and chain resolution.
 
 This separation means all listener layers (full and layered) can reuse the same resolution logic, and references can be resolved progressively as more symbols become available.
+
+### Symbol-Table Ingestion
+
+Use `ApexSymbolManager.addSymbolTable()` to ingest a parser-produced table. It
+registers the table once, selects the canonical table for the file, and then
+adds symbols from that canonical table to the graph. Its internal per-symbol
+path records that the table is already registered, avoiding redundant table
+registration for every symbol.
+
+Large tables are inserted in cooperative batches. After each event-loop yield,
+ingestion verifies that the same table remains canonical for the file. If a
+newer table superseded it while yielding, the older ingestion stops rather than
+continuing to mutate the graph from stale data.
+
+When registration merges tables, `ApexSymbolRefManager` reconciles existing and
+incoming symbols through a key-indexed map. This preserves symbols absent from
+partial tables and applies richer incoming symbol detail without repeatedly
+linearly searching the incoming symbol collection.
 
 ### Reference Graph and Query APIs
 

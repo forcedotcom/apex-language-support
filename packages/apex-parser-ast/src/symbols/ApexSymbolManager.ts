@@ -56,6 +56,7 @@ import {
   ReferenceResult,
   DependencyAnalysis,
   type SymbolTableRegistrationResult,
+  type SymbolGraphInsertionMetrics,
 } from './ApexSymbolRefManager';
 import {
   ISymbolManager,
@@ -484,7 +485,10 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     fileUri: string,
     symbolTable?: SymbolTable,
     skipPostAddBookkeeping = false,
+    graphInsertionMetrics?: SymbolGraphInsertionMetrics,
+    options?: { tableAlreadyRegistered?: boolean },
   ): Promise<void> {
+    const identityPreparationStart = performance.now();
     // Convert fileUri to proper URI format to match symbol ID generation
     const properUri = createFileUri(fileUri);
 
@@ -530,13 +534,22 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
       // Update key FQN for consistency
       symbol.key.fqn = symbol.fqn;
     }
+    if (graphInsertionMetrics) {
+      graphInsertionMetrics.managerIdentityPreparationMs +=
+        performance.now() - identityPreparationStart;
+    }
 
     const symbolId = this.getSymbolId(symbol, fileUri);
 
     // Fast duplicate pre-check by unified ID; avoids expensive name-index scans.
+    const existingGraphLookupStart = performance.now();
     const existingSymbolById = this.symbolRefManager.getSymbol(
       symbol.key?.unifiedId || symbol.id,
     );
+    if (graphInsertionMetrics) {
+      graphInsertionMetrics.managerExistingGraphLookupMs +=
+        performance.now() - existingGraphLookupStart;
+    }
 
     // If no SymbolTable provided, create or reuse a temporary one for backward compatibility
     let tempSymbolTable: SymbolTable | undefined = symbolTable;
@@ -556,6 +569,7 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     // Add symbol to the SymbolTable only if it doesn't already exist
     // This prevents duplicates when addSymbolTable is called after registerSymbolTable
     // which may have already merged symbols into the table
+    const tableDuplicateCheckStart = performance.now();
     const symbolKey = symbol.key?.unifiedId || symbol.id;
     const existingInTable = symbolKey
       ? tempSymbolTable!.getAllSymbolsById(symbolKey)
@@ -563,9 +577,19 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
     if (existingInTable.length === 0) {
       tempSymbolTable!.addSymbol(symbol);
     }
+    if (graphInsertionMetrics) {
+      graphInsertionMetrics.managerTableDuplicateCheckMs +=
+        performance.now() - tableDuplicateCheckStart;
+    }
 
     // Add to symbol graph (it has its own duplicate detection)
-    this.symbolRefManager.addSymbol(symbol, properUri, tempSymbolTable);
+    this.symbolRefManager.addSymbol(
+      symbol,
+      properUri,
+      tempSymbolTable,
+      graphInsertionMetrics,
+      options,
+    );
 
     // If the symbol ID already existed, this add is effectively a no-op.
     const symbolWasAdded = !existingSymbolById;
@@ -2255,46 +2279,239 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
       // Update all symbols to use the normalized URI
       // Process in batches with yields for large symbol tables to prevent blocking
       const batchSize = 100;
-      const { symbolNamesAdded, yieldsPerformed } = yield* Effect.withSpan(
-        'symbolManager.addSymbolTable.insertSymbols',
-        {
+      const { symbolNamesAdded, yieldsPerformed, superseded } =
+        yield* Effect.withSpan('symbolManager.addSymbolTable.insertSymbols', {
           attributes: {
             'symbol.count': symbols.length,
             'symbol.batch_size': batchSize,
           },
-        },
-      )(
-        Effect.gen(function* () {
-          const namesAdded = new Set<string>();
-          let yieldCount = 0;
-          for (let i = 0; i < symbols.length; i++) {
-            const symbol = symbols[i];
-            // Update the symbol's fileUri to match the normalized URI
-            symbol.fileUri = normalizedUri;
+        })(
+          Effect.gen(function* () {
+            const namesAdded = new Set<string>();
+            let yieldCount = 0;
+            let uriAssignmentMs = 0;
+            let addSymbolMs = 0;
+            let eventLoopYieldMs = 0;
+            let processedSymbolCount = 0;
+            const graphInsertionMetrics: SymbolGraphInsertionMetrics = {
+              managerIdentityPreparationMs: 0,
+              managerExistingGraphLookupMs: 0,
+              managerTableDuplicateCheckMs: 0,
+              registrationUriNormalizationMs: 0,
+              registrationMetadataReadMs: 0,
+              registrationSameInstanceMs: 0,
+              registrationSameInstanceCount: 0,
+              registrationStaleRejectionMs: 0,
+              registrationStaleRejectionCount: 0,
+              registrationMergeOrReplaceMs: 0,
+              registrationMergeOrReplaceCount: 0,
+              registrationNewTableMs: 0,
+              registrationNewTableCount: 0,
+              registrationExistingTableMs: 0,
+              registrationExistingTableCount: 0,
+              registrationAcceptedReplaceCount: 0,
+              registrationAcceptedMergeCount: 0,
+              registrationAcceptedFallbackMergeCount: 0,
+              registrationMetadataSetMs: 0,
+              registrationSymbolReconciliationMs: 0,
+              registrationSymbolsPreservedCount: 0,
+              registrationSymbolsEnrichedCount: 0,
+              registrationReferenceReconciliationMs: 0,
+              registrationReferencesMergedCount: 0,
+              registrationOccurrenceReconciliationMs: 0,
+              registrationOccurrenceReferencesMergedCount: 0,
+              registrationMs: 0,
+              tableAddMs: 0,
+              identityIndexMs: 0,
+              fqnCalculationMs: 0,
+              parentLookupMs: 0,
+              parentLookupCount: 0,
+              parentIdHitCount: 0,
+              parentNameFallbackCount: 0,
+              parentNameFallbackHitCount: 0,
+              fqnIndexMs: 0,
+              nameIndexMs: 0,
+              fileIndexMs: 0,
+              lookupCacheClearMs: 0,
+              deferredQueueCheckMs: 0,
+            };
+            for (let i = 0; i < symbols.length; i++) {
+              const symbol = symbols[i];
+              // Update the symbol's fileUri to match the normalized URI
+              const uriAssignmentStart = performance.now();
+              symbol.fileUri = normalizedUri;
+              uriAssignmentMs += performance.now() - uriAssignmentStart;
 
-            // Only add to graph if not already present (registerSymbolTable already handled SymbolTable)
-            // Pass the registered SymbolTable to avoid creating a new one
-            yield* Effect.promise(() =>
-              self.addSymbol(symbol, normalizedUri, finalSymbolTable, true),
-            );
-            namesAdded.add(symbol.name);
+              // Only add to graph if not already present (registerSymbolTable already handled SymbolTable)
+              // Pass the registered SymbolTable to avoid creating a new one
+              const addSymbolStart = performance.now();
+              yield* Effect.promise(() =>
+                self.addSymbol(
+                  symbol,
+                  normalizedUri,
+                  finalSymbolTable,
+                  true,
+                  graphInsertionMetrics,
+                  { tableAlreadyRegistered: true },
+                ),
+              );
+              addSymbolMs += performance.now() - addSymbolStart;
+              namesAdded.add(symbol.name);
+              processedSymbolCount++;
 
-            // Yield every batchSize symbols to allow other tasks to run
-            if ((i + 1) % batchSize === 0 && i + 1 < symbols.length) {
-              yieldCount++;
-              yield* yieldToEventLoop; // Yield to event loop using setImmediate
+              // Yield every batchSize symbols to allow other tasks to run
+              if ((i + 1) % batchSize === 0 && i + 1 < symbols.length) {
+                yieldCount++;
+                const eventLoopYieldStart = performance.now();
+                yield* yieldToEventLoop; // Yield to event loop using setImmediate
+                eventLoopYieldMs += performance.now() - eventLoopYieldStart;
+                if (
+                  self.symbolRefManager.getSymbolTableForFile(normalizedUri) !==
+                  finalSymbolTable
+                ) {
+                  yield* Effect.annotateCurrentSpan({
+                    'symbol.canonical_table_superseded': true,
+                    'symbol.processed_before_superseded_count':
+                      processedSymbolCount,
+                  });
+                  return {
+                    symbolNamesAdded: namesAdded,
+                    yieldsPerformed: yieldCount,
+                    superseded: true,
+                  };
+                }
+              }
             }
-          }
-          yield* Effect.annotateCurrentSpan({
-            'symbol.unique_name_count': namesAdded.size,
-            'symbol.event_loop_yield_count': yieldCount,
-          });
-          return {
-            symbolNamesAdded: namesAdded,
-            yieldsPerformed: yieldCount,
-          };
-        }),
-      );
+            yield* Effect.annotateCurrentSpan({
+              'symbol.unique_name_count': namesAdded.size,
+              'symbol.event_loop_yield_count': yieldCount,
+              'symbol.uri_assignment_ms': Math.round(uriAssignmentMs),
+              'symbol.manager_add_ms': Math.round(addSymbolMs),
+              'symbol.event_loop_yield_ms': Math.round(eventLoopYieldMs),
+              'symbol.canonical_table_superseded': false,
+              'symbol.processed_before_superseded_count': processedSymbolCount,
+              'symbol.manager_identity_preparation_ms': Math.round(
+                graphInsertionMetrics.managerIdentityPreparationMs,
+              ),
+              'symbol.manager_existing_graph_lookup_ms': Math.round(
+                graphInsertionMetrics.managerExistingGraphLookupMs,
+              ),
+              'symbol.manager_table_duplicate_check_ms': Math.round(
+                graphInsertionMetrics.managerTableDuplicateCheckMs,
+              ),
+              'symbol.graph_registration_ms': Math.round(
+                graphInsertionMetrics.registrationMs,
+              ),
+              'symbol.graph_registration_uri_normalization_ms': Math.round(
+                graphInsertionMetrics.registrationUriNormalizationMs,
+              ),
+              'symbol.graph_registration_metadata_read_ms': Math.round(
+                graphInsertionMetrics.registrationMetadataReadMs,
+              ),
+              'symbol.graph_registration_same_instance_ms': Math.round(
+                graphInsertionMetrics.registrationSameInstanceMs,
+              ),
+              'symbol.graph_registration_same_instance_count':
+                graphInsertionMetrics.registrationSameInstanceCount,
+              'symbol.graph_registration_stale_rejection_ms': Math.round(
+                graphInsertionMetrics.registrationStaleRejectionMs,
+              ),
+              'symbol.graph_registration_stale_rejection_count':
+                graphInsertionMetrics.registrationStaleRejectionCount,
+              'symbol.graph_registration_merge_or_replace_ms': Math.round(
+                graphInsertionMetrics.registrationMergeOrReplaceMs,
+              ),
+              'symbol.graph_registration_merge_or_replace_count':
+                graphInsertionMetrics.registrationMergeOrReplaceCount,
+              'symbol.graph_registration_new_table_ms': Math.round(
+                graphInsertionMetrics.registrationNewTableMs,
+              ),
+              'symbol.graph_registration_new_table_count':
+                graphInsertionMetrics.registrationNewTableCount,
+              'symbol.graph_registration_existing_table_ms': Math.round(
+                graphInsertionMetrics.registrationExistingTableMs,
+              ),
+              'symbol.graph_registration_existing_table_count':
+                graphInsertionMetrics.registrationExistingTableCount,
+              'symbol.graph_registration_accepted_replace_count':
+                graphInsertionMetrics.registrationAcceptedReplaceCount,
+              'symbol.graph_registration_accepted_merge_count':
+                graphInsertionMetrics.registrationAcceptedMergeCount,
+              'symbol.graph_registration_accepted_fallback_merge_count':
+                graphInsertionMetrics.registrationAcceptedFallbackMergeCount,
+              'symbol.graph_registration_metadata_set_ms': Math.round(
+                graphInsertionMetrics.registrationMetadataSetMs,
+              ),
+              'symbol.graph_registration_symbol_reconciliation_ms': Math.round(
+                graphInsertionMetrics.registrationSymbolReconciliationMs,
+              ),
+              'symbol.graph_registration_symbols_preserved_count':
+                graphInsertionMetrics.registrationSymbolsPreservedCount,
+              'symbol.graph_registration_symbols_enriched_count':
+                graphInsertionMetrics.registrationSymbolsEnrichedCount,
+              'symbol.graph_registration_reference_reconciliation_ms':
+                Math.round(
+                  graphInsertionMetrics.registrationReferenceReconciliationMs,
+                ),
+              'symbol.graph_registration_references_merged_count':
+                graphInsertionMetrics.registrationReferencesMergedCount,
+              'symbol.graph_registration_occurrence_reconciliation_ms':
+                Math.round(
+                  graphInsertionMetrics.registrationOccurrenceReconciliationMs,
+                ),
+              'symbol.graph_registration_occurrence_references_merged_count':
+                graphInsertionMetrics.registrationOccurrenceReferencesMergedCount,
+              'symbol.graph_table_add_ms': Math.round(
+                graphInsertionMetrics.tableAddMs,
+              ),
+              'symbol.graph_identity_index_ms': Math.round(
+                graphInsertionMetrics.identityIndexMs,
+              ),
+              'symbol.graph_fqn_calculation_ms': Math.round(
+                graphInsertionMetrics.fqnCalculationMs,
+              ),
+              'symbol.graph_parent_lookup_ms': Math.round(
+                graphInsertionMetrics.parentLookupMs,
+              ),
+              'symbol.graph_parent_lookup_count':
+                graphInsertionMetrics.parentLookupCount,
+              'symbol.graph_parent_id_hit_count':
+                graphInsertionMetrics.parentIdHitCount,
+              'symbol.graph_parent_name_fallback_count':
+                graphInsertionMetrics.parentNameFallbackCount,
+              'symbol.graph_parent_name_fallback_hit_count':
+                graphInsertionMetrics.parentNameFallbackHitCount,
+              'symbol.graph_fqn_index_ms': Math.round(
+                graphInsertionMetrics.fqnIndexMs,
+              ),
+              'symbol.graph_name_index_ms': Math.round(
+                graphInsertionMetrics.nameIndexMs,
+              ),
+              'symbol.graph_file_index_ms': Math.round(
+                graphInsertionMetrics.fileIndexMs,
+              ),
+              'symbol.graph_lookup_cache_clear_ms': Math.round(
+                graphInsertionMetrics.lookupCacheClearMs,
+              ),
+              'symbol.graph_deferred_queue_check_ms': Math.round(
+                graphInsertionMetrics.deferredQueueCheckMs,
+              ),
+            });
+            return {
+              symbolNamesAdded: namesAdded,
+              yieldsPerformed: yieldCount,
+              superseded: false,
+            };
+          }),
+        );
+
+      if (superseded) {
+        self.logger.debug(
+          () =>
+            `[addSymbolTable] Stopped superseded bulk ingestion for ${normalizedUri}`,
+        );
+        return;
+      }
 
       const addDuration = Date.now() - addStartTime;
       if (addDuration > 50 || yieldsPerformed > 0) {
