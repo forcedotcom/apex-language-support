@@ -191,6 +191,7 @@ export const VariableResolutionValidator: Validator = {
 
       // Combine regular field accesses with extracted ones from chains
       const fieldAccesses = uniqueReferencesByLocation([
+        ...extractedFieldAccesses,
         ...allReferences
           .filter((ref) => ref.context === ReferenceContext.FIELD_ACCESS)
           .filter(
@@ -201,7 +202,6 @@ export const VariableResolutionValidator: Validator = {
                   referencesStartAtSameLocation(writeRef, ref),
               ),
           ),
-        ...extractedFieldAccesses,
       ]);
 
       // Get all symbols from the table

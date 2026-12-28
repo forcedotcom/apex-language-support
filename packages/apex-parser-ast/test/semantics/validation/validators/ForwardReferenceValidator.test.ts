@@ -17,6 +17,8 @@ import {
   runValidator,
   createValidationOptions,
 } from './helpers/validation-test-helpers';
+import { ReferenceContext } from '../../../../src/types/symbolReference';
+import { SymbolKind } from '../../../../src/types/symbol';
 
 describe('ForwardReferenceValidator', () => {
   let symbolManager: ApexSymbolManager;
@@ -95,5 +97,42 @@ describe('ForwardReferenceValidator', () => {
     expect(error.code).toBe(ErrorCodes.ILLEGAL_FORWARD_REFERENCE);
     const errorMessage = getMessage(error);
     expect(errorMessage).toContain('Illegal forward reference');
+  });
+
+  it('does not treat a declaration type token as a forward variable use', async () => {
+    const symbolTable = await compileFixtureForValidator(
+      'DeclaredBeforeUse.cls',
+    );
+    const declarationType = symbolTable
+      .getAllReferences()
+      .find(
+        (reference) => reference.context === ReferenceContext.TYPE_DECLARATION,
+      );
+    const variable = symbolTable
+      .getAllSymbols()
+      .find((symbol) => symbol.kind === SymbolKind.Variable);
+
+    expect(declarationType).toBeDefined();
+    expect(variable).toBeDefined();
+
+    // Simulate a later resolver incorrectly binding a type token to a
+    // case-insensitively matching local. The parser-owned context remains
+    // authoritative: a type declaration cannot be a lexical variable use.
+    declarationType!.resolvedSymbolId = variable!.id;
+
+    const result = await runValidator(
+      ForwardReferenceValidator.validate(
+        symbolTable,
+        createValidationOptions(symbolManager, {
+          tier: ValidationTier.IMMEDIATE,
+          allowArtifactLoading: false,
+        }),
+      ),
+      symbolManager,
+    );
+
+    expect(result.errors).not.toContainEqual(
+      expect.objectContaining({ code: ErrorCodes.ILLEGAL_FORWARD_REFERENCE }),
+    );
   });
 });

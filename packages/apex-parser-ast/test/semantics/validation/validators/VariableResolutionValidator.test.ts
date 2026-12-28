@@ -50,6 +50,50 @@ describe('VariableResolutionValidator', () => {
   });
 
   describe('TIER 2: Qualified field access type resolution', () => {
+    it('prefers the structured field chain over its compatibility reference', async () => {
+      const sourceCode = `
+        public class TestClass {
+          Integer value;
+          Integer read(TestClass receiver) {
+            return receiver.value;
+          }
+        }
+      `;
+      const { symbolTable, options } = await compileSourceLayeredWithOptions(
+        sourceCode,
+        'file:///test/TestClass.cls',
+        symbolManager,
+        compilerService,
+        {
+          tier: ValidationTier.THOROUGH,
+          allowArtifactLoading: false,
+        },
+      );
+
+      await Effect.runPromise(
+        symbolManager.resolveCrossFileReferencesForFile(
+          symbolTable.getFileUri() || '',
+        ),
+      );
+
+      const result = await runValidator(
+        VariableResolutionValidator.validate(symbolTable, options),
+        symbolManager,
+      );
+
+      expect(
+        result.warnings.filter(
+          (warning) =>
+            warning.code === ErrorCodes.FIELD_ACCESS_RECEIVER_UNRESOLVED,
+        ),
+      ).toEqual([]);
+      expect(
+        result.errors.filter(
+          (error) => error.code === ErrorCodes.FIELD_DOES_NOT_EXIST,
+        ),
+      ).toEqual([]);
+    });
+
     it('resolves field access through native sObject children', async () => {
       const ownerUri = ownerUriForSObject('Property__c');
       const propertyTable = composeSObjectSymbolTable(

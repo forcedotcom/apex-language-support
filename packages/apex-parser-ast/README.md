@@ -356,6 +356,27 @@ for (const r of results) {
 }
 ```
 
+### Background Symbol Processing
+
+`ApexSymbolProcessingManager` provides queued symbol-table processing after its
+async `initialize()` completes. `processSymbolTable()` always returns a
+`Promise<string>`. Before initialization, it uses the `sync_fallback` path,
+but still awaits `addSymbolTableAsync()` so the returned promise resolves only
+after the table is registered. After initialization, the resolved task ID
+represents queued background work; use `getTaskStatus()` before depending on
+that table's graph state.
+
+```typescript
+import { ApexSymbolProcessingManager } from '@salesforce/apex-lsp-parser-ast';
+
+const processingManager = ApexSymbolProcessingManager.getInstance();
+await processingManager.initialize();
+const taskId = await processingManager.processSymbolTable(
+  symbolTable,
+  'file:///workspace/MyClass.cls',
+);
+```
+
 ## Reference System
 
 The package provides **comprehensive reference capture** with 95%+ coverage of all identifier usage in Apex code. The system separates reference collection from resolution, enabling flexible, reusable reference handling across different symbol collection strategies.
