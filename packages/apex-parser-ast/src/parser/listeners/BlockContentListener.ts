@@ -83,6 +83,7 @@ import {
   isDotExpressionContext,
   isContextType,
 } from '../../utils/contextTypeGuards';
+import { collectReceiverMemberAccesses } from '../utils/collectReceiverMemberAccesses';
 import { extractHeadIdentifierUsages } from '../utils/extractHeadIdentifierUsages';
 import { HierarchicalReferenceResolver } from '../../types/hierarchicalReference';
 import { inTypeSymbolGroup, isBlockSymbol } from '../../utils/symbolNarrowing';
@@ -809,6 +810,22 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
                     'read',
                   );
                 this.symbolTable.addTypeReference(objRef);
+              }
+              // Members nested in a non-id-chain receiver (cast / parens /
+              // index) each get a reference at their own token (PR #915
+              // review C1).
+              for (const nested of collectReceiverMemberAccesses(
+                objectExpr,
+                (c) => this.getLocationForReference(c),
+              )) {
+                this.symbolTable.addTypeReference(
+                  SymbolReferenceFactory.createFieldAccessReference(
+                    nested.name,
+                    nested.location,
+                    nested.headName,
+                    parentContext,
+                  ),
+                );
               }
               const objectName = objectIdentifiers[0];
               if (!objectName) return;

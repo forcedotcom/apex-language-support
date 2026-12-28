@@ -123,6 +123,25 @@ describe('renameLocal: read receivers, member names, and safety gates (W-2537114
     );
   });
 
+  it('renames a local used as the head of a dotted-then-indexed receiver (`h.items[0]`)', async () => {
+    const source = [
+      'public class Recv {',
+      '  public class Item { public Integer cnt; }',
+      '  public class Holder { public List<Item> items; }',
+      '  void go(Holder h) {',
+      '    h.items[0] = null;',
+      '    Object x = h.items[0];',
+      '    Integer y = h.items[0].cnt;',
+      '  }',
+      '}',
+    ].join('\n');
+    const result = await run(source, 3, 17, 'box');
+    expect(result.error).toBeUndefined();
+    expect(apply(source, result.changes[uri])).toBe(
+      source.replace(/\bh\b/g, 'box'),
+    );
+  });
+
   it('declines with an explanation when the file has a syntax error', async () => {
     const source = [
       'public class Recv {',

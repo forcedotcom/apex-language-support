@@ -95,4 +95,30 @@ describe('field rename: receivers (W-25371142)', () => {
       );
     });
   });
+
+  // PR #915 review C1: a member nested in a cast/paren-wrapped assignment-LHS
+  // receiver used to have no reference at all, so the rename silently left it.
+  describe('member nested in a cast-wrapped assignment LHS', () => {
+    const source = [
+      'public class Recv {',
+      '  public class Wrapper { public Integer count; }',
+      '  public Object payload;',
+      '  public void go(Recv a) {',
+      '    ((Wrapper) a.payload).count = 5;',
+      '  }',
+      '}',
+    ].join('\n');
+
+    it('never renames the declaration while leaving the nested use behind', async () => {
+      const result = await rename(source, 'payload', 0, 'body');
+      if (result.error) {
+        // Declining is safe.
+        expect(result.changes).toBeUndefined();
+        return;
+      }
+      expect(apply(source, result.changes[uri])).toBe(
+        source.replace(/\bpayload\b/g, 'body'),
+      );
+    });
+  });
 });

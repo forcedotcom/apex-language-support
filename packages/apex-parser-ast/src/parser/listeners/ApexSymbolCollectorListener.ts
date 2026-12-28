@@ -148,6 +148,7 @@ import {
 } from '../../semantics/modifiers/index';
 import { IdentifierValidator } from '../../semantics/validation/IdentifierValidator';
 import { doesSignatureMatch } from '../../semantics/validation/utils/methodSignatureUtils';
+import { collectReceiverMemberAccesses } from '../utils/collectReceiverMemberAccesses';
 import {
   extractHeadIdentifierUsages,
   type HeadIdentifierUsage,
@@ -4288,6 +4289,22 @@ export class ApexSymbolCollectorListener
               };
               this.symbolTable.addTypeReference(objRef);
             }
+            // Members nested in a non-id-chain receiver (cast / parens / index):
+            // report each at its own token so rename and find-references see it
+            // (PR #915 review C1).
+            for (const nested of collectReceiverMemberAccesses(
+              objectExpr,
+              (c) => this.getLocationForReference(c),
+            )) {
+              this.symbolTable.addTypeReference(
+                SymbolReferenceFactory.createFieldAccessReference(
+                  nested.name,
+                  nested.location,
+                  nested.headName,
+                  parentContext,
+                ),
+              );
+            }
             const objectName = objectIdentifiers[0];
             if (!objectName) return;
             // field write/readwrite
@@ -4495,7 +4512,16 @@ export class ApexSymbolCollectorListener
         index,
         { name: identifier, location: ownLocation },
       ] of identifiers.entries()) {
-        const receiverRange = indexedAccess?.receiverRange;
+        // `receiverRange` spans the WHOLE receiver expression, which is only the
+        // head token when the receiver is a bare identifier. For `h.items[0]` it
+        // covers "h.items", so keep the head's own token instead (PR #915
+        // review C2).
+        const receiverRange = isContextType(
+          arrayExpression,
+          PrimaryExpressionContext,
+        )
+          ? indexedAccess?.receiverRange
+          : undefined;
         const location =
           index === 0 && receiverRange
             ? { symbolRange: receiverRange, identifierRange: receiverRange }
@@ -4622,6 +4648,7 @@ export class ApexSymbolCollectorListener
               baseLocation,
               parentContext,
               preciseLocations.length > 1 ? preciseLocations : undefined,
+              { typePosition: true }, // catch type: a pure type position
             );
             this.symbolTable.addTypeReference(classRef);
           }
@@ -5223,11 +5250,8 @@ export class ApexSymbolCollectorListener
         typeNames.length > 1
           ? this.getPreciseLocationsForDottedType(typeNames)
           : undefined,
+        { typePosition: true }, // `Outer.Inner.class`: every segment is a type
       );
-      // `Outer.Inner.class`: every segment is a type position.
-      for (const node of classRef.chainNodes ?? []) {
-        node.semanticContext = { ...node.semanticContext, typePosition: true };
-      }
       this.symbolTable.addTypeReference(classRef);
     } catch (e) {
       this.logger.warn(() => `Error capturing typeRefPrimary: ${e}`);

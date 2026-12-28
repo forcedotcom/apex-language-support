@@ -1493,6 +1493,7 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
                 baseLocation,
                 parentContext,
                 preciseLocations.length > 1 ? preciseLocations : undefined,
+                { typePosition: true }, // catch type: a pure type position
               );
               this.symbolTable.addTypeReference(classRef);
             }
@@ -1590,6 +1591,8 @@ export class ApexReferenceCollectorListener extends BaseApexParserListener<Symbo
           typeName,
           location,
           this.getCurrentMethodName(),
+          undefined,
+          { typePosition: true }, // `X.class`: a pure type position
         );
         this.symbolTable.addTypeReference(reference);
       }

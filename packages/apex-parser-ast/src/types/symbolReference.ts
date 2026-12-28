@@ -125,7 +125,8 @@ export type SymbolReferenceSemanticContext = {
   coLocatedReceiver?: boolean;
   /**
    * Set on every node of a dotted chain that was built from a TYPE position
-   * (field/local/parameter/return type, supertype, for-each variable type).
+   * (field/local/parameter/return type, supertype, for-each variable type,
+   * `new` creator, catch type, `X.class` literal).
    * Such a node can only be a type or namespace segment — never a member or
    * variable — so rename can treat it as certain instead of a deferred
    * "head" (W-25371142).
@@ -699,6 +700,9 @@ export class SymbolReferenceFactory {
           {
             // resolvedSymbolId set during second-pass resolution
             parentContext,
+            // Every caller is a `new` creator: each segment is a type or
+            // namespace name, never a variable or member (PR #915 review C3).
+            semanticContext: { typePosition: true },
           },
         );
 
@@ -758,6 +762,7 @@ export class SymbolReferenceFactory {
     location: SymbolLocation,
     parentContext?: string,
     preciseLocations?: SymbolLocation[],
+    options?: { typePosition?: boolean },
   ): SymbolReference {
     // Check if this is a dotted type name that needs chain resolution
     if (className.includes('.')) {
@@ -785,6 +790,12 @@ export class SymbolReferenceFactory {
           {
             // resolvedSymbolId set during second-pass resolution
             parentContext,
+            // Only callers that name a pure TYPE position opt in (catch type,
+            // `X.class`). Expression qualifiers must stay deferred heads: the
+            // head may be a variable or an inherited member (PR #915 review C3).
+            ...(options?.typePosition
+              ? { semanticContext: { typePosition: true } }
+              : {}),
           },
         );
 

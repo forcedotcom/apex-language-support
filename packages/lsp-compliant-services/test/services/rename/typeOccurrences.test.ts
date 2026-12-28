@@ -630,3 +630,48 @@ describe('scanTypeOccurrences qualified type positions (W-25371142 gap #3)', () 
     expect(starts(r.edits)).toEqual(['2:2', '3:2', '3:16']);
   });
 });
+
+describe('scanTypeOccurrences constructor and catch qualifiers (PR #915 review C3)', () => {
+  const topLevel = (src: string) =>
+    scanTypeOccurrences(parse(src), tokensOf(src), 'Outer');
+  const nested = (src: string) =>
+    scanTypeOccurrences(parse(src), tokensOf(src), 'Inner', {
+      outerName: 'Outer',
+      isDeclaringFile: false,
+    });
+
+  it('treats the `Outer` qualifier of `new Outer.Inner()` as a certain edit', () => {
+    const src = 'public class U {\n  Object o = new Outer.Inner();\n}';
+    const r = topLevel(src);
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.edits)).toEqual(['2:17']);
+  });
+
+  it('treats the `Outer` qualifier of `catch (Outer.MyEx e)` as a certain edit', () => {
+    const src =
+      'public class U {\n  void m() {\n    try {} catch (Outer.MyEx e) {}\n  }\n}';
+    const r = topLevel(src);
+    expect(r.unsafe).toEqual([]);
+    expect(r.deferredHeads).toEqual([]);
+    expect(starts(r.edits)).toEqual(['3:18']);
+  });
+
+  it('keeps `new Outer.Inner()` an edit for a nested rename of `Inner`', () => {
+    const r = nested('public class U {\n  Object o = new Outer.Inner();\n}');
+    expect(r.unsafe).toEqual([]);
+    expect(starts(r.edits)).toEqual(['2:23']);
+  });
+
+  // Soundness boundary: in an EXPRESSION chain the head may be a variable or an
+  // inherited field, so it must stay a deferred head (never a certain edit).
+  it.each([
+    'Object o = Outer.Inner.go();',
+    'Object o = Outer.CONSTANT;',
+    'Object o = Outer.Color.RED;',
+  ])('keeps the `Outer` head of `%s` deferred', (stmt) => {
+    const r = topLevel(`public class U {\n  void m() {\n    ${stmt}\n  }\n}`);
+    expect(r.edits).toEqual([]);
+    expect(starts(r.deferredHeads)).toEqual(['3:15']);
+  });
+});
