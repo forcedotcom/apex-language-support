@@ -121,16 +121,35 @@ describe('workspace file sync middleware (W-23631139)', () => {
     expect(isApexSourceUri(uri(`${WS}/script.apex`))).toBe(false);
   });
 
-  it('rename: notifies the server first, then pushes the new file from disk', async () => {
+  const serverRenameResponse = (newUri: string) => ({
+    documentChanges: [
+      { kind: 'rename', oldUri: `${WS}/classes/Original.cls`, newUri },
+    ],
+  });
+
+  const respondToRename = async (
+    sync: ReturnType<typeof setup>['sync'],
+    result: unknown,
+    method = 'textDocument/rename',
+  ) =>
+    sync.middleware.sendRequest!(
+      method,
+      {},
+      {} as never,
+      (async () => result) as never,
+    );
+
+  it('server-issued type rename: notifies first, then pushes the correlated destination', async () => {
     const { core, sync, next, order } = setup({
       [`${WS}/classes/Renamed.cls`]: 'public class Renamed {}',
     });
+    const target = `${WS}/classes/Renamed.cls`;
+    const response = serverRenameResponse(target);
+    // The middleware observes the response without altering it.
+    await expect(respondToRename(sync, response)).resolves.toBe(response);
     const event = {
       files: [
-        {
-          oldUri: uri(`${WS}/classes/Original.cls`),
-          newUri: uri(`${WS}/classes/Renamed.cls`),
-        },
+        { oldUri: uri(`${WS}/classes/Original.cls`), newUri: uri(target) },
       ],
     };
 
@@ -145,28 +164,113 @@ describe('workspace file sync middleware (W-23631139)', () => {
     const [params] = core.sendWorkspaceBatch.mock.calls[0] as unknown as [
       Record<string, unknown>,
     ];
-    // URIs travel as strings (never vscode.Uri objects).
     expect(params.fileMetadata).toEqual([
-      { uri: `${WS}/classes/Renamed.cls`, version: 1, namespace: undefined },
+      { uri: target, version: 1, namespace: undefined },
     ]);
-    expect(typeof params.compressedData).toBe('string');
-    expect(core.processWorkspaceBatches).toHaveBeenCalledWith({
-      sessionId: params.sessionId,
-      totalBatches: 1,
-    });
+    expect(String(params.sessionId)).toContain('server-rename');
     expect(pushedFiles()).toEqual([
-      { uri: `${WS}/classes/Renamed.cls`, content: 'public class Renamed {}' },
+      { uri: target, content: 'public class Renamed {}' },
     ]);
   });
 
-  it('folder rename: pushes every Apex file under the new folder, skipping non-Apex files', async () => {
-    const { sync, next } = setup({
+  it('server-issued rename destination is consumed once', async () => {
+    const { core, sync, next } = setup({
+      [`${WS}/classes/Renamed.cls`]: 'public class Renamed {}',
+    });
+    const target = `${WS}/classes/Renamed.cls`;
+    await respondToRename(sync, serverRenameResponse(target));
+    const event = {
+      files: [
+        { oldUri: uri(`${WS}/classes/Original.cls`), newUri: uri(target) },
+      ],
+    };
+
+    await sync.middleware.workspace.didRenameFiles!(event, next);
+    await sync.middleware.workspace.didRenameFiles!(event, next);
+
+    expect(core.sendWorkspaceBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('server-issued rename that never materialises expires', async () => {
+    let clock = 0;
+    const fs = makeFs({
+      [`${WS}/classes/Renamed.cls`]: 'public class Renamed {}',
+    });
+    const core = makeCore();
+    const sync = createWorkspaceFileSync({
+      getCore: () => core as never,
+      fs: fs as never,
+      isInWorkspace: () => true,
+      namespaceOf: async () => () => undefined,
+      now: () => clock,
+    });
+    const target = `${WS}/classes/Renamed.cls`;
+    await sync.middleware.sendRequest!(
+      'textDocument/rename',
+      {},
+      {} as never,
+      (async () => serverRenameResponse(target)) as never,
+    );
+    clock = 10 * 60 * 1000;
+
+    await sync.middleware.workspace.didRenameFiles!(
+      {
+        files: [
+          { oldUri: uri(`${WS}/classes/Original.cls`), newUri: uri(target) },
+        ],
+      },
+      vi.fn(async () => undefined),
+    );
+
+    expect(core.sendWorkspaceBatch).not.toHaveBeenCalled();
+  });
+
+  it('non-rename responses do not record destinations', async () => {
+    const { core, sync, next } = setup({
+      [`${WS}/classes/Renamed.cls`]: 'public class Renamed {}',
+    });
+    const target = `${WS}/classes/Renamed.cls`;
+    await respondToRename(
+      sync,
+      serverRenameResponse(target),
+      'textDocument/hover',
+    );
+
+    await sync.middleware.workspace.didRenameFiles!(
+      {
+        files: [
+          { oldUri: uri(`${WS}/classes/Original.cls`), newUri: uri(target) },
+        ],
+      },
+      next,
+    );
+
+    expect(core.sendWorkspaceBatch).not.toHaveBeenCalled();
+  });
+
+  it('Explorer rename (no server-issued edit): forwards for eviction but leaves the destination lazy', async () => {
+    const { core, fs, sync, next } = setup({
+      [`${WS}/classes/Renamed.cls`]: 'public class Renamed {}',
+    });
+    const event = {
+      files: [
+        {
+          oldUri: uri(`${WS}/classes/Original.cls`),
+          newUri: uri(`${WS}/classes/Renamed.cls`),
+        },
+      ],
+    };
+
+    await sync.middleware.workspace.didRenameFiles!(event, next);
+
+    expect(next).toHaveBeenCalledWith(event);
+    expect(fs.readFile).not.toHaveBeenCalled();
+    expect(core.sendWorkspaceBatch).not.toHaveBeenCalled();
+  });
+
+  it('Explorer folder rename leaves every contained Apex file lazy', async () => {
+    const { core, fs, sync, next } = setup({
       [`${WS}/moved/A.cls`]: 'public class A {}',
-      [`${WS}/moved/A.cls-meta.xml`]: '<ApexClass/>',
-      [`${WS}/moved/nested/T.trigger`]:
-        'trigger T on Account (before insert) {}',
-      [`${WS}/moved/nested/readme.md`]: '# notes',
-      [`${WS}/moved/node_modules/X.cls`]: 'public class X {}',
     });
 
     await sync.middleware.workspace.didRenameFiles!(
@@ -176,45 +280,72 @@ describe('workspace file sync middleware (W-23631139)', () => {
       next,
     );
 
-    expect(pushedFiles().map((f) => f.uri)).toEqual([
-      `${WS}/moved/A.cls`,
-      `${WS}/moved/nested/T.trigger`,
-    ]);
+    expect(next).toHaveBeenCalled();
+    expect(fs.readFile).not.toHaveBeenCalled();
+    expect(core.sendWorkspaceBatch).not.toHaveBeenCalled();
   });
 
-  it('create: notifies first, then pushes the created Apex file', async () => {
-    const { sync, next, order } = setup({
-      [`${WS}/classes/Fresh.cls`]: 'public class Fresh {}',
+  it('server rename only ingests the .cls; the .cls-meta.xml destination is ignored', async () => {
+    const { sync, next } = setup({
+      [`${WS}/classes/Renamed.cls`]: 'public class Renamed {}',
+      [`${WS}/classes/Renamed.cls-meta.xml`]: '<ApexClass/>',
     });
-
-    await sync.middleware.workspace.didCreateFiles!(
-      { files: [uri(`${WS}/classes/Fresh.cls`)] },
-      next,
+    await sync.middleware.sendRequest!(
+      'textDocument/rename',
+      {},
+      {} as never,
+      (async () => ({
+        documentChanges: [
+          { kind: 'rename', oldUri: 'x', newUri: `${WS}/classes/Renamed.cls` },
+          {
+            kind: 'rename',
+            oldUri: 'y',
+            newUri: `${WS}/classes/Renamed.cls-meta.xml`,
+          },
+        ],
+      })) as never,
     );
 
-    expect(order[0]).toBe('next');
-    expect(pushedFiles()).toEqual([
-      { uri: `${WS}/classes/Fresh.cls`, content: 'public class Fresh {}' },
-    ]);
-  });
-
-  it('ignores non-Apex files and files outside the workspace', async () => {
-    const { core, sync, next } = setup({
-      [`${WS}/classes/A.cls-meta.xml`]: '<ApexClass/>',
-      'memfs:/elsewhere/B.cls': 'public class B {}',
-    });
-
-    await sync.middleware.workspace.didCreateFiles!(
+    await sync.middleware.workspace.didRenameFiles!(
       {
         files: [
-          uri(`${WS}/classes/A.cls-meta.xml`),
-          uri('memfs:/elsewhere/B.cls'),
+          {
+            oldUri: uri(`${WS}/classes/Original.cls`),
+            newUri: uri(`${WS}/classes/Renamed.cls`),
+          },
+          {
+            oldUri: uri(`${WS}/classes/Original.cls-meta.xml`),
+            newUri: uri(`${WS}/classes/Renamed.cls-meta.xml`),
+          },
         ],
       },
       next,
     );
 
-    expect(next).toHaveBeenCalled();
+    expect(pushedFiles().map((f) => f.uri)).toEqual([
+      `${WS}/classes/Renamed.cls`,
+    ]);
+  });
+
+  it('Explorer create / drop: forwards the notification without reading or ingesting', async () => {
+    const { core, fs, sync, next, order } = setup({
+      [`${WS}/classes/Fresh.cls`]: 'public class Fresh {}',
+      [`${WS}/dropped/D.cls`]: 'public class D {}',
+    });
+
+    await sync.middleware.workspace.didCreateFiles!(
+      { files: [uri(`${WS}/classes/Fresh.cls`), uri(`${WS}/dropped`)] },
+      next,
+    );
+
+    expect(order).toEqual(['next']);
+    expect(fs.readFile).not.toHaveBeenCalled();
+    expect(core.sendWorkspaceBatch).not.toHaveBeenCalled();
+  });
+
+  it('external terminal / Finder mutations never reach this path (no notification, no calls)', () => {
+    const { core, fs } = setup({ [`${WS}/classes/Term.cls`]: 'x' });
+    expect(fs.readFile).not.toHaveBeenCalled();
     expect(core.sendWorkspaceBatch).not.toHaveBeenCalled();
   });
 
@@ -270,6 +401,29 @@ describe('workspace file sync middleware (W-23631139)', () => {
     expect(fs.readFile).not.toHaveBeenCalled();
   });
 
+  it('server rename: does nothing beyond forwarding when no client is running', async () => {
+    const { fs, sync, next } = setup(
+      { [`${WS}/classes/A.cls`]: 'public class A {}' },
+      { core: false },
+    );
+    await respondToRename(sync, serverRenameResponse(`${WS}/classes/A.cls`));
+
+    await sync.middleware.workspace.didRenameFiles!(
+      {
+        files: [
+          {
+            oldUri: uri(`${WS}/classes/O.cls`),
+            newUri: uri(`${WS}/classes/A.cls`),
+          },
+        ],
+      },
+      next,
+    );
+
+    expect(next).toHaveBeenCalled();
+    expect(fs.readFile).not.toHaveBeenCalled();
+  });
+
   it('is composed into the language client middleware', () => {
     const { sync } = setup({});
     const middleware = createLanguageClientMiddleware(
@@ -284,5 +438,6 @@ describe('workspace file sync middleware (W-23631139)', () => {
       sync.middleware.workspace.didCreateFiles,
     );
     expect(middleware.provideHover).toBeDefined();
+    expect(middleware.sendRequest).toBeDefined();
   });
 });

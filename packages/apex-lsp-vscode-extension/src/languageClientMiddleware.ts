@@ -16,13 +16,22 @@ import type { WorkspaceFileSyncMiddleware } from './workspaceFileSync';
 export const createLanguageClientMiddleware = (
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
   workspaceFileSync?: WorkspaceFileSyncMiddleware,
-): NonNullable<LanguageClientOptions['middleware']> => ({
-  ...createCodeLensMiddleware(codeLensCallbacks),
-  ...createHoverMiddleware(),
-  ...createHoverRequestLoggingMiddleware(),
-  // W-23631139: push renamed / created / closed Apex files' on-disk text.
-  ...workspaceFileSync,
-});
+): NonNullable<LanguageClientOptions['middleware']> => {
+  const hoverLogging = createHoverRequestLoggingMiddleware();
+  return {
+    ...createCodeLensMiddleware(codeLensCallbacks),
+    ...createHoverMiddleware(),
+    // W-23631139 / W-25444931: ingest server-issued rename destinations only.
+    ...workspaceFileSync,
+    // Both layers wrap sendRequest; chain them rather than letting one win.
+    sendRequest: (type, params, token, next) =>
+      hoverLogging.sendRequest!(type, params, token, (t, p, k) =>
+        workspaceFileSync?.sendRequest
+          ? workspaceFileSync.sendRequest(t, p, k, next)
+          : next(t, p, k),
+      ),
+  };
+};
 
 const createCodeLensMiddleware = (
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
