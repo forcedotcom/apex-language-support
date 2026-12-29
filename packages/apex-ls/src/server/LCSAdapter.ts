@@ -1565,7 +1565,7 @@ export class LCSAdapter {
       );
     } else {
       this.logger.debug(
-        '⚠️ Development mode endpoints not registered (production mode)',
+        '⚠️ apex/queueState handler not registered (production mode)',
       );
     }
 

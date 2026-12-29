@@ -52,6 +52,8 @@ describe('GraphDataProcessingService', () => {
     });
 
     expect(response.data.nodes.length).toBeGreaterThan(1_000);
+    expect(response.diagnostics).toBeUndefined();
+    expect(response.diagnosticCorrelations).toBeUndefined();
     expect(() => JSON.stringify(response)).not.toThrow();
   });
 

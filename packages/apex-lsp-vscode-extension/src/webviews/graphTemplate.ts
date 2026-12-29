@@ -277,8 +277,6 @@ export function getGraphWebviewContent(
                 <a href="#" id="layout-random-btn" class="layout-option">Random</a>
                 <div class="dropdown-divider"></div>
                 <a href="#" id="restart-simulation-btn">Restart Layout</a>
-                <div class="dropdown-divider"></div>
-                <a href="#" id="diagnostic-highlight-toggle">Toggle Diagnostic Highlight</a>
               </div>
             </div>
           </div>
