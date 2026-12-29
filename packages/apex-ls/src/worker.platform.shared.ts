@@ -3829,6 +3829,27 @@ const interactiveCompileSnapshotKey = (
   content: string,
 ) => `${version}:${sessionEpoch ?? '-'}:${textFingerprint(content)}`;
 
+/**
+ * A lifecycle compile from an ended editor session must not commit text the
+ * owner no longer stores. A close keeps a workspace document's stored text, so
+ * when the stored snapshot is still exactly this request's version and text,
+ * compiling it only brings the table in line with that text. Blocking it would
+ * leave the kept document without a matching table (and find-references
+ * reporting it pending) whenever the close lands before the compile commits.
+ */
+const isSessionBlockedCompile = (
+  req: { uri: string; version: number; content: string; sessionEpoch?: number },
+  currentDocument: { version: number; getText(): string } | null | undefined,
+): boolean =>
+  DocumentLifecycleState.getInstance().isStaleSessionEpoch(
+    req.uri,
+    req.sessionEpoch,
+  ) &&
+  !(
+    currentDocument?.version === req.version &&
+    currentDocument.getText() === req.content
+  );
+
 // ---------------------------------------------------------------------------
 // Handlers — one per _tag in AllWorkerRequests
 // ---------------------------------------------------------------------------
@@ -5772,14 +5793,10 @@ export const workerHandlers = {
           // because a newer notification can still arrive while this compiles.
           const services = yield* ensureDataOwnerServices;
           const storage = services.storageManager.getStorage();
-          const staleSession =
-            DocumentLifecycleState.getInstance().isStaleSessionEpoch(
-              req.uri,
-              req.sessionEpoch,
-            );
           const currentDocument = yield* Effect.promise(() =>
             storage.getDocument(req.uri),
           );
+          const staleSession = isSessionBlockedCompile(req, currentDocument);
           if (
             staleSession ||
             !currentDocument ||
@@ -5891,11 +5908,10 @@ export const workerHandlers = {
                 storage.getDocument(req.uri),
               );
               const contentMatches = currentDocument?.getText() === req.content;
-              const staleSession =
-                DocumentLifecycleState.getInstance().isStaleSessionEpoch(
-                  req.uri,
-                  req.sessionEpoch,
-                );
+              const staleSession = isSessionBlockedCompile(
+                req,
+                currentDocument,
+              );
               if (
                 staleSession ||
                 !currentDocument ||

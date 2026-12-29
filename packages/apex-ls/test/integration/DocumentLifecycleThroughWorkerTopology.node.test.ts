@@ -447,6 +447,26 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
       .toContain('betaNew');
   }, 60_000);
 
+  it('compiles the stored text of a document closed before its open compile committed', async () => {
+    // The open compile runs after storage is acknowledged, so a quick close
+    // can land first. The kept workspace text must still get a matching
+    // table; otherwise find-references reports the file pending forever.
+    const uri = 'file:///lifecycle/QuickClose.cls';
+    const src = 'public class QuickClose { public Integer epsilonKept; }';
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, src)) as never,
+    );
+    await closeLikeTheServer(uri);
+
+    expect(await storedContent(uri, 'QuickClose')).toBe(src);
+    await expect
+      .poll(async () =>
+        (await tableOf(uri))?.symbols.map((symbol) => symbol.name),
+      )
+      .toContain('epsilonKept');
+  }, 60_000);
+
   it('recompiles same-version different content within one editor session', async () => {
     // No close in between, so the session epoch is unchanged: only the text
     // identity distinguishes the second snapshot from the completed first one.
@@ -539,6 +559,7 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
       withDocumentSessionEpoch(docEvent(uri, 2, unsaved)) as never,
     );
     const edited = await occurrenceLines(uri, 'compute');
+    expect(edited.incompleteCount).toBe(0);
     expect(edited.lines).toHaveLength(1);
 
     await closeLikeTheServer(uri);
@@ -551,11 +572,12 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     expect(table?.metadata.documentVersion).toBe(1);
     // ...and find-references must read the disk ranges.
     const after = await occurrenceLines(uri, 'compute');
+    expect(after.incompleteCount).toBe(0);
     expect(after.lines).toHaveLength(1);
     expect(after.lines[0]).toBeLessThan(edited.lines[0]!);
   }, 60_000);
 
-  it('a saved file ingested at v1 after close returns its current call site', async () => {
+  it('a saved file ingested at v1 after close returns its current call site and is complete, not pending', async () => {
     const uri = 'file:///lifecycle/RefSaved.cls';
     const original = callerSource(2).replace('RefReset', 'RefSaved');
     const saved = callerSource(5).replace('RefReset', 'RefSaved');
@@ -575,6 +597,7 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     await ingestFromDisk(uri, saved, 'ref-saved-session');
 
     const after = await occurrenceLines(uri, 'compute');
+    expect(after.incompleteCount).toBe(0);
     expect(after.lines).toHaveLength(1);
     // The call sits on line 5 of the saved text (line 2 of the original).
     expect(after.lines[0]).toBeGreaterThan(3);
@@ -610,6 +633,7 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     });
     expect(fresh.compiledCount).toBe(1);
     const after = await occurrenceLines(uri, 'compute');
+    expect(after.incompleteCount).toBe(0);
     expect(after.lines[0]).toBeGreaterThan(3);
   }, 60_000);
 
