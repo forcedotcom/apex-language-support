@@ -26,7 +26,6 @@ import {
 } from '@salesforce/apex-lsp-compliant-services';
 import type {
   FindMissingArtifactParams,
-  DocumentSemanticStateParams,
   LoggerInterface,
   MissingArtifactPayload,
 } from '@salesforce/apex-lsp-shared';
@@ -48,10 +47,6 @@ export interface PrimaryAssistanceHandlerDeps {
   ) => Promise<void>;
   /** Request a debounced pull-diagnostic refresh after an accepted graph write. */
   readonly signalDiagnosticRefresh?: () => Promise<void>;
-  /** Relay a server-owned document semantic state to the client. */
-  readonly publishDocumentSemanticState?: (
-    params: DocumentSemanticStateParams,
-  ) => void;
 }
 
 /**
@@ -77,7 +72,6 @@ export const createPrimaryAssistanceHandler = (
     getResourceLoaderProxy,
     installSObjectArtifacts,
     signalDiagnosticRefresh,
-    publishDocumentSemanticState,
   } = deps;
   return async (method, params) => {
     if (method === 'apex/findMissingArtifact') {
@@ -116,10 +110,6 @@ export const createPrimaryAssistanceHandler = (
           getDiagnosticRefreshService().signalEnrichmentComplete(),
         );
       }
-      return undefined;
-    }
-    if (method === 'coordinator:PublishDocumentSemanticState') {
-      publishDocumentSemanticState?.(params as DocumentSemanticStateParams);
       return undefined;
     }
     if (method === 'resourceLoader:resolveClass') {

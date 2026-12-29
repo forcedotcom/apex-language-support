@@ -176,7 +176,6 @@ import {
   type DOQueues,
   type ReadinessLatch,
 } from './worker/dataOwnerQueue.ts';
-import { documentSemanticLifecycleStage } from './worker/documentSemanticState.ts';
 import { collectOccurrencesWithReadiness } from './worker/referenceOccurrenceReadiness.ts';
 import {
   completionResultForWire,
@@ -3805,32 +3804,14 @@ const requestHandlers = {
           req.textDocument.uri,
         );
         const diagnosticState = documentState?.diagnosticState;
-        const lifecycleStage = documentSemanticLifecycleStage(diagnosticState);
         yield* Effect.annotateCurrentSpan({
           'diagnostic.item_count': result.length,
-          'diagnostic.lifecycle_stage': lifecycleStage,
+          'diagnostic.completeness': diagnosticState?.completeness ?? 'unknown',
           'diagnostic.outstanding_prerequisite_count':
             diagnosticState?.outstandingPrerequisites?.length ?? 0,
           'diagnostic.deferred_validator_count':
             diagnosticState?.deferredValidatorNames?.length ?? 0,
         });
-        yield* Effect.tryPromise({
-          try: () =>
-            requestCoordinatorAssistancePromiseShared(
-              'coordinator:PublishDocumentSemanticState',
-              {
-                uri: req.textDocument.uri,
-                documentVersion: version,
-                lifecycleStage,
-                detailLevel,
-                currentness: 'current',
-                unresolvedPrerequisites:
-                  diagnosticState?.outstandingPrerequisites ?? [],
-              },
-              false,
-            ),
-          catch: () => undefined,
-        }).pipe(Effect.ignore);
 
         // Worker request scopes close as soon as their response is serialized.
         // Detach this follow-up so returning parser diagnostics cannot interrupt
@@ -5906,27 +5887,6 @@ export const workerHandlers = {
                 outcome: 'skipped-already-current',
               })),
             });
-            yield* Effect.withSpan('interactive.compile.publishSemanticState')(
-              Effect.tryPromise({
-                try: () =>
-                  requestCoordinatorAssistancePromiseShared(
-                    'coordinator:PublishDocumentSemanticState',
-                    {
-                      uri: req.uri,
-                      documentVersion: req.version,
-                      lifecycleStage: 'parser-current',
-                      detailLevel:
-                        existingDetailLevel ??
-                        snapshot?.detailLevel ??
-                        requestedDetailLevel,
-                      currentness: 'current',
-                      unresolvedPrerequisites: ['symbol-enrichment'],
-                    },
-                    false,
-                  ),
-                catch: () => undefined,
-              }).pipe(Effect.ignore),
-            );
             return { compiledCount: 0, elapsedMs: Date.now() - startTime };
           }
 
@@ -6056,26 +6016,6 @@ export const workerHandlers = {
                   });
                   resolveReadiness(req.uri, req.version);
                 }),
-              );
-              yield* Effect.withSpan(
-                'interactive.compile.publishSemanticState',
-              )(
-                Effect.tryPromise({
-                  try: () =>
-                    requestCoordinatorAssistancePromiseShared(
-                      'coordinator:PublishDocumentSemanticState',
-                      {
-                        uri: req.uri,
-                        documentVersion: req.version,
-                        lifecycleStage: 'parser-current',
-                        detailLevel: requestedDetailLevel,
-                        currentness: 'current',
-                        unresolvedPrerequisites: ['symbol-enrichment'],
-                      },
-                      false,
-                    ),
-                  catch: () => undefined,
-                }).pipe(Effect.ignore),
               );
               yield* Effect.annotateCurrentSpan({
                 'interactive.compile_outcome': 'compiled',

@@ -71,7 +71,6 @@ import {
   type WorkspaceLoadReason,
   type LspSpanAttributes,
   type GraphDataParams,
-  type DocumentSemanticStateParams,
   APEX_DEBUGGER_COMMANDS,
   APEX_LANGUAGE_SERVER_COMMANDS,
   getEvictableUriScheme,
@@ -508,15 +507,6 @@ export class LCSAdapter {
           `Processing textDocument/didOpen for: ${open.document.uri} ` +
           `(version: ${open.document.version}, language: ${open.document.languageId})`,
       );
-      // Wrap dispatch in span - dispatchProcessOnOpenDocument now returns a promise
-      this.publishDocumentSemanticState({
-        uri: open.document.uri,
-        documentVersion: open.document.version,
-        lifecycleStage: 'compiling',
-        detailLevel: 'public-api',
-        currentness: 'current',
-        unresolvedPrerequisites: [],
-      });
       runWithSpan(
         LSP_SPAN_NAMES.DOCUMENT_OPEN,
         () => dispatchProcessOnOpenDocument(open),
@@ -537,15 +527,6 @@ export class LCSAdapter {
     this.documents.onDidChangeContent((change) => {
       // Fire-and-forget: LSP notification, no response expected
       this.logger.debug(() => `Document changed: ${change.document.uri}`);
-      // Wrap dispatch in span - dispatchProcessOnChangeDocument now returns a promise
-      this.publishDocumentSemanticState({
-        uri: change.document.uri,
-        documentVersion: change.document.version,
-        lifecycleStage: 'compiling',
-        detailLevel: 'public-api',
-        currentness: 'current',
-        unresolvedPrerequisites: [],
-      });
       runWithSpan(
         LSP_SPAN_NAMES.DOCUMENT_CHANGE,
         () => dispatchProcessOnChangeDocument(change),
@@ -600,18 +581,6 @@ export class LCSAdapter {
         // Fire-and-forget: swallow errors to avoid unhandled rejection
       });
     });
-  }
-
-  private publishDocumentSemanticState(
-    params: DocumentSemanticStateParams,
-  ): void {
-    const configuration = LSPConfigurationManager.getInstance();
-    if (
-      configuration.shouldSuppressDefaultAllow('documentSemanticStateProvider')
-    ) {
-      return;
-    }
-    this.connection.sendNotification('apex/documentSemanticState', params);
   }
 
   private async runWithSpanAndRecord<T>(
@@ -3240,8 +3209,6 @@ export class LCSAdapter {
               originUri,
             });
           },
-          publishDocumentSemanticState: (params) =>
-            adapter.publishDocumentSemanticState(params),
         }),
         adapter.logger,
         async (method, params) => dispatcher.queryDataOwner(method, params),

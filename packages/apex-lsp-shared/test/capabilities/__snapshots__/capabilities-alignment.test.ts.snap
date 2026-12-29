@@ -42,9 +42,6 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
     ],
   },
   "experimental": {
-    "documentSemanticStateProvider": {
-      "enabled": true,
-    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "maxCandidatesToOpen": 3,
@@ -186,9 +183,6 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
     ],
   },
   "experimental": {
-    "documentSemanticStateProvider": {
-      "enabled": true,
-    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "maxCandidatesToOpen": 3,
@@ -677,9 +671,6 @@ exports[`Capabilities Alignment Tests > Client Capabilities Configuration > shou
   },
   "production": {
     "experimental": {
-      "documentSemanticStateProvider": {
-        "enabled": true,
-      },
       "findMissingArtifactProvider": {
         "enabled": true,
         "supportedModes": [
@@ -1108,9 +1099,6 @@ exports[`Capabilities Alignment Tests > Client Capabilities Configuration > shou
 exports[`Capabilities Alignment Tests > Client Capabilities Configuration > should have consistent production client capabilities > production-client-capabilities 1`] = `
 {
   "experimental": {
-    "documentSemanticStateProvider": {
-      "enabled": true,
-    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "supportedModes": [
@@ -1538,9 +1526,6 @@ exports[`Capabilities Alignment Tests > Client Capabilities Configuration > shou
 exports[`Capabilities Alignment Tests > Client Capabilities Configuration > should return correct capabilities for production mode > production-client-capabilities-via-function 1`] = `
 {
   "experimental": {
-    "documentSemanticStateProvider": {
-      "enabled": true,
-    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "supportedModes": [
@@ -1726,9 +1711,6 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
   {
     "expectedClient": {
       "experimental": {
-        "documentSemanticStateProvider": {
-          "enabled": true,
-        },
         "findMissingArtifactProvider": {
           "enabled": true,
           "supportedModes": [
@@ -1932,9 +1914,6 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
         ],
       },
       "experimental": {
-        "documentSemanticStateProvider": {
-          "enabled": true,
-        },
         "findMissingArtifactProvider": {
           "enabled": true,
           "maxCandidatesToOpen": 3,
@@ -2328,9 +2307,6 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
         ],
       },
       "experimental": {
-        "documentSemanticStateProvider": {
-          "enabled": true,
-        },
         "findMissingArtifactProvider": {
           "enabled": true,
           "maxCandidatesToOpen": 3,
@@ -2695,9 +2671,6 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
     },
     "production": {
       "experimental": {
-        "documentSemanticStateProvider": {
-          "enabled": true,
-        },
         "findMissingArtifactProvider": {
           "enabled": true,
           "supportedModes": [
@@ -3122,9 +3095,6 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
       },
       "production": {
         "experimental": {
-          "documentSemanticStateProvider": {
-            "enabled": true,
-          },
           "findMissingArtifactProvider": {
             "enabled": true,
             "supportedModes": [
@@ -3346,9 +3316,6 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
           ],
         },
         "experimental": {
-          "documentSemanticStateProvider": {
-            "enabled": true,
-          },
           "findMissingArtifactProvider": {
             "enabled": true,
             "maxCandidatesToOpen": 3,
@@ -3487,9 +3454,6 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
           ],
         },
         "experimental": {
-          "documentSemanticStateProvider": {
-            "enabled": true,
-          },
           "findMissingArtifactProvider": {
             "enabled": true,
             "maxCandidatesToOpen": 3,
@@ -3728,9 +3692,6 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
         ],
       },
       "experimental": {
-        "documentSemanticStateProvider": {
-          "enabled": true,
-        },
         "findMissingArtifactProvider": {
           "enabled": true,
           "maxCandidatesToOpen": 3,
@@ -3869,9 +3830,6 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
         ],
       },
       "experimental": {
-        "documentSemanticStateProvider": {
-          "enabled": true,
-        },
         "findMissingArtifactProvider": {
           "enabled": true,
           "maxCandidatesToOpen": 3,
@@ -4079,9 +4037,6 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
       ],
     },
     "experimental": {
-      "documentSemanticStateProvider": {
-        "enabled": true,
-      },
       "findMissingArtifactProvider": {
         "enabled": true,
         "maxCandidatesToOpen": 3,
@@ -4220,9 +4175,6 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
       ],
     },
     "experimental": {
-      "documentSemanticStateProvider": {
-        "enabled": true,
-      },
       "findMissingArtifactProvider": {
         "enabled": true,
         "maxCandidatesToOpen": 3,
@@ -4462,9 +4414,6 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
     ],
   },
   "experimental": {
-    "documentSemanticStateProvider": {
-      "enabled": true,
-    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "maxCandidatesToOpen": 3,
@@ -4606,9 +4555,6 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
     ],
   },
   "experimental": {
-    "documentSemanticStateProvider": {
-      "enabled": true,
-    },
     "findMissingArtifactProvider": {
       "enabled": true,
       "maxCandidatesToOpen": 3,

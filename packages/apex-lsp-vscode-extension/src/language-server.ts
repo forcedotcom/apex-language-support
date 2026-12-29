@@ -53,8 +53,6 @@ import {
   updateApexServerStatusReady,
   updateApexServerStatusStarting,
   updateApexServerStatusStopped,
-  updateApexDocumentSemanticStatus,
-  clearApexDocumentSemanticStatusState,
 } from './status-bar';
 import {
   detectEnvironment,
@@ -86,17 +84,6 @@ export interface ClientState {
   readonly apexLibResources?: readonly vscode.Disposable[];
   readonly workspaceLoadScope?: Scope.Closeable;
 }
-
-/** Whether the initialized server supports active-file semantic status updates. */
-export const isDocumentSemanticStateSupported = (): boolean => {
-  const experimental =
-    clientState?.rawClient.initializeResult?.capabilities.experimental;
-  return (
-    experimental != null &&
-    typeof experimental === 'object' &&
-    experimental.documentSemanticStateProvider?.enabled === true
-  );
-};
 
 interface StartedClientState extends ClientState {
   readonly serverMode: ServerMode;
@@ -420,9 +407,6 @@ const registerCoreHandlers = async (
     clearIngestionTimeout();
     updateApexServerStatusReady();
   });
-  core.onDocumentSemanticState((state) => {
-    updateApexDocumentSemanticStatus(state);
-  });
 };
 
 export const initializeApexLib = async (
@@ -587,7 +571,6 @@ export const createAndStartClient = async (
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
 ): Promise<void> => {
   if (clientState) return;
-  clearApexDocumentSemanticStatusState();
   setStartingFlag(true);
   updateApexServerStatusStarting();
   try {

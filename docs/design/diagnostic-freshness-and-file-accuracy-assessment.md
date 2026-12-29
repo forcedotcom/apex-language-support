@@ -1,13 +1,12 @@
 # Diagnostic Freshness and File Accuracy Assessment
 
-> **Status (2026-12-14):** Partially implemented. Done: queued-enrichment refresh (W-25023964, `PrerequisiteEnrichmentService.ts`), central invalidation for accepted `UpdateSymbolSubset` write-backs, deferred-reference drains and SObject installs (W-25023963, `WorkerCoordinator.ts` `sendTracedToDataOwner` → `DiagnosticRefreshService.invalidateSemanticDiagnostics`), `diagnosticState` freshness (W-25023968), graph analysis removed from Problems (W-25023967), and the `apex/documentSemanticState` active-file status (Recommendation 6, W-25023965). Not done: invalidation for interactive compile, non-SObject Apex artifact install and validation config changes (the `validation-configuration-change` reason is declared but never emitted). Recommendation 4 is partly covered by the `LSPQueueManager` cold-read gate. For open files it awaits `AwaitSymbolReadiness` at the latest version before pool dispatch, and falls back to the local handler when that fails.
+> **Status (2026-12-29):** Partially implemented. Done: queued-enrichment refresh (W-25023964, `PrerequisiteEnrichmentService.ts`), central invalidation for accepted `UpdateSymbolSubset` write-backs, deferred-reference drains and SObject installs (W-25023963, `WorkerCoordinator.ts` `sendTracedToDataOwner` → `DiagnosticRefreshService.invalidateSemanticDiagnostics`), `diagnosticState` freshness (W-25023968), and graph analysis removed from Problems (W-25023967). W-25499537 removed the non-actionable active-file semantic status; its UI and notification contract are no longer part of the design. Not done: invalidation for interactive compile, non-SObject Apex artifact install and validation config changes (the `validation-configuration-change` reason is declared but never emitted). Recommendation 4 is partly covered by the `LSPQueueManager` cold-read gate. For open files it awaits `AwaitSymbolReadiness` at the latest version before pool dispatch, and falls back to the local handler when that fails.
 
 ## Purpose
 
 Assess how the Apex VS Code extension can:
 
 - keep document diagnostics accurate and low-noise as language-server state changes;
-- communicate how accurate the language server's semantic understanding is for the active file.
 
 The language server intentionally loads and enriches workspace state lazily. That is compatible with accurate diagnostics, but only if a later graph mutation reliably invalidates the diagnostic result produced from the earlier, incomplete state.
 
@@ -249,47 +248,9 @@ Completed: high-impact symbol messages are outside normal document diagnostics a
 
 Circular-dependency messages are also excluded from Problems. Reintroduce either signal only if it becomes an actionable parser- or symbol-backed language problem with a precise range.
 
-### 6. Report active-file semantic accuracy to the extension
-
-Completed in W-25023965: `apex/documentSemanticState` supplies server-owned
-active-document lifecycle updates to a separate extension language-status item.
-The item is created only after initialization confirms
-`capabilities.experimental.documentSemanticStateProvider.enabled === true`.
-It remains distinct from workspace ingestion readiness.
-
-Add a server-to-client notification, for example `apex/documentSemanticState`, for active or open Apex documents. It should report server-owned facts only:
-
-- URI and document version;
-- lifecycle stage;
-- current detail level;
-- currentness;
-- unresolved prerequisite count and category.
-
-Use a separate active-document language-status detail from the existing workspace ingestion state:
-
-| Server state                               | Suggested status                            |
-| ------------------------------------------ | ------------------------------------------- |
-| Compile pending for current source         | `Analyzing current version`                 |
-| Parser complete, semantic work outstanding | `Syntax checked; semantic analysis pending` |
-| Semantic graph current                     | `Semantically current`                      |
-| Dependency or artifact unavailable         | `Analysis incomplete: dependency loading`   |
-| Newer edit superseded work                 | `Analysis stale: newer edit pending`        |
-
-The UI must be observational. It must not infer semantic state from document text.
-Opening or editing the current version can report `compiling`; a save without a
-version change must not replace a settled status with `compiling`.
-
-For each URI, the extension retains the newest server-reported document version
-and ignores a later-arriving notification for an older version. This prevents a
-late lifecycle notification from regressing the active-file status from the
-current document's parser or semantic state to an obsolete one. For the same
-version, it also ignores a lower-progress lifecycle stage. It clears retained
-state when the document closes or the language server restarts, so a reopened
-document or a new server session can begin again at version 1.
-
 ## Test Plan
 
-Add end-to-end tests for the semantic state transition contract, not only unit tests for debounce behavior.
+Add end-to-end tests for diagnostic freshness and enrichment, not only unit tests for debounce behavior.
 
 W-25023966 adds integration coverage for parser-first diagnostics followed by
 an accepted-enrichment refresh and re-pull, rejects a version-N write-back after
@@ -297,9 +258,6 @@ a version-N+1 edit, and verifies refresh/re-pull behavior after shared SObject
 artifact installation, Apex org-artifact compilation, and deferred-reference
 draining. Accepted Apex org artifacts invalidate the workspace graph because
 their affected consumer documents cannot be narrowed at installation time.
-Extension unit coverage also verifies that an older
-`apex/documentSemanticState` notification cannot replace the status retained
-for a newer document version.
 
 1. Initialization captures the client refresh capability and configures diagnostic refresh only when the diagnostic provider is enabled.
 2. A document-open enrichment triggers one debounced refresh and returns the accurate semantic result on re-pull.
@@ -308,8 +266,7 @@ for a newer document version.
 5. A metadata-only version-N+1 document-state merge invalidates version-N parser diagnostics rather than relabeling them as current.
 6. Deferred-reference draining after workspace batch ingestion invalidates diagnostics for dependent files.
 7. Apex org-artifact compilation and SObject artifact installation invalidate relevant diagnostics.
-8. The active-editor status distinguishes workspace ingestion completion from semantic currentness for that document.
-9. Regression coverage proves graph-analysis findings do not appear in pull diagnostics or invoke dependency analysis.
+8. Regression coverage proves graph-analysis findings do not appear in pull diagnostics or invoke dependency analysis.
 
 ## Delivery Order
 
@@ -318,8 +275,7 @@ for a newer document version.
 3. Centralize semantic-mutation invalidation and refresh signaling.
 4. Completed: add explicit diagnostic freshness metadata to document state (W-25023968).
 5. Route diagnostic requests through deterministic readiness.
-6. Completed in W-25023965: add active-file semantic status in the extension.
-7. Completed: remove graph-analysis findings from pull diagnostics while retaining them on graph and dependency-analysis surfaces.
+6. Completed: remove graph-analysis findings from pull diagnostics while retaining them on graph and dependency-analysis surfaces.
 
 The first two items validate the dropped queued-enrichment Effect and the resulting single diagnostic re-pull. The remaining work makes diagnostics and file-accuracy reporting durable as lazy loading, artifact resolution, and cross-file analysis continue to evolve.
 
