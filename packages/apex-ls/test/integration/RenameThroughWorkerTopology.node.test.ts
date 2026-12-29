@@ -3097,6 +3097,10 @@ ${leafBlock('Wrapper', 'f')}
             text: METHOD_SRC,
           }),
         );
+        const readiness = yield* Effect.promise(() =>
+          dispatcher.awaitSymbolDataReady!(METHOD_URI, 1, 10_000),
+        );
+        expect(readiness.ready).toBe(true);
 
         // Cursor on the `helper` DECLARATION (LSP line 5 `    public Integer
         // helper() {`, char 21 — inside `helper`).
