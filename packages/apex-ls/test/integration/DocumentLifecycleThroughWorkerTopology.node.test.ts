@@ -447,6 +447,35 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
       .toContain('betaNew');
   }, 60_000);
 
+  it('recompiles same-version different content within one editor session', async () => {
+    // No close in between, so the session epoch is unchanged: only the text
+    // identity distinguishes the second snapshot from the completed first one.
+    const uri = 'file:///lifecycle/SameEpoch.cls';
+    const first = 'public class SameEpoch { public Integer gammaFirst; }';
+    const second = 'public class SameEpoch { public Integer deltaSecond; }';
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, first)) as never,
+    );
+    await expect
+      .poll(async () =>
+        (await tableOf(uri))?.symbols.map((symbol) => symbol.name),
+      )
+      .toContain('gammaFirst');
+
+    await dispatcher.dispatch(
+      'documentChange',
+      withDocumentSessionEpoch(docEvent(uri, 1, second)) as never,
+    );
+
+    expect(await storedContent(uri, 'SameEpoch')).toBe(second);
+    await expect
+      .poll(async () =>
+        (await tableOf(uri))?.symbols.map((symbol) => symbol.name),
+      )
+      .toContain('deltaSecond');
+  }, 60_000);
+
   const tableOf = async (uri: string) => {
     const res = (await dispatcher.queryDataOwner('QuerySymbolSubset', {
       uris: [uri],

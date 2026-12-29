@@ -3816,13 +3816,18 @@ const writeBackMetrics: WriteBackMetrics = {
 
 /**
  * Latest lifecycle snapshot with an accepted owner parser and cross-file graph
- * pass. Versions restart after close, so content distinguishes a reopened
- * document from its previous editor session.
+ * pass. Versions restart after close, so the editor session epoch and a text
+ * fingerprint distinguish a reopened document from its previous session (the
+ * fingerprint also covers callers that carry no epoch). Keyed by identity
+ * rather than text so an open document's source is not retained twice.
  */
 const completedInteractiveCompileSnapshots = new Map<string, string>();
 
-const interactiveCompileSnapshotKey = (version: number, content: string) =>
-  JSON.stringify([version, content]);
+const interactiveCompileSnapshotKey = (
+  version: number,
+  sessionEpoch: number | undefined,
+  content: string,
+) => `${version}:${sessionEpoch ?? '-'}:${textFingerprint(content)}`;
 
 // ---------------------------------------------------------------------------
 // Handlers — one per _tag in AllWorkerRequests
@@ -5815,7 +5820,11 @@ export const workerHandlers = {
 
           if (
             completedInteractiveCompileSnapshots.get(req.uri) ===
-            interactiveCompileSnapshotKey(req.version, req.content)
+            interactiveCompileSnapshotKey(
+              req.version,
+              req.sessionEpoch,
+              req.content,
+            )
           ) {
             yield* Effect.sync(() => {
               getDocumentStateCache().merge(req.uri, {
@@ -5975,7 +5984,11 @@ export const workerHandlers = {
                 );
                 completedInteractiveCompileSnapshots.set(
                   req.uri,
-                  interactiveCompileSnapshotKey(req.version, req.content),
+                  interactiveCompileSnapshotKey(
+                    req.version,
+                    req.sessionEpoch,
+                    req.content,
+                  ),
                 );
               }
               yield* Effect.withSpan('interactive.compile.finalize')(
