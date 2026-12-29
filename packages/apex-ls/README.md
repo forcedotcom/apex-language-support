@@ -93,6 +93,11 @@ document URI, version, requested detail level, and whether prerequisite work
 changed state or attempted and accepted a data-owner write-back. A refresh is
 requested only after that version-checked write-back is accepted; a rejected
 attempt invalidates the completed prerequisite entry so a later pull can retry.
+The data owner rejects a write-back whose table was built from another version
+or from text other than its stored text. The coordinator also requests a
+refresh when the data owner commits the lifecycle compile for the document's
+live version, since a pull that ran before that commit returned parser
+diagnostics only.
 Each prerequisite execution is additionally traced as
 `diagnostic.prerequisite.run`, with the document URI and version. Detached
 prerequisite work captures the active W3C Effect trace context and threads it

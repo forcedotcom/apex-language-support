@@ -509,6 +509,7 @@ export {
   type ApexOrgArtifactKind,
 } from './utils/ApexOrgArtifactUri';
 export { workspaceIdentifierKey } from './utils/WorkspaceIdentifierKey';
+export { textFingerprint } from './utils/TextFingerprint';
 
 // Worker wire schemas — internal worker IPC contract (Option B)
 export {

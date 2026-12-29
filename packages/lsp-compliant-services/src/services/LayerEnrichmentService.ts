@@ -341,23 +341,36 @@ export class LayerEnrichmentService {
             continue;
           }
 
+          // Get existing symbol table
+          const registeredTable = yield* Effect.withSpan(
+            'layerEnrichment.prepareTable',
+            { attributes: { uri, documentVersion: version } },
+          )(
+            Effect.promise(() => self.symbolManager.getSymbolTableForFile(uri)),
+          );
+          // Layering keeps the declarations already in the table, and the
+          // result is registered under this document's version. A table from
+          // another version (e.g. the data owner's previous commit loaded into
+          // a request worker before the new compile landed) would leak its
+          // declarations into a table labelled with a version they did not
+          // come from. Compile every layer from the current text instead.
+          const registeredTableMatches =
+            registeredTable?.getMetadata().documentVersion === version;
+          const existingSymbolTable = registeredTableMatches
+            ? registeredTable
+            : undefined;
+
           // Determine which layers to apply
           const layersToApply = self.getLayersToApply(
-            currentSymbolCollectionLevel || 'public-api',
+            (registeredTableMatches
+              ? currentSymbolCollectionLevel
+              : undefined) || 'public-api',
             targetSymbolCollectionLevel,
           );
 
           if (layersToApply.length === 0) {
             continue;
           }
-
-          // Get existing symbol table
-          const existingSymbolTable = yield* Effect.withSpan(
-            'layerEnrichment.prepareTable',
-            { attributes: { uri, documentVersion: version } },
-          )(
-            Effect.promise(() => self.symbolManager.getSymbolTableForFile(uri)),
-          );
 
           // Try to get cached parse tree for reuse
           const cachedParseTree = cache.getParseTree(uri, version);

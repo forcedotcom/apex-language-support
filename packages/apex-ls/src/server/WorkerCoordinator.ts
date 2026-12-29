@@ -1595,6 +1595,7 @@ function createDispatcher(
             enrichedDetailLevel:
               'public-api' | 'protected' | 'private' | 'full';
             sourceWorkerId: string;
+            sourceContentFingerprint?: string;
           };
           return sendTracedToDataOwner(
             new UpdateSymbolSubset({
@@ -1603,6 +1604,9 @@ function createDispatcher(
               enrichedSymbolTable: pus.enrichedSymbolTable,
               enrichedDetailLevel: pus.enrichedDetailLevel,
               sourceWorkerId: pus.sourceWorkerId,
+              ...(pus.sourceContentFingerprint === undefined
+                ? {}
+                : { sourceContentFingerprint: pus.sourceContentFingerprint }),
             }),
           );
         }

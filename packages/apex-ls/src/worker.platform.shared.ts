@@ -80,6 +80,7 @@ import {
   ApexCapabilitiesManager,
   ApexSettingsManager,
   getLogger,
+  textFingerprint,
   type LineBreakpointInfo,
   type ExceptionBreakpointInfo,
 } from '@salesforce/apex-lsp-shared';
@@ -2948,6 +2949,30 @@ export function writeBackEnrichedSymbols(
       return false;
     }
 
+    // The owner merges the table under `documentVersion`. A table that came
+    // from another version (e.g. the owner's previous commit, loaded before
+    // its new compile landed) must not be relabelled as this one.
+    const tableVersion = symbolTable.getMetadata().documentVersion;
+    if (tableVersion !== documentVersion) {
+      yield* Effect.logDebug(
+        `[ENRICHMENT] Write-back skipped: table for ${uri} is v${tableVersion}, ` +
+          `not claimed v${documentVersion}`,
+      );
+      return false;
+    }
+
+    // Identity of the text this worker compiled, so the owner can drop a
+    // write-back whose source text is not its stored text for the version.
+    const localDocument = yield* Effect.tryPromise({
+      try: () =>
+        Promise.resolve(svc.storageManager.getStorage().getDocument(uri)),
+      catch: () => undefined,
+    }).pipe(Effect.orElseSucceed(() => undefined));
+    const sourceContentFingerprint =
+      localDocument && localDocument.version === documentVersion
+        ? textFingerprint(localDocument.getText())
+        : undefined;
+
     // Serialize symbol table to wire format with instrumentation
     const { enrichedSymbolTable, serializeMs, payloadSizeBytes } =
       yield* Effect.gen(function* () {
@@ -2995,6 +3020,9 @@ export function writeBackEnrichedSymbols(
               enrichedSymbolTable,
               enrichedDetailLevel: actualDetailLevel,
               sourceWorkerId: workerId,
+              ...(sourceContentFingerprint === undefined
+                ? {}
+                : { sourceContentFingerprint }),
             },
             true,
           ),
@@ -3765,6 +3793,7 @@ interface WriteBackMetrics {
   attempted: number;
   accepted: number;
   rejectedVersionMismatch: number;
+  rejectedSourceMismatch: number;
   rejectedDocumentMissing: number;
   rejectedDetailLevel: number;
   totalSymbolsMerged: number;
@@ -3779,6 +3808,7 @@ const writeBackMetrics: WriteBackMetrics = {
   attempted: 0,
   accepted: 0,
   rejectedVersionMismatch: 0,
+  rejectedSourceMismatch: 0,
   rejectedDocumentMissing: 0,
   rejectedDetailLevel: 0,
   totalSymbolsMerged: 0,
@@ -4394,6 +4424,55 @@ export const workerHandlers = {
               // write-back (if any) will resolve its own latch. Release any
               // awaiter for this version so it re-evaluates.
               resolveReadiness(req.uri, req.documentVersion);
+              return {
+                accepted: false,
+                merged: 0,
+                versionMismatch: true,
+              };
+            }
+
+            // Source validation: the table must have been built from this
+            // version's stored text. A request worker can hold the owner's
+            // previous table (or newer live text) while it reports the stored
+            // version; merging that table would overwrite this version's own
+            // compile with declarations from different source.
+            const tableVersion = (
+              req.enrichedSymbolTable as {
+                metadata?: { documentVersion?: number };
+              } | null
+            )?.metadata?.documentVersion;
+            const sourceMismatch =
+              tableVersion !== undefined && tableVersion !== req.documentVersion
+                ? 'table-version'
+                : req.sourceContentFingerprint !== undefined &&
+                    req.sourceContentFingerprint !==
+                      textFingerprint(currentDoc.getText())
+                  ? 'content'
+                  : undefined;
+            if (sourceMismatch) {
+              writeBackMetrics.rejectedSourceMismatch++;
+              yield* Effect.annotateCurrentSpan({
+                'data_owner.outcome': `rejected-${sourceMismatch}-mismatch`,
+                'document.table_version': tableVersion ?? -1,
+                ...symbolStateAttributes(() => ({
+                  phase: 'enrichment.write_back.reject',
+                  uri: req.uri,
+                  workerId,
+                  workerRole: assignedRole ?? 'unassigned',
+                  documentVersion: req.documentVersion,
+                  ownerVersion: currentDoc.version,
+                  tableVersion,
+                  content: currentDoc.getText(),
+                  outcome: `rejected-${sourceMismatch}-mismatch`,
+                })),
+              });
+              yield* Effect.logDebug(
+                `[DATA-OWNER] Write-back rejected: ${sourceMismatch} mismatch ` +
+                  `(table=v${tableVersion ?? '?'}, update=v${req.documentVersion}) ` +
+                  `for ${req.uri} from ${req.sourceWorkerId}`,
+              );
+              // Not terminal for this version: the owner's own compile of the
+              // stored text resolves the readiness latch when it commits.
               return {
                 accepted: false,
                 merged: 0,

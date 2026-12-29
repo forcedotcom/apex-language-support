@@ -1,6 +1,6 @@
 # Diagnostic Freshness and File Accuracy Assessment
 
-> **Status (2026-12-14):** Partially implemented. Done: queued-enrichment refresh (W-25023964, `PrerequisiteEnrichmentService.ts`), central invalidation for accepted `UpdateSymbolSubset` write-backs, deferred-reference drains and SObject installs (W-25023963, `WorkerCoordinator.ts` `sendTracedToDataOwner` → `DiagnosticRefreshService.invalidateSemanticDiagnostics`), `diagnosticState` freshness (W-25023968), graph analysis removed from Problems (W-25023967), and the `apex/documentSemanticState` active-file status (Recommendation 6, W-25023965). Not done: invalidation for interactive compile, non-SObject Apex artifact install and validation config changes (the `validation-configuration-change` reason is declared but never emitted). Recommendation 4 is partly covered by the `LSPQueueManager` cold-read gate. For open files it awaits `AwaitSymbolReadiness` at the latest version before pool dispatch, and falls back to the local handler when that fails.
+> **Status (2026-12-14):** Partially implemented. Done: queued-enrichment refresh (W-25023964, `PrerequisiteEnrichmentService.ts`), central invalidation for accepted `UpdateSymbolSubset` write-backs, deferred-reference drains and SObject installs (W-25023963, `WorkerCoordinator.ts` `sendTracedToDataOwner` → `DiagnosticRefreshService.invalidateSemanticDiagnostics`), `diagnosticState` freshness (W-25023968), graph analysis removed from Problems (W-25023967), and the `apex/documentSemanticState` active-file status (Recommendation 6, W-25023965). Interactive (lifecycle) compile commits of an observed document now invalidate with reason `lifecycle-compile`. Not done: non-SObject Apex artifact install and validation config changes (the `validation-configuration-change` reason is declared but never emitted). Recommendation 4 is partly covered by the `LSPQueueManager` cold-read gate. For open files it awaits `AwaitSymbolReadiness` at the latest version before pool dispatch, and falls back to the local handler when that fails.
 
 ## Purpose
 
@@ -73,6 +73,11 @@ queues prerequisite enrichment only after it has retrieved a symbol table for
 the current document version; when the table is stale or absent, it records a
 pending symbol-table prerequisite and returns parser diagnostics without
 semantic validation. Semantic diagnostics are expected on a later refresh pull.
+The cache-miss path applies the same rule: a registered table whose
+`documentVersion` differs from the document is never validated against the new
+text, and no semantic result is recorded for that version. The data owner's
+commit of the matching lifecycle compile (`lifecycle-compile`) or the later
+accepted write-back triggers the refresh.
 
 - `packages/lsp-compliant-services/src/services/DiagnosticProcessingService.ts:320-344`
 - `packages/lsp-compliant-services/src/services/DiagnosticProcessingService.ts:544-563`
@@ -81,7 +86,7 @@ This behavior is reasonable for responsiveness. The correctness requirement is t
 
 ### 3. Semantic graph mutations now use a central invalidation boundary
 
-W-25023963 introduced structured invalidation events at data-owner graph commit points. Accepted symbol write-backs, deferred-reference drains, SObject artifact installation, and Apex org-artifact compilation assign a graph revision and route through coordinator-owned diagnostic refresh. The service retains document-specific mutations, treats shared graph mutations as workspace-wide, and suppresses refresh when no open or previously diagnosed document can be affected.
+W-25023963 introduced structured invalidation events at data-owner graph commit points. Accepted symbol write-backs, lifecycle compiles of the live document version, deferred-reference drains, SObject artifact installation, and Apex org-artifact compilation assign a graph revision and route through coordinator-owned diagnostic refresh. The service retains document-specific mutations, treats shared graph mutations as workspace-wide, and suppresses refresh when no open or previously diagnosed document can be affected.
 
 - asynchronous document-open and file-open enrichment: `packages/lsp-compliant-services/src/services/PrerequisiteOrchestrationService.ts:441-459`;
 - coordinated prerequisite completion: `packages/lsp-compliant-services/src/services/PrerequisiteOrchestrationService.ts:558-565`;
@@ -92,7 +97,7 @@ The accepted symbol-table write-back remains the general state-commit point:
 
 - `packages/apex-ls/src/worker.platform.shared.ts:3594-3663`. _(Outdated: these lines are now resource-loader init; the `UpdateSymbolSubset` handler is at `worker.platform.shared.ts` ~4059.)_
 
-Remaining coverage to add: interactive compilation and validation-affecting configuration changes. Shared SObject artifacts and Apex org artifacts invalidate the workspace graph because their affected consumer documents cannot be narrowed at installation time, including documents that have since closed. Dependent-URI precision can narrow graph-wide invalidations only when it can identify all affected documents.
+Remaining coverage to add: validation-affecting configuration changes. Shared SObject artifacts and Apex org artifacts invalidate the workspace graph because their affected consumer documents cannot be narrowed at installation time, including documents that have since closed. Dependent-URI precision can narrow graph-wide invalidations only when it can identify all affected documents.
 
 ### 4. Cached document state records semantic diagnostic freshness
 
@@ -326,6 +331,13 @@ The first two items validate the dropped queued-enrichment Effect and the result
 ## Worker Topology
 
 In the worker-enabled topology, diagnostic processing runs in a request-pool worker while `prerequisiteEnrichment` is coordinator-only. The request worker therefore does not queue the coordinator-only task. Instead, it performs diagnostic prerequisites locally, awaits an accepted version-checked data-owner write-back, then requests the coordinator-owned debounced refresh through the assistance channel. This keeps graph authority and the LSP connection on their owning processes.
+
+The write-back is version- and source-checked. The worker only sends a table
+whose own `documentVersion` is the claimed version, with a `textFingerprint` of
+the text it compiled; layered enrichment never layers new text onto a table
+from another version. The data owner rejects a write-back whose table version
+or source fingerprint does not match its stored document, so a request worker
+holding the owner's previous table cannot overwrite the new version's compile.
 
 If the data owner rejects the write-back, the worker invalidates the completed prerequisite entry for that URI and document version. A later diagnostic pull can then rerun prerequisites and retry the authoritative commit; it does not request a refresh until a write-back is accepted.
 
