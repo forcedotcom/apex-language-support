@@ -45,12 +45,13 @@ exact document content:
 
 ### Document Symbols
 
-Document-symbol requests compile a request-local declaration outline rather than
-reusing an arbitrary cached symbol table. The outline retains declarations,
-visibility, hierarchy, and source ranges (including private members), while
-skipping method-body locals, nested body scopes, expression references, and
-same-file reference correction. This keeps the outline complete without paying
-for semantic data that an LSP document-symbol response does not consume.
+Document-symbol requests compile a request-local, parser-owned layered
+`'private'` declaration outline rather than reusing an arbitrary cached symbol
+table. That level applies public, protected, and private declaration collection.
+The outline retains declarations, visibility, hierarchy, and source ranges,
+while skipping method-body locals, nested body scopes, expression references,
+and same-file reference correction. This keeps the outline complete without
+paying for semantic data that an LSP document-symbol response does not consume.
 Cached outline responses are reusable only for the same URI, version, and
 content snapshot.
 
@@ -133,26 +134,36 @@ dependency, failure, cache-reuse, and write-back behavior is defined in
 
 | Request Type     | Required Detail Level | Rationale                                   |
 | ---------------- | --------------------- | ------------------------------------------- |
-| `documentSymbol` | `'private'`           | Same-file outline including private members |
+| `documentSymbol` | `'private'`           | Parses the live buffer for a same-file outline; does not import the canonical graph |
 | `hover`          | `'full'`              | Resolve symbols inside method bodies        |
 | `completion`     | `'private'`           | Same-file members for completion context    |
 | `diagnostics`    | `'full'`              | Need all members for complete validation    |
-| `codeAction`     | `'full'`              | Analyze the current editor buffer           |
+| `codeAction`     | `'private'`           | Optional cursor context; refactorings parse the live buffer separately |
 | `references`     | `'full'`              | Need all members to find all references     |
 | `definition`     | `'full'`              | Need all members for accurate navigation    |
 
-Code-action preparation requires live content and a full request-local table,
-but uses no dependency prefetch and does not write that table back to the data
-owner. Code actions are advisory; completing a request-local table does not
-prove that the authoritative cross-file graph is complete. This avoids a large
-body-reference write-back merely because VS Code requested actions for an open
-document.
+Code actions require live content and build a separate parser-owned,
+request-local context for range-based refactorings. Their imported private table
+is optional cursor context, uses no dependency prefetch, and is not written back
+to the data owner.
 
 ### Enrichment Process
 
 When a request requires a higher detail level than currently available, the system progressively applies visibility layers without re-parsing. The cached parse tree is walked again with additional listeners, making enrichment significantly faster than a full reparse.
 
 Each layer is applied at most once per file. The symbol table tracks its current detail level to prevent redundant enrichment.
+
+In the worker topology, live cursor requests first ask the data owner to
+promote the exact URI, document version, content, and required detail level
+through its compiler pool. The coordinator coalesces matching promotions and
+the request worker reloads the canonical table. It performs a request-local
+compile only if that table is still insufficient; a canonical promotion does
+not require an enrichment write-back.
+
+Worker RPC sends large parser-owned DTOs using native structured clone rather
+than JSON round trips. RPC boundaries construct plain-data symbol-table views;
+when a worker rehydrates one as a `SymbolTable`, it also restores local runtime
+helpers such as `TypeInfo` namespace accessors.
 
 ## Capabilities System
 

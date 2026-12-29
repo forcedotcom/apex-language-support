@@ -50,8 +50,8 @@ const createSerializableNotification = (
   settings: ApexLanguageServerSettings,
 ) => {
   try {
-    // Create a deep clone to ensure serializability
-    const cleanSettings = JSON.parse(JSON.stringify(settings));
+    // Isolate the notification without changing undefined settings values.
+    const cleanSettings = structuredClone(settings);
     return { settings: cleanSettings };
   } catch (error) {
     console.error('Failed to create serializable notification:', error);
@@ -69,10 +69,10 @@ export const getWorkspaceSettings = (): ApexLanguageServerSettings => {
   const rawSettings =
     config.get(EXTENSION_CONSTANTS.APEX_LS_CONFIG_SECTION) ?? {};
 
-  // Create a deep clone to ensure serializability
+  // Isolate VS Code's configuration object without changing undefined values.
   let settings: any = {};
   try {
-    settings = JSON.parse(JSON.stringify(rawSettings));
+    settings = structuredClone(rawSettings);
   } catch (error) {
     console.error('Failed to clone settings, using defaults:', error);
     settings = {};

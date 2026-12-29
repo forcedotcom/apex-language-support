@@ -3038,40 +3038,6 @@ export class LCSAdapter {
 
       const mainLogLevel = apexSettings.logLevel ?? 'error';
       const configuredHeapSizeGb = apexSettings.environment?.jsHeapSizeGB;
-      const inheritedHeapFlag =
-        typeof process !== 'undefined' && process.versions?.node
-          ? process.execArgv.find((arg) =>
-              arg.startsWith('--max-old-space-size='),
-            )
-          : undefined;
-      const effectiveServerHeapLimitMb =
-        typeof process !== 'undefined' && process.versions?.node
-          ? Math.round(
-              require('node:v8').getHeapStatistics().heap_size_limit /
-                1024 /
-                1024,
-            )
-          : undefined;
-      const v8StartupArgs =
-        typeof process !== 'undefined' && process.versions?.node
-          ? process.argv.filter(
-              (arg) =>
-                arg.includes('max-old-space-size') || arg.includes('js-flags'),
-            )
-          : [];
-      adapter.logger.alwaysLog(
-        '[WorkerCoordinator] heap startup configuration: ' +
-          `setting=${configuredHeapSizeGb ?? 'default'}GB, ` +
-          `serverExecArgv=${inheritedHeapFlag ?? 'default'}, ` +
-          `effectiveV8Limit=${effectiveServerHeapLimitMb ?? 'unknown'}MB`,
-      );
-      adapter.logger.alwaysLog(
-        '[WorkerCoordinator] heap runtime context: ' +
-          `execPath=${process.execPath}, ` +
-          `electronRunAsNode=${process.env.ELECTRON_RUN_AS_NODE ?? 'unset'}, ` +
-          `nodeOptions=${process.env.NODE_OPTIONS ?? 'unset'}, ` +
-          `v8StartupArgs=${v8StartupArgs.join(',') || 'none'}`,
-      );
 
       // Span collector URL for worker tracing (desktop only, if provided by extension)
       // Fallback to environment variable for testing scenarios
@@ -3159,13 +3125,6 @@ export class LCSAdapter {
             role === 'dataOwner'
               ? buildWorkerExecArgv({ role: 'compiler' }).maxOldGenerationSizeMb
               : undefined;
-          adapter.logger.alwaysLog(
-            '[WorkerCoordinator] worker heap configuration: ' +
-              `role=${role}, ` +
-              `serverExecArgv=${inheritedHeapFlag ?? 'default'}, ` +
-              `resourceLimit=${maxOldGenerationSizeMb ?? 'default'}MB, ` +
-              `compilerResourceLimit=${compilerHeapLimitMb ?? 'default'}MB`,
-          );
           return makeNodeWorkerLayer(workerScript, {
             name: `apex-worker-${role}`,
             execArgv,
@@ -3175,12 +3134,6 @@ export class LCSAdapter {
             ...(maxOldGenerationSizeMb !== undefined && {
               resourceLimits: { maxOldGenerationSizeMb },
             }),
-            onWorkerCreated: (worker) =>
-              adapter.logger.alwaysLog(
-                '[WorkerCoordinator] worker heap applied: ' +
-                  `role=${role}, ` +
-                  `resourceLimit=${worker.resourceLimits?.maxOldGenerationSizeMb ?? 'default'}MB`,
-              ),
             workerData: {
               role,
               compilationPoolSize,

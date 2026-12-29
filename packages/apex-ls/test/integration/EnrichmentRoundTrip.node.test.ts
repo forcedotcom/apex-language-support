@@ -205,6 +205,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
     // (which intentionally carries cross-file edges for hover/references and
     // does not parse error-free). Override the opened document per test.
     opened: { uri: string; source: string } = { uri: URI, source: SAMPLE },
+    observeDataOwner?: (method: string, params: unknown) => void,
   ) =>
     Effect.gen(function* () {
       const topology = yield* initializeTopology({
@@ -221,7 +222,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
         logger,
         () => opened.source,
       );
-      wireProductionMediator(topology, dispatcher, logger);
+      wireProductionMediator(topology, dispatcher, logger, observeDataOwner);
       // Prime the pool worker's remote-stdlib namespace cache (LCSAdapter runs
       // this after attaching the mediator). Without it, the first stdlib lookup
       // on the pool worker has no cache to consult.
@@ -241,6 +242,14 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
           text: opened.source,
         }),
       );
+      const readiness = yield* Effect.promise(() =>
+        dispatcher.awaitSymbolDataReady(opened.uri, 1, 30_000),
+      );
+      if (!readiness.ready) {
+        throw new Error(
+          `Expected private lifecycle table for ${opened.uri}: ${readiness.reason ?? 'unknown'}`,
+        );
+      }
 
       // Dispatch the feature through the request pool. The handler reaches back
       // over the assistance bus for symbol data / stdlib / dependents and writes
@@ -317,6 +326,89 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
     // hanging on an unsettled assistance call.
     expect(response).toBeDefined();
     expect('result' in response).toBe(true);
+  }, 120_000);
+
+  it('promotes full hover detail on the data owner without a duplicate write-back', async () => {
+    const dataOwnerMethods: string[] = [];
+    const response = await Effect.runPromise(
+      runFeature(
+        () =>
+          new DispatchHover({
+            textDocument: { uri: URI },
+            position: { line: 4, character: 18 },
+            content: SAMPLE,
+            documentVersion: 1,
+          }),
+        undefined,
+        (method) => dataOwnerMethods.push(method),
+      ),
+    );
+
+    expect('result' in response).toBe(true);
+    expect(dataOwnerMethods).toContain('EnsureSymbolDetail');
+    expect(dataOwnerMethods).not.toContain('UpdateSymbolSubset');
+  }, 120_000);
+
+  it('joins concurrent canonical full-detail hover promotions', async () => {
+    const dataOwnerMethods: string[] = [];
+    const program = Effect.gen(function* () {
+      const topology = yield* initializeTopology({
+        poolSize: 2,
+        enableResourceLoader: true,
+        logger,
+        logLevel: LOG_LEVEL,
+        compilationPoolSize: COMPILATION_POOL_SIZE,
+        compilationConcurrency: 1,
+        workerLayerFactory,
+      });
+      const dispatcher = makeWorkerDispatcher(topology, logger, () => SAMPLE);
+      wireProductionMediator(topology, dispatcher, logger, (method) =>
+        dataOwnerMethods.push(method),
+      );
+      yield* runRemoteStdlibWarmupPhase(topology, 2);
+      yield* Effect.promise(() =>
+        dispatcher.dispatch('documentOpen', {
+          document: {
+            uri: URI,
+            languageId: 'apex',
+            version: 1,
+            getText: () => SAMPLE,
+          },
+          textDocument: { uri: URI },
+          text: SAMPLE,
+        }),
+      );
+      yield* Effect.promise(() =>
+        dispatcher.awaitSymbolDataReady(URI, 1, 30_000),
+      );
+
+      const hovers = [
+        topology.requestPool.DispatchHover(
+          new DispatchHover({
+            textDocument: { uri: URI },
+            position: { line: 4, character: 18 },
+            content: SAMPLE,
+            documentVersion: 1,
+          }),
+        ),
+        topology.requestPool.DispatchHover(
+          new DispatchHover({
+            textDocument: { uri: URI },
+            position: { line: 4, character: 18 },
+            content: SAMPLE,
+            documentVersion: 1,
+          }),
+        ),
+      ];
+      return yield* Effect.all(hovers, { concurrency: 'unbounded' });
+    }).pipe(Effect.scoped);
+
+    const responses = await Effect.runPromise(program);
+    expect(responses).toHaveLength(2);
+    expect(
+      dataOwnerMethods.filter((method) => method === 'EnsureSymbolDetail'),
+    ).toHaveLength(2);
+    expect(dataOwnerMethods).not.toContain('UpdateSymbolSubset');
   }, 120_000);
 
   it('hydrates an enum owner for cross-file member hover instead of searching for an artifact', async () => {
@@ -397,7 +489,6 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
             character: offset + Math.min(2, token.length),
           },
           content: consumerSource,
-          documentVersion: 1,
         });
       };
 
@@ -639,7 +730,6 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
           dispatcher.dispatch('hover', {
             textDocument: { uri },
             content: source,
-            documentVersion: 1,
             position: { line, character },
           }),
         );
@@ -2186,6 +2276,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
     // 0-based line/character of `2 * 3` on line 3.
     const exprCol = EXTRACT_SOURCE.split('\n')[2].indexOf('2 * 3');
 
+    const dataOwnerMethods: string[] = [];
     const response = await Effect.runPromise(
       runFeature(
         () =>
@@ -2199,6 +2290,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
             context: { diagnostics: [] },
           }),
         { uri: EXTRACT_URI, source: EXTRACT_SOURCE },
+        (method) => dataOwnerMethods.push(method),
       ),
     );
 
@@ -2221,6 +2313,11 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
     for (const action of withEdit) {
       expect(Object.keys(action.edit!.changes!)).toContain(EXTRACT_URI);
     }
+    // The data-owner lifecycle compilation committed private detail before the
+    // request. Code action uses that table only for optional cursor context and
+    // builds its own parser-owned range context, so it must not promote the
+    // canonical graph to full merely to serve an extract refactoring.
+    expect(dataOwnerMethods).not.toContain('EnsureSymbolDetail');
   }, 120_000);
 
   /**

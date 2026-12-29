@@ -25,7 +25,6 @@ import {
   VisibilitySymbolListener,
 } from '@salesforce/apex-lsp-parser-ast';
 import {
-  cloneForWire,
   setWorkerLogLevel,
   currentWorkerLogLevel,
   effectLogLevelToWire,
@@ -58,15 +57,13 @@ const compileToWireSymbolTable = (content: string, uri: string): unknown => {
   });
   const compiled =
     result?.result instanceof SymbolTable ? result.result : table;
-  return JSON.parse(
-    JSON.stringify({
-      symbols: compiled.getAllSymbols(),
-      references: compiled.getAllReferences(),
-      hierarchicalReferences: compiled.getAllHierarchicalReferences(),
-      metadata: compiled.getMetadata(),
-      fileUri: compiled.getFileUri(),
-    }),
-  );
+  return {
+    symbols: compiled.getAllSymbols(),
+    references: compiled.getAllReferences(),
+    hierarchicalReferences: compiled.getAllHierarchicalReferences(),
+    metadata: compiled.getMetadata(),
+    fileUri: compiled.getFileUri(),
+  };
 };
 
 describe('worker.platform.shared', () => {
@@ -248,18 +245,6 @@ describe('worker.platform.shared', () => {
       items,
       isIncomplete: false,
     });
-  });
-
-  it('cloneForWire deep-clones and drops functions', () => {
-    const input = { a: 1, fn: () => null };
-    const result = cloneForWire(input) as { a: number; fn?: unknown };
-    expect(result).toEqual({ a: 1 });
-    expect(result.fn).toBeUndefined();
-  });
-
-  it('cloneForWire returns null for null/undefined', () => {
-    expect(cloneForWire(null)).toBeNull();
-    expect(cloneForWire(undefined)).toBeNull();
   });
 
   it('setWorkerLogLevel only accepts known levels', () => {
@@ -765,6 +750,50 @@ describe('worker.platform.shared', () => {
     expect(hover.ready).toBe(true);
     expect(completion.ready).toBe(true);
     expect(addSymbolTable).toHaveBeenCalledTimes(1);
+  });
+
+  it('promotes a versioned completion cursor to full canonical detail', async () => {
+    const assistance = vi.fn(async (method: string, _params: unknown) => {
+      if (method === 'dataOwner:QuerySymbolSubset') {
+        return {
+          entries: {},
+          versions: { 'file:///CompletionCursor.cls': 2 },
+          detailLevels: { 'file:///CompletionCursor.cls': 'full' },
+        };
+      }
+      if (method === 'dataOwner:EnsureSymbolDetail') {
+        return { compiledCount: 1, elapsedMs: 0 };
+      }
+      return { entries: {} };
+    });
+    setAssistanceTransport(assistance);
+    const svc = {
+      storageManager: {
+        getStorage: () => ({ setDocument: vi.fn() }),
+      },
+      symbolManager: {
+        addSymbolTable: vi.fn(() => Effect.void),
+        getSymbolTableForFile: vi.fn(async () => undefined),
+        resolveCrossFileReferencesForFile: vi.fn(() => Effect.void),
+      },
+    } as unknown as Parameters<typeof prepareLspRequestCursor>[0];
+
+    await Effect.runPromise(
+      prepareLspRequestCursor(
+        svc,
+        'completion',
+        'file:///CompletionCursor.cls',
+        'public class CompletionCursor {}',
+        { line: 0, character: 0 },
+        2,
+      ),
+    );
+
+    expect(assistance).toHaveBeenCalledWith(
+      'dataOwner:EnsureSymbolDetail',
+      expect.objectContaining({ requiredDetailLevel: 'full' }),
+      true,
+    );
   });
 
   it('loads nested and qualified dependencies from the cursor receiver type', async () => {
@@ -2044,6 +2073,51 @@ describe('worker.platform.shared', () => {
         ([method]) => method === 'dataOwner:QuerySymbolSubset',
       ),
     ).toHaveLength(2);
+  });
+
+  it('uses a current private owner table for code actions without a full local recompile', async () => {
+    const uri = 'file:///CodeAction.cls';
+    const content = [
+      'public class CodeAction {',
+      '  private Integer value;',
+      '  void run() { value++; }',
+      '}',
+    ].join('\n');
+    const ownerTable = compileToWireSymbolTable(content, uri);
+    const assistance = vi.fn(async (method: string) => {
+      if (method === 'dataOwner:QuerySymbolSubset') {
+        return {
+          entries: { [uri]: ownerTable },
+          versions: { [uri]: 1 },
+          detailLevels: { [uri]: 'private' },
+        };
+      }
+      return { entries: {} };
+    });
+    setAssistanceTransport(assistance);
+    const symbolManager = new ApexSymbolManager();
+    const svc = {
+      storageManager: { getStorage: () => ({ setDocument: vi.fn() }) },
+      symbolManager,
+    } as unknown as Parameters<typeof prepareLspRequestCursor>[0];
+
+    try {
+      const prepared = await Effect.runPromise(
+        prepareLspRequestCursor(svc, 'codeAction', uri, content),
+      );
+
+      expect(prepared.achievedSymbolCollectionLevel).toBe('private');
+      expect(prepared.localTableChanged).toBe(false);
+      expect(prepared.cacheHit).toBe(false);
+      expect(prepared.writeBackRequired).toBe(false);
+      expect(
+        assistance.mock.calls.filter(
+          ([method]) => method === 'dataOwner:QuerySymbolSubset',
+        ),
+      ).toHaveLength(1);
+    } finally {
+      symbolManager.clear();
+    }
   });
 
   it('installs live edited content at the request version rather than the stale owner version', async () => {

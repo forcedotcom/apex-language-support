@@ -39,12 +39,41 @@ import {
   DispatchCodeLens,
   DispatchGenericLspRequest,
   DispatchCrossFileEnrichment,
+  UpdateSymbolSubset,
   WorkerAssistanceRequest,
   WIRE_PROTOCOL_VERSION,
   isAllowedTag,
 } from '../src/workerWireSchemas';
 
 describe('workerWireSchemas', () => {
+  describe('UpdateSymbolSubset', () => {
+    it('preserves structured-cloneable parser data through the worker RPC codec', () => {
+      const enrichedSymbolTable = {
+        symbols: [{ id: 'symbol-1', optionalParserValue: undefined }],
+      };
+      const request = new UpdateSymbolSubset({
+        uri: 'file:///MyClass.cls',
+        documentVersion: 1,
+        enrichedSymbolTable,
+        enrichedDetailLevel: 'full',
+        sourceWorkerId: 'request-1',
+      });
+
+      const codec = Schema.toCodecJson(UpdateSymbolSubset);
+      const encoded = Schema.encodeSync(codec)(request);
+      const decoded = Schema.decodeSync(codec)(encoded);
+
+      expect(decoded.enrichedSymbolTable).toEqual(enrichedSymbolTable);
+      expect(
+        (
+          decoded.enrichedSymbolTable as {
+            symbols: Array<{ optionalParserValue?: undefined }>;
+          }
+        ).symbols[0].optionalParserValue,
+      ).toBeUndefined();
+    });
+  });
+
   describe('WorkerInit', () => {
     it('should encode and decode round-trip', () => {
       const init = new WorkerInit({

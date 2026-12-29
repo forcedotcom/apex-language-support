@@ -107,6 +107,31 @@ describe('sObject symbol substrate', () => {
       uri: 'sf-org-data:/Account',
     });
   });
+
+  it('rehydrates non-enumerable TypeInfo accessors after structured clone', () => {
+    const returnType = {
+      name: 'String',
+      isArray: false,
+      isCollection: false,
+      isPrimitive: true,
+      originalTypeString: 'String',
+    };
+    const wire = structuredClone({
+      symbols: [
+        {
+          ...sobject,
+          id: 'method-id',
+          kind: SymbolKind.Method,
+          returnType,
+          parameters: [],
+        },
+      ],
+      fileUri: sobject.fileUri,
+    });
+
+    const [method] = SymbolTable.fromSerializedData(wire).getAllSymbols();
+    expect((method as MethodSymbol).returnType.getNamespace()).toBeNull();
+  });
 });
 
 describe('isEnumSymbol', () => {

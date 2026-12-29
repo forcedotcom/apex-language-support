@@ -21,7 +21,11 @@ import {
   type TypeSymbol,
   type VariableSymbol,
 } from '../types/symbol';
-import { createPrimitiveType, type TypeInfo } from '../types/typeInfo';
+import {
+  createPrimitiveType,
+  type TypeInfo,
+  withTypeInfoNamespaceAccessor,
+} from '../types/typeInfo';
 
 const OWNER_URI_PREFIX = 'apex-sobject://graph/';
 
@@ -283,16 +287,18 @@ function createFieldTypeInfo(apexType: string): TypeInfo {
   if (mappedScalar && !SOBJECT_PLATFORM_VALUE_TYPES.has(apexType)) {
     return createPrimitiveType(apexType);
   }
-  return {
-    name: apexType,
-    isArray: false,
-    isCollection: false,
-    isPrimitive: false,
-    isBuiltIn: apexType === 'SObject',
-    originalTypeString: apexType,
-    needsNamespaceResolution: apexType !== 'SObject',
-    getNamespace: () => null,
-  };
+  return withTypeInfoNamespaceAccessor(
+    {
+      name: apexType,
+      isArray: false,
+      isCollection: false,
+      isPrimitive: false,
+      isBuiltIn: apexType === 'SObject',
+      originalTypeString: apexType,
+      needsNamespaceResolution: apexType !== 'SObject',
+    },
+    () => null,
+  );
 }
 
 function createModifiers(): SymbolModifiers {

@@ -109,7 +109,7 @@ const pendingAssistanceCallbacks = new Map<
 >();
 let assistanceListenerAttached = false;
 let assistanceIdCounter = 0;
-let heapUsageReportingEnabled = false;
+let compilerWorkerIdCounter = 0;
 const compilerAssistancePorts = new Set<
   import('node:worker_threads').MessagePort
 >();
@@ -137,7 +137,6 @@ function ensureAssistanceListener(): void {
   port.on('message', (data: unknown) => {
     if (isWorkerHeapDiagnosticsRequest(data)) {
       sendHeapStartupDiagnostic();
-      heapUsageReportingEnabled = true;
       if (runtimeWorkerData?.role === 'dataOwner') {
         for (const compilerAssistPort of compilerAssistancePorts) {
           compilerAssistPort.postMessage(data);
@@ -482,6 +481,7 @@ const runtimeWorkerData = workerData as
       requestedHeapSizeGb?: number;
       resourceHeapLimitMb?: number;
       compilerHeapLimitMb?: number;
+      compilerWorkerId?: string;
     }
   | undefined;
 if (runtimeWorkerData?.role === 'compiler') {
@@ -507,15 +507,12 @@ const workerScript =
 const heapStartupDiagnostic =
   '[worker] heap configuration: ' +
   `role=${runtimeWorkerData?.role ?? 'unknown'}, ` +
+  `compilerId=${runtimeWorkerData?.compilerWorkerId ?? 'none'}, ` +
   `setting=${runtimeWorkerData?.requestedHeapSizeGb ?? 'default'}GB, ` +
   `resourceLimit=${runtimeWorkerData?.resourceHeapLimitMb ?? 'default'}MB, ` +
-  `effectiveV8Limit=${Math.round(getHeapStatistics().heap_size_limit / 1024 / 1024)}MB`;
+  `effectiveV8Limit=${Math.round(getHeapStatistics().heap_size_limit / 1024 / 1024)}MB, ` +
+  `threadId=${threadId}`;
 
-const HEAP_USAGE_REPORT_INCREMENT_MB = 32;
-let lastReportedHeapUsageMb = 0;
-
-// Send directly to the dedicated assistance port. Effect logger initialization
-// and its runtime log level are intentionally not part of this evidence path.
 const sendHeapStartupDiagnostic = (): void => {
   const port = assistPort ?? parentPort;
   if (!port) return;
@@ -527,43 +524,14 @@ const sendHeapStartupDiagnostic = (): void => {
   port.postMessage(message);
 };
 
-const reportHeapUsageHighWaterMark = (): void => {
-  if (!heapUsageReportingEnabled) return;
-  const heap = getHeapStatistics();
-  const usedHeapMb = Math.round(heap.used_heap_size / 1024 / 1024);
-  if (usedHeapMb < lastReportedHeapUsageMb + HEAP_USAGE_REPORT_INCREMENT_MB)
-    return;
-
-  lastReportedHeapUsageMb = usedHeapMb;
-  const port = assistPort ?? parentPort;
-  if (!port) return;
-  const message: WorkerLogMessage = {
-    _tag: 'WorkerLogMessage',
-    level: 'info',
-    message:
-      '[worker] heap usage: ' +
-      `role=${runtimeWorkerData?.role ?? 'unknown'}, ` +
-      `threadId=${threadId}, ` +
-      `used=${usedHeapMb}MB, ` +
-      `total=${Math.round(heap.total_heap_size / 1024 / 1024)}MB, ` +
-      `limit=${Math.round(heap.heap_size_limit / 1024 / 1024)}MB, ` +
-      `external=${Math.round(heap.external_memory / 1024 / 1024)}MB`,
-  };
-  port.postMessage(message);
-};
-
-// The coordinator asks for this after attaching its end of the assistance
-// port. Sending only on request avoids losing the evidence during worker
-// topology startup, before the coordinator registers its message listener.
 ensureAssistanceListener();
-const heapUsageReporter = setInterval(reportHeapUsageHighWaterMark, 250);
-heapUsageReporter.unref();
 
 const spawnCompilerWorker = (): NodeWorkerThread => {
   if (!workerScript) {
     throw new Error('Worker script path is required to spawn compiler workers');
   }
   const compilerAssist = new MessageChannel();
+  const compilerWorkerId = `compiler-${++compilerWorkerIdCounter}`;
   compilerAssist.port1.on('message', (message: unknown) => {
     assistPort?.postMessage(message);
   });
@@ -573,6 +541,7 @@ const spawnCompilerWorker = (): NodeWorkerThread => {
       assistPort: compilerAssist.port2,
       requestedHeapSizeGb: runtimeWorkerData?.requestedHeapSizeGb,
       resourceHeapLimitMb: runtimeWorkerData?.compilerHeapLimitMb,
+      compilerWorkerId,
     },
     transferList: [compilerAssist.port2],
     execArgv: workerScript.endsWith('.ts') ? ['--import', 'tsx'] : [],

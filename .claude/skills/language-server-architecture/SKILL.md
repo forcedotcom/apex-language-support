@@ -80,6 +80,11 @@ Coordinator (language-server main thread)
 - Access stdlib via remote ResourceLoaderService layer (assistance channel → coordinator → resource loader worker)
 - Do NOT load the stdlib symbol cache, type-registry cache, or stdlib ZIP (the data owner uses the same remote layer)
 - Local stdlib state is limited to the sync namespace cache (populated during stdlib warmup) and the embedded FQN index
+- For a live cursor request needing more detail, first ask the data owner to
+  promote the exact URI/version/content snapshot through its compiler pool.
+  The coordinator coalesces identical URI/version/content/detail promotions.
+  Reload the canonical table after a successful promotion; a request-local
+  compile is only the fallback when that canonical table remains insufficient.
 - Cursor-target dependency loading must use parser-owned reference and chain ranges.
   When a member is selected in a multi-node chain, preserve the matching
   enclosing chain as well as the narrowest leaf reference so the chain head's
@@ -123,6 +128,13 @@ existing success and failure schemas. Register only that role's group with
 as a routing shortcut, and do not widen a response to `unknown`; validate
 legacy handler results against the endpoint's declared schemas at the RPC
 boundary.
+
+Large parser-owned DTO fields cross worker RPC with Effect's native
+structured-clone transport (`Transferable.schema`), not a JSON round trip.
+Construct explicit plain-data symbol-table views at the boundary; do not send a
+`SymbolTable` instance. Structured clone omits non-enumerable runtime helpers,
+so rehydrate local `TypeInfo` namespace accessors when a DTO becomes a symbol
+table in its destination worker.
 
 ## Desktop Tracing Boundary
 
@@ -216,6 +228,16 @@ Defined in `apex-ls/src/server/WorkerCoordinator.ts`.
 | code action, code lens, document symbol, implementation, references, rename, prepareRename, signature help, semantic tokens, crossFileEnrichment | requestPool     | Request-specific preparation and processing                                                            |
 | documentLoad, executeCommand, findMissingArtifact, foldingRange, prerequisiteEnrichment, resolve, workspaceSymbol                                | coordinatorOnly | Run by the local handler on the coordinator                                                            |
 
+### Request-specific preparation
+
+- **Code action** requires `private` detail. Its range-based refactorings build a
+  separate parser-owned request context; do not require a full table merely for
+  optional cursor context.
+- **Document symbol** requires live content and parses that buffer directly;
+  the policy's `private` detail does not require importing the graph.
+  Do not load the data-owner's canonical graph first: the outline provider does
+  not consume it.
+
 ## Worker Profiling & Debugging
 
 Workers inherit profiling and debug flags from the main process via
@@ -230,18 +252,6 @@ Workers inherit profiling and debug flags from the main process via
   to 256–1024 MB. The resource loader retains Node's default limit.
 - **Thread naming**: Workers are named `apex-worker-<role>` (visible in Chrome DevTools).
 - **Stderr forwarding**: Worker stderr is line-buffered and logged with role labels. Debug port assignments appear in the Output panel.
-- **Heap startup evidence**: After attaching each assistance port, the
-  coordinator requests the worker's role, requested setting, requested resource
-  limit, and effective V8 heap cap. The data owner relays that request through
-  its nested compiler-worker assistance ports, so their measured V8 caps return
-  over the data-owner port as well. The coordinator also logs the server's
-  inherited heap flag and effective V8 cap, then each created worker's
-  `Worker.resourceLimits.maxOldGenerationSizeMb`. These entries are available in
-  the worker/server Output channel and remain available even when normal worker
-  info logging is disabled: the mediator forwards heap evidence with
-  `logger.alwaysLog` rather than ordinary info logging. After responding, each
-  worker also reports every 32 MB V8 heap high-water increment with its role and
-  `threadId`, so the final report before a fatal OOM identifies the failing role.
 
 ## Worker Log Reachability
 

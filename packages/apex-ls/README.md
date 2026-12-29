@@ -46,7 +46,12 @@ receive the operations their role owns:
   workers fetch workspace symbols from the data owner rather than owning a
   complete graph. An unchanged local cursor table may be reused only when it
   has no unresolved cross-file references; otherwise the worker refreshes from
-  the authoritative data-owner graph. The coordinator coalesces concurrent
+  the authoritative data-owner graph. For a live cursor request that needs a
+  higher detail level, the request worker first asks the data owner to promote
+  the exact URI, version, and content snapshot through its compilation pool.
+  The coordinator coalesces matching promotions; the request worker reloads the
+  canonical table and compiles locally only if it remains insufficient. The
+  coordinator coalesces concurrent
   parser-only document-symbol, semantic-token, and folding-range requests for
   the same current document version. It retains up to 64 completed results, clears
   them for document lifecycle and file mutations, and keys semantic-token
@@ -65,7 +70,11 @@ editor requests lenses again.
 
 The coordinator must not transform symbol data: mutations and reconciliation
 remain with the data owner, request-result processing remains in the request
-pool, and standard-library data remains with the resource loader.
+pool, and standard-library data remains with the resource loader. Large
+parser-owned RPC payloads use native structured clone rather than JSON round
+trips. Boundaries send plain-data symbol-table views; a receiving worker restores
+local runtime helpers, such as `TypeInfo` namespace accessors, when it rehydrates
+a view as a `SymbolTable`.
 
 ### Desktop Tracing
 

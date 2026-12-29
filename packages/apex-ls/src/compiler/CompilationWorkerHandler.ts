@@ -113,17 +113,12 @@ export function createCompilationWorkerHandlers(
             fileUri: symbolTable.getFileUri(),
           };
 
-          // Force the same pure-data boundary that postMessage will apply and
-          // measure its payload independently from compilation.
-          const { serialized, clonedTable } = yield* Effect.sync(() => {
-            const serialized = JSON.stringify(wireTable);
-            return {
-              serialized,
-              clonedTable: JSON.parse(
-                serialized,
-              ) as SerializedCompilationSymbolTable,
-            };
-          }).pipe(
+          // The compiler RPC declares this table as a structured-clone payload.
+          // Do not JSON-round-trip it here: that creates both a large string and
+          // a duplicate object graph before native worker transfer begins.
+          const clonedTable = wireTable;
+          const serializeMs = now() - serializeStartedAt;
+          yield* Effect.void.pipe(
             Effect.withSpan('compiler.serializeSymbols', {
               attributes: {
                 'document.uri': request.uri,
@@ -133,9 +128,8 @@ export function createCompilationWorkerHandlers(
               },
             }),
           );
-          const serializeMs = now() - serializeStartedAt;
 
-          return {
+          const result = {
             uri: request.uri,
             version: request.version,
             detailLevel: request.detailLevel,
@@ -147,9 +141,9 @@ export function createCompilationWorkerHandlers(
               serializeMs,
               symbolCount: clonedTable.symbols.length,
               referenceCount: clonedTable.references.length,
-              payloadSizeBytes: new TextEncoder().encode(serialized).byteLength,
             },
           };
+          return result;
         }),
       ).pipe(
         Effect.catchCause((cause) =>

@@ -8,7 +8,7 @@
 
 import { HashMap } from 'data-structure-typed';
 import { getLogger, type DefinitionTarget } from '@salesforce/apex-lsp-shared';
-import { TypeInfo } from './typeInfo';
+import { rehydrateTypeInfoNamespaceAccessor, TypeInfo } from './typeInfo';
 import {
   Namespace,
   createTypeWithNamespace,
@@ -875,6 +875,18 @@ export interface SerializedSymbolTableData {
   occurrenceReferences?: SymbolReference[];
   metadata?: Partial<SymbolTableMetadata>;
   fileUri?: string;
+}
+
+function isTypeInfo(value: unknown): value is TypeInfo {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'name' in value &&
+    'isArray' in value &&
+    'isCollection' in value &&
+    'isPrimitive' in value &&
+    'originalTypeString' in value
+  );
 }
 
 /**
@@ -2738,6 +2750,15 @@ export class SymbolTable {
     }
 
     for (const sym of data.symbols) {
+      if ('returnType' in sym && isTypeInfo(sym.returnType)) {
+        rehydrateTypeInfoNamespaceAccessor(sym.returnType);
+      }
+      if ('type' in sym && isTypeInfo(sym.type)) {
+        rehydrateTypeInfoNamespaceAccessor(sym.type);
+      }
+      if ('initializerType' in sym && isTypeInfo(sym.initializerType)) {
+        rehydrateTypeInfoNamespaceAccessor(sym.initializerType);
+      }
       const key = sym.key?.unifiedId ?? sym.id;
       table.symbolMap.set(key, sym);
       table.symbolArray.push(sym);

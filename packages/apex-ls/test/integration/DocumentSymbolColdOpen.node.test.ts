@@ -180,9 +180,10 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
       // documentSymbol via the real dispatch path: dispatch('documentSymbol')
       // routes through WorkerCoordinator.buildLspRequestMessage, which threads
       // the live document text (getDocumentContent) into the DispatchDocumentSymbol
-      // payload — the fix. The pool worker stores that text so the provider can
-      // re-compile the outline. (Before the fix, the builder omitted content and
-      // the pool worker had no document to compile -> empty outline.)
+      // payload. The pool worker stores that text and re-compiles the outline
+      // directly. It deliberately does not load/index the data-owner's complete
+      // graph first: document symbols do not consume it, and the redundant work
+      // can push a large file past VS Code's request deadline.
       const result = yield* Effect.promise(() =>
         dispatcher.dispatch('documentSymbol', { textDocument: { uri: URI } }),
       );
