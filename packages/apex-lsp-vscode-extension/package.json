@@ -863,7 +863,9 @@
         "../apex-language-server-extension-api:compile",
         "precompile",
         "../apex-lsp-client:compile",
-        "../apex-parser-ast:compile"
+        "../apex-parser-ast:compile",
+        "../lsp-compliant-services:compile",
+        "../apex-ls:compile"
       ],
       "output": [
         "out/**/*.js",
