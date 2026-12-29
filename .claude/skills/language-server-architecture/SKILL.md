@@ -249,7 +249,12 @@ Workers inherit profiling and debug flags from the main process via
   (Node rejects it). It becomes `resourceLimits.maxOldGenerationSizeMb`: data
   owner gets the full configured limit; each request worker gets one-eighth,
   bounded to 512–4096 MB; each compiler worker gets one-thirty-second, bounded
-  to 256–1024 MB. The resource loader retains Node's default limit.
+  to 256–1024 MB. The resource loader retains Node's default limit. This is
+  enforceable only in a native Node host that honors Node worker resource
+  limits. VS Code's Electron runtime can retain the requested V8 flag and
+  resource-limit values while retaining Electron's effective per-isolate cap;
+  browser workers have no configurable heap. Treat heap sizing as host
+  capability, never a cross-platform capacity guarantee.
 - **Thread naming**: Workers are named `apex-worker-<role>` (visible in Chrome DevTools).
 - **Stderr forwarding**: Worker stderr is line-buffered and logged with role labels. Debug port assignments appear in the Output panel.
 

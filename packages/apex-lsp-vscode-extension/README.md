@@ -111,9 +111,7 @@ import type { ApexExtensionApi } from '@salesforce/apex-language-server-extensio
 
 const apexExtension = vscode.extensions.getExtension<
   ApexExtensionApi<vscode.CodeLens>
->(
-  'salesforce.apex-language-server-extension',
-);
+>('salesforce.apex-language-server-extension');
 if (!apexExtension) {
   throw new Error('Salesforce Apex Language Server extension is unavailable');
 }
@@ -356,22 +354,29 @@ Optional tag appended to profile filenames for organization.
 #### `apex.environment.jsHeapSizeGB`
 
 **Type**: `number` (0.1-32 GB)  
-**Default**: (Node.js default)  
-**Desktop Only**
+**Default**: Host runtime default
+**Desktop request only; unsupported in web**
 
-Set Node.js heap size for large workspaces. Example: `4` for 4GB. Changing
-this setting automatically restarts the desktop language client because heap
-limits apply only when the server and its workers start.
+Requests a JavaScript heap size from a desktop host. Example: `4` requests
+4 GB. Changing this setting automatically restarts the desktop language client
+because V8 heap limits are selected when the server and workers start.
 
-The data owner receives the configured limit. Each request worker receives
-one-eighth of it, bounded to 512–4096 MB; each compiler worker receives
-one-thirty-second, bounded to 256–1024 MB. The resource loader uses Node.js's
-default limit. These limits apply independently to each worker.
+This setting is not a portable capacity control. VS Code desktop runs language
+servers with its bundled Electron runtime. Electron can retain the requested
+`--max-old-space-size` argument while keeping its own effective V8 heap cap,
+and it may not enforce per-worker Node `resourceLimits`. Browser workers do
+not support configuring their V8 heap.
 
-On startup, the **Apex Language Server Extension (Worker/Server)** Output
-channel records the configured setting, inherited server heap flag, and
-effective V8 caps for the server and workers. Use these entries to verify that a
-heap-size change took effect after the automatic restart.
+The **Apex Language Server Extension (Worker/Server)** Output channel records
+the effective worker V8 cap at startup. Treat the request as applied only when
+that cap matches the intended limit. If it does not, increasing this setting
+cannot expand the language-server heap in that host.
+
+Large-workspace scalability is therefore provided by bounded semantic work and
+avoiding duplicate semantic graphs, not by this setting. A project whose
+required canonical semantic state exceeds a host isolate's heap cap needs a
+future partitioned or remote-server solution; this setting is not an escape
+hatch.
 
 #### `apex.environment.additionalDocumentSchemes`
 
@@ -913,13 +918,18 @@ Then use **Apex: Start Profiling** and **Apex: Stop Profiling** commands to capt
 4. **Adjust Queue Concurrency**: Lower values for `apex.queueProcessing.maxConcurrency`
 5. **Profile Performance** (desktop): Enable profiling to identify bottlenecks
 
-### High Memory Usage (Desktop)
+### High Memory Usage
 
-1. **Increase Heap Size**: `"apex.environment.jsHeapSizeGB": 4`
-2. **Reduce Concurrency**: Lower `apex.queueProcessing.maxConcurrency` values
-3. **Verify the Applied Limits**: After the automatic restart, inspect the
-   **Apex Language Server Extension (Worker/Server)** Output channel for the
-   heap startup configuration entries.
+1. **Reduce Concurrency**: Lower `apex.queueProcessing.maxConcurrency` values.
+2. **Profile the Workload** (desktop): Capture a profile to identify the
+   request or workspace operation retaining memory.
+3. **Check the Effective Heap Cap**: Inspect the **Apex Language Server
+   Extension (Worker/Server)** Output channel after startup. The configured
+   `apex.environment.jsHeapSizeGB` request cannot expand a cap that VS Code's
+   Electron runtime does not honor.
+4. **Report Reproducible Capacity Limits**: Include the project shape, active
+   files, effective cap, and a profile or trace. Very large projects require
+   bounded or partitioned semantic state rather than a larger extension heap.
 
 ### Settings Not Applying
 
