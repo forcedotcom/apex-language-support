@@ -11,6 +11,7 @@ vi.mock('../../src/language-server', () => ({ getClient: vi.fn() }));
 
 import {
   convertProtocolGraphData,
+  getGraphRequestParams,
   graphNodeNavigationUri,
 } from '../../src/graph/showGraph';
 
@@ -94,5 +95,26 @@ describe('graphNodeNavigationUri', () => {
     const uri = graphNodeNavigationUri('/workspace/classes/Test.cls');
 
     expect(uri.toString()).toBe('file:///workspace/classes/Test.cls');
+  });
+});
+
+describe('getGraphRequestParams', () => {
+  it('keeps a file graph request limited to graph data', () => {
+    expect(
+      getGraphRequestParams(true, 'file:///workspace/GiantService.cls'),
+    ).toEqual({
+      type: 'file',
+      fileUri: 'file:///workspace/GiantService.cls',
+      includeMetadata: true,
+      includeDiagnostics: false,
+    });
+  });
+
+  it('uses the workspace graph only when no active Apex file is available', () => {
+    expect(getGraphRequestParams(false, undefined)).toEqual({
+      type: 'all',
+      includeMetadata: true,
+      includeDiagnostics: false,
+    });
   });
 });

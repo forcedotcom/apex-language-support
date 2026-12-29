@@ -8,6 +8,8 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { Effect } from 'effect';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   ApexSymbolManager,
   CompilerService,
@@ -19,6 +21,40 @@ import { getLogger } from '@salesforce/apex-lsp-shared';
 import { GraphDataProcessingService } from '../../src/services/GraphDataProcessingService';
 
 describe('GraphDataProcessingService', () => {
+  it('returns serializable graph data for GiantService without diagnostic analysis', async () => {
+    const uri = 'file:///GiantService.cls';
+    const source = readFileSync(
+      resolve(
+        __dirname,
+        '../../../apex-parser-ast/test/fixtures/performance/large-files/GiantService.cls',
+      ),
+      'utf8',
+    );
+    const symbolManager = new ApexSymbolManager();
+    const table = new SymbolTable();
+    new CompilerService().compile(
+      source,
+      uri,
+      new FullSymbolCollectorListener(table),
+      {
+        includeComments: false,
+        collectReferences: true,
+        resolveReferences: true,
+      },
+    );
+    await Effect.runPromise(symbolManager.addSymbolTable(table, uri));
+    const service = new GraphDataProcessingService(getLogger(), symbolManager);
+
+    const response = await service.processGraphData({
+      type: 'file',
+      fileUri: uri,
+      includeDiagnostics: false,
+    });
+
+    expect(response.data.nodes.length).toBeGreaterThan(1_000);
+    expect(() => JSON.stringify(response)).not.toThrow();
+  });
+
   it('returns graph-only circular dependency advisories with correlations', async () => {
     const uri = 'file:///SelfExtending.cls';
     const symbolManager = new ApexSymbolManager();
