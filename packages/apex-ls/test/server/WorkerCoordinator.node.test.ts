@@ -683,6 +683,94 @@ describe('WorkerCoordinator', () => {
       expect(order).toEqual(['store', 'compile']);
     });
 
+    describe('lifecycle compile commit invalidation', () => {
+      const runChange = async (options: {
+        compiledCount: number;
+        liveVersion: number | undefined;
+      }) => {
+        class CompilingTransport extends MockWorkerTransport {
+          send<R>(
+            handle: WorkerHandle,
+            request: R,
+          ): Effect.Effect<unknown, TransportSendError> {
+            this.sendCalls.push({ role: handle.role, request });
+            const tag = (request as { _tag?: string })._tag;
+            return Effect.succeed(
+              tag === 'CompileDocument'
+                ? { compiledCount: options.compiledCount, elapsedMs: 1 }
+                : { accepted: true },
+            );
+          }
+        }
+        const transport = new CompilingTransport();
+        const invalidate = vi.fn();
+        const dispatcher = makeTransportDispatcher(
+          {
+            transport,
+            dataOwner: { _tag: 'WorkerHandle', role: 'dataOwner' },
+            requestPool: { _tag: 'PoolHandle', role: 'lspRequest', size: 2 },
+            resourceLoader: null,
+            compilationPoolSize: 2,
+            compilationConcurrency: 1,
+          },
+          createSpyLogger(),
+          undefined,
+          () => options.liveVersion,
+          invalidate,
+        );
+        await dispatcher.dispatch('documentChange', {
+          document: {
+            uri: 'file:///Test.cls',
+            languageId: 'apex',
+            version: 2,
+            getText: () => 'public class Test { Integer m() { return 1; } }',
+          },
+        });
+        await vi.waitFor(() =>
+          expect(
+            transport.sendCalls.some(
+              (call) =>
+                (call.request as { _tag?: string })._tag === 'CompileDocument',
+            ),
+          ).toBe(true),
+        );
+        // Let the background compile's continuation run.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return invalidate;
+      };
+
+      it('invalidates diagnostics when the compiled version is still live', async () => {
+        const invalidate = await runChange({
+          compiledCount: 1,
+          liveVersion: 2,
+        });
+
+        expect(invalidate).toHaveBeenCalledWith({
+          uri: 'file:///Test.cls',
+          documentVersion: 2,
+          reason: 'lifecycle-compile',
+        });
+      });
+
+      it('does not invalidate for a compile superseded by a newer live version', async () => {
+        const invalidate = await runChange({
+          compiledCount: 1,
+          liveVersion: 3,
+        });
+
+        expect(invalidate).not.toHaveBeenCalled();
+      });
+
+      it('does not invalidate when the data owner committed nothing', async () => {
+        const invalidate = await runChange({
+          compiledCount: 0,
+          liveVersion: 2,
+        });
+
+        expect(invalidate).not.toHaveBeenCalled();
+      });
+    });
+
     it('skips the compile when the data owner declines a stale store (W-23631139)', async () => {
       class DecliningTransport extends MockWorkerTransport {
         send<R>(

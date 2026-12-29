@@ -24,6 +24,8 @@ export interface SemanticDiagnosticInvalidation {
   readonly graphRevision: number;
   readonly reason:
     | 'symbol-write-back'
+    /** The data owner committed its own compile of an observed document. */
+    | 'lifecycle-compile'
     | 'deferred-reference-drain'
     | 'artifact-installation'
     | 'validation-configuration-change';
