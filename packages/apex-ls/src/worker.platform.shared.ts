@@ -2392,7 +2392,7 @@ async function loadDependentsForReferencesImpl(
     blocking: boolean,
   ) => Promise<unknown> = requestCoordinatorAssistancePromiseShared,
 ): Promise<DependentLoadStats> {
-  const empty: DependentLoadStats = { ingested: 0, references: 0, bytes: 0 };
+  const empty: DependentLoadStats = { ingested: 0, references: 0 };
   try {
     const response = (await fetchDependents(
       'dataOwner:ResolveDependentUris',
@@ -2442,9 +2442,6 @@ async function loadDependentsForReferencesImpl(
     return {
       ingested,
       references,
-      // Native structured-clone transport has no cheap exact byte count. Do not
-      // JSON-serialize the full dependent-table map solely for telemetry.
-      bytes: 0,
     };
   } catch (err) {
     // Dependent pre-fetch is best-effort; reference search can still run on
@@ -2462,7 +2459,6 @@ async function loadDependentsForReferencesImpl(
 interface DependentLoadStats {
   ingested: number;
   references: number;
-  bytes: number;
 }
 
 export const loadDependentsForReferences = (
@@ -2483,7 +2479,6 @@ export const loadDependentsForReferences = (
         Effect.annotateCurrentSpan({
           'implementation.dependent_count': stats.ingested,
           'implementation.dependent_reference_count': stats.references,
-          'implementation.dependent_payload_bytes': stats.bytes,
         }),
       ),
       Effect.map((stats) => stats.ingested),

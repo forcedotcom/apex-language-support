@@ -6,6 +6,8 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
+import { getHeapStatistics } from 'node:v8';
+
 export interface WorkerExecArgvOptions {
   readonly role: string;
   readonly parentExecArgv?: readonly string[];
@@ -26,6 +28,10 @@ const REQUEST_WORKER_MIN_HEAP_MB = 512;
 const REQUEST_WORKER_MAX_HEAP_MB = 4096;
 const COMPILER_WORKER_MIN_HEAP_MB = 256;
 const COMPILER_WORKER_MAX_HEAP_MB = 1024;
+const BYTES_PER_MEGABYTE = 1024 * 1024;
+
+const v8DefaultHeapLimitMb = (): number =>
+  Math.floor(getHeapStatistics().heap_size_limit / BYTES_PER_MEGABYTE);
 
 function boundedFraction(
   totalMb: number,
@@ -46,13 +52,16 @@ function heapLimitForRole(
       return serverHeapMb;
     case 'lspRequest':
       // Full-detail enrichment can materialize a substantial subset of the
-      // graph. Bound each of the request-pool workers so their aggregate cap
-      // remains practical while avoiding Electron's small default heap.
-      return boundedFraction(
-        serverHeapMb,
-        8,
-        REQUEST_WORKER_MIN_HEAP_MB,
-        REQUEST_WORKER_MAX_HEAP_MB,
+      // graph. Do not reduce a request worker below V8's pre-existing default
+      // heap merely because the server's configured budget is smaller.
+      return Math.max(
+        v8DefaultHeapLimitMb(),
+        boundedFraction(
+          serverHeapMb,
+          8,
+          REQUEST_WORKER_MIN_HEAP_MB,
+          REQUEST_WORKER_MAX_HEAP_MB,
+        ),
       );
     case 'compiler':
       // Compilation is one-file-at-a-time work. Its pool is owned by the data

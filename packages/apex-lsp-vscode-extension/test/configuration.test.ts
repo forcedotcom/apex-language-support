@@ -114,6 +114,26 @@ describe('Configuration Module', () => {
       });
     });
 
+    it('reads settings from VS Code proxy-backed configuration values', () => {
+      mockGetConfiguration.mockImplementation((key: string) =>
+        key === 'apex'
+          ? new Proxy(
+              { environment: { jsHeapSizeGB: 4 } },
+              {
+                get(target, property, receiver) {
+                  if (property === 'toJSON') {
+                    return () => target;
+                  }
+                  return Reflect.get(target, property, receiver);
+                },
+              },
+            )
+          : undefined,
+      );
+
+      expect(getWorkspaceSettings().apex.environment.jsHeapSizeGB).toBe(4);
+    });
+
     it('should return workspace settings with default values', () => {
       // Mock configuration values
       mockGetConfiguration.mockImplementation(

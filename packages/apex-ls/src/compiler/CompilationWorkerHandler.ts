@@ -104,43 +104,39 @@ export function createCompilationWorkerHandlers(
           });
 
           const serializeStartedAt = now();
-          const wireTable: SerializedCompilationSymbolTable = {
-            symbols: symbolTable.getAllSymbols(),
-            references: symbolTable.getAllReferences(),
-            hierarchicalReferences: symbolTable.getAllHierarchicalReferences(),
-            occurrenceReferences: symbolTable.getOccurrenceReferences(),
-            metadata: symbolTable.getMetadata(),
-            fileUri: symbolTable.getFileUri(),
-          };
-
-          // The compiler RPC declares this table as a structured-clone payload.
-          // Do not JSON-round-trip it here: that creates both a large string and
-          // a duplicate object graph before native worker transfer begins.
-          const clonedTable = wireTable;
-          const serializeMs = now() - serializeStartedAt;
-          yield* Effect.void.pipe(
+          const wireTable = yield* Effect.sync(
+            (): SerializedCompilationSymbolTable => ({
+              symbols: symbolTable.getAllSymbols(),
+              references: symbolTable.getAllReferences(),
+              hierarchicalReferences:
+                symbolTable.getAllHierarchicalReferences(),
+              occurrenceReferences: symbolTable.getOccurrenceReferences(),
+              metadata: symbolTable.getMetadata(),
+              fileUri: symbolTable.getFileUri(),
+            }),
+          ).pipe(
             Effect.withSpan('compiler.serializeSymbols', {
               attributes: {
                 'document.uri': request.uri,
                 'document.version': request.version,
-                'symbol.count': wireTable.symbols.length,
-                'reference.count': wireTable.references.length,
               },
             }),
           );
+
+          const serializeMs = now() - serializeStartedAt;
 
           const result = {
             uri: request.uri,
             version: request.version,
             detailLevel: request.detailLevel,
-            symbolTable: clonedTable,
+            symbolTable: wireTable,
             parserDiagnostics: compilation.errors,
             warnings: compilation.warnings,
             metrics: {
               compileMs,
               serializeMs,
-              symbolCount: clonedTable.symbols.length,
-              referenceCount: clonedTable.references.length,
+              symbolCount: wireTable.symbols.length,
+              referenceCount: wireTable.references.length,
             },
           };
           return result;

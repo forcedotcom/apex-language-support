@@ -69,10 +69,13 @@ export const getWorkspaceSettings = (): ApexLanguageServerSettings => {
   const rawSettings =
     config.get(EXTENSION_CONSTANTS.APEX_LS_CONFIG_SECTION) ?? {};
 
-  // Isolate VS Code's configuration object without changing undefined values.
-  let settings: any = {};
+  // VS Code wraps configuration values in Proxy objects whose toJSON trap
+  // exposes their serializable shape. structuredClone rejects those proxies.
+  // JSON.parse returns an untyped JSON boundary suitable for the partial
+  // configuration object accepted by mergeWithDefaults.
+  let settings = JSON.parse('{}');
   try {
-    settings = structuredClone(rawSettings);
+    settings = JSON.parse(JSON.stringify(rawSettings));
   } catch (error) {
     console.error('Failed to clone settings, using defaults:', error);
     settings = {};

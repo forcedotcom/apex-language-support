@@ -184,7 +184,7 @@ apex.experimental.workers.resourceLoader.enabled   boolean   default: true
 
 The defaults are resolved from the server-side defaults (`DEFAULT_APEX_SETTINGS` in `apex-lsp-shared`), so every client (VS Code, web, tests, direct LSP) sees the same values. On Node.js, setting the `APEX_WORKER_EXPERIMENT` environment variable forces the topology on regardless of configuration.
 
-Workers inherit debug flags (`apex.debug`, `apex.debugPort`) and profiling mode (`apex.environment.profilingMode`) from the main process via `WorkerExecArgvBuilder`. The heap limit (`apex.environment.jsHeapSizeGB`) is applied to the data-owner worker as a `resourceLimits.maxOldGenerationSizeMb` value rather than an `execArgv` flag. Worker debug ports are auto-assigned and logged to the Output panel with role labels (e.g. `[apex-worker-dataOwner]`).
+Workers inherit debug flags (`apex.debug`, `apex.debugPort`) and profiling mode (`apex.environment.profilingMode`) from the main process via `WorkerExecArgvBuilder`. The configured `apex.environment.jsHeapSizeGB` value is translated from `--max-old-space-size` into Node worker `resourceLimits.maxOldGenerationSizeMb`, rather than forwarded as an `execArgv` flag. The data-owner worker receives the full configured limit; request-pool and compiler workers receive bounded role-specific fractions; the resource-loader retains Node’s default limit. Worker debug ports are auto-assigned and logged to the Output panel with role labels (e.g. `[apex-worker-dataOwner]`).
 
 For worker-topology vocabulary see [`packages/apex-ls/CONTEXT.md`](packages/apex-ls/CONTEXT.md).
 

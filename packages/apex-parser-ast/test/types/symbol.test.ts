@@ -116,6 +116,13 @@ describe('sObject symbol substrate', () => {
       isPrimitive: true,
       originalTypeString: 'String',
     };
+    const parameterType = {
+      name: 'List',
+      isArray: false,
+      isCollection: true,
+      isPrimitive: false,
+      originalTypeString: 'List<String>',
+    };
     const wire = structuredClone({
       symbols: [
         {
@@ -123,7 +130,14 @@ describe('sObject symbol substrate', () => {
           id: 'method-id',
           kind: SymbolKind.Method,
           returnType,
-          parameters: [],
+          parameters: [
+            {
+              ...sobject,
+              id: 'parameter-id',
+              kind: SymbolKind.Parameter,
+              type: parameterType,
+            },
+          ],
         },
       ],
       fileUri: sobject.fileUri,
@@ -131,6 +145,9 @@ describe('sObject symbol substrate', () => {
 
     const [method] = SymbolTable.fromSerializedData(wire).getAllSymbols();
     expect((method as MethodSymbol).returnType.getNamespace()).toBeNull();
+    expect(
+      (method as MethodSymbol).parameters[0].type.getNamespace(),
+    ).toBeNull();
   });
 });
 

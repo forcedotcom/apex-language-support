@@ -6,6 +6,7 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
+import { getHeapStatistics } from 'node:v8';
 import { buildWorkerExecArgv } from '../../src/server/WorkerExecArgvBuilder';
 
 describe('buildWorkerExecArgv', () => {
@@ -114,7 +115,7 @@ describe('buildWorkerExecArgv', () => {
       role: 'lspRequest',
       parentExecArgv: ['--max-old-space-size=32768'],
     });
-    expect(result.maxOldGenerationSizeMb).toBe(4096);
+    expect(result.maxOldGenerationSizeMb).toBeGreaterThanOrEqual(4096);
   });
 
   it('gives compiler workers a smaller bounded fraction of the server heap', () => {
@@ -130,11 +131,22 @@ describe('buildWorkerExecArgv', () => {
     expect(
       buildWorkerExecArgv({ role: 'lspRequest', parentExecArgv })
         .maxOldGenerationSizeMb,
-    ).toBe(512);
+    ).toBeGreaterThanOrEqual(512);
     expect(
       buildWorkerExecArgv({ role: 'compiler', parentExecArgv })
         .maxOldGenerationSizeMb,
     ).toBe(256);
+  });
+
+  it('does not reduce request workers below V8 default heap limit', () => {
+    const result = buildWorkerExecArgv({
+      role: 'lspRequest',
+      parentExecArgv: ['--max-old-space-size=4096'],
+    });
+
+    expect(result.maxOldGenerationSizeMb).toBeGreaterThanOrEqual(
+      Math.floor(getHeapStatistics().heap_size_limit / (1024 * 1024)),
+    );
   });
 
   it('leaves the bounded resource loader heap at its default', () => {

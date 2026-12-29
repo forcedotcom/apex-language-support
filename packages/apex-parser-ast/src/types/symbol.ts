@@ -2759,6 +2759,16 @@ export class SymbolTable {
       if ('initializerType' in sym && isTypeInfo(sym.initializerType)) {
         rehydrateTypeInfoNamespaceAccessor(sym.initializerType);
       }
+      if ('parameters' in sym && Array.isArray(sym.parameters)) {
+        for (const parameter of sym.parameters) {
+          if (isTypeInfo(parameter.type)) {
+            rehydrateTypeInfoNamespaceAccessor(parameter.type);
+          }
+          if (isTypeInfo(parameter.initializerType)) {
+            rehydrateTypeInfoNamespaceAccessor(parameter.initializerType);
+          }
+        }
+      }
       const key = sym.key?.unifiedId ?? sym.id;
       table.symbolMap.set(key, sym);
       table.symbolArray.push(sym);
