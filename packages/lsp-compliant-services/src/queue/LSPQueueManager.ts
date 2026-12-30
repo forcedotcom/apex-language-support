@@ -153,9 +153,10 @@ const CODE_ACTION_COALESCE_MS = 150;
 /**
  * Pool request types whose worker handler recompiles the cursor file from the
  * live in-flight text carried on the request (DispatchCompletion / Hover /
- * Definition / SignatureHelp / CodeAction / DocumentSymbol thread req.content
- * into loadSymbolDataForEnrichment / recompileCursorFileAtFullDetail;
- * SemanticTokens stores req.content and parses it without loading symbol data.
+ * Definition / SignatureHelp / CodeAction / DocumentSymbol / References thread
+ * req.content into loadSymbolDataForEnrichment /
+ * recompileCursorFileAtFullDetail; SemanticTokens stores req.content and parses
+ * it without loading symbol data.
  * These do NOT depend on the dataOwner graph being current for the cursor file,
  * so the cold-read readiness gate is both unnecessary and harmful for them:
  * they fire while typing, so the gate would report 'stale-version'/'timeout'
@@ -182,6 +183,12 @@ const SELF_LOADING_REQUEST_TYPES = new Set<LSPRequestType>([
   'documentSymbol',
   'semanticTokens',
   'diagnostics',
+  // Find-references recompiles the cursor file at full detail from req.content
+  // before resolving parser-owned occurrences. On a cold Web document, gating
+  // it on the data-owner's lifecycle compile can instead route it to the
+  // coordinator-local service, which deliberately has no assistance port and
+  // therefore returns an empty result.
+  'references',
   // renameLocal (W-23631077) recompiles the cursor file STANDALONE from
   // req.content in the pool worker (RenameProcessingService.resolveRename), so like the others it
   // does not depend on the dataOwner graph being current. Without this entry

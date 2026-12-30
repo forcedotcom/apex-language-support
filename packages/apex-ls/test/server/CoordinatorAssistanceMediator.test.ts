@@ -36,6 +36,12 @@ function makeMockWorker(): EventEmitter & { postMessage: Mock } {
   return emitter as any;
 }
 
+function makeMockPort(): EventEmitter & { postMessage: Mock } {
+  const emitter = new EventEmitter();
+  (emitter as unknown as { postMessage: Mock }).postMessage = vi.fn();
+  return emitter as EventEmitter & { postMessage: Mock };
+}
+
 function makeRequest(
   overrides?: Partial<AssistanceRequestPayload>,
 ): AssistanceRequestPayload {
@@ -71,6 +77,18 @@ describe('CoordinatorAssistanceMediator', () => {
 
   beforeEach(() => {
     logger = createSpyLogger();
+  });
+
+  it('requests startup heap configuration after attaching the assistance port', () => {
+    const mediator = new CoordinatorAssistanceMediator(vi.fn(), logger);
+    const worker = makeMockWorker();
+    const port = makeMockPort();
+
+    mediator.attachToWorkers([worker as any], [port as any], ['dataOwner']);
+
+    expect(port.postMessage).toHaveBeenCalledWith({
+      _tag: 'WorkerHeapDiagnosticsRequest',
+    });
   });
 
   it('routes blocking request to handler and responds', async () => {

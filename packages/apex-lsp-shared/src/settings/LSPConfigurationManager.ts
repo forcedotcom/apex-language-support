@@ -249,7 +249,7 @@ export class LSPConfigurationManager {
    * @returns The current language server settings
    */
   public getSettings(): ApexLanguageServerSettings {
-    return JSON.parse(JSON.stringify(this.settingsManager.getSettings()));
+    return structuredClone(this.settingsManager.getSettings());
   }
 
   /**

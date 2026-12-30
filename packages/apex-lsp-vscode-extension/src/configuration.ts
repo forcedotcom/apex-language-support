@@ -50,8 +50,8 @@ const createSerializableNotification = (
   settings: ApexLanguageServerSettings,
 ) => {
   try {
-    // Create a deep clone to ensure serializability
-    const cleanSettings = JSON.parse(JSON.stringify(settings));
+    // Isolate the notification without changing undefined settings values.
+    const cleanSettings = structuredClone(settings);
     return { settings: cleanSettings };
   } catch (error) {
     console.error('Failed to create serializable notification:', error);
@@ -69,8 +69,11 @@ export const getWorkspaceSettings = (): ApexLanguageServerSettings => {
   const rawSettings =
     config.get(EXTENSION_CONSTANTS.APEX_LS_CONFIG_SECTION) ?? {};
 
-  // Create a deep clone to ensure serializability
-  let settings: any = {};
+  // VS Code wraps configuration values in Proxy objects whose toJSON trap
+  // exposes their serializable shape. structuredClone rejects those proxies.
+  // JSON.parse returns an untyped JSON boundary suitable for the partial
+  // configuration object accepted by mergeWithDefaults.
+  let settings = JSON.parse('{}');
   try {
     settings = JSON.parse(JSON.stringify(rawSettings));
   } catch (error) {
@@ -129,6 +132,7 @@ export const registerConfigurationChangeListener = (
   client: Pick<ApexClientCore, 'notify'>,
   rawClient: Pick<BaseLanguageClient, 'setTrace'>,
   serverMode: ServerMode,
+  restartForHeapSizeChange?: () => Promise<void>,
 ): vscode.Disposable => {
   // Track last known settings to produce before/after change diffs
   let previousSettings = getWorkspaceSettingsForServerMode(serverMode);
@@ -167,7 +171,28 @@ export const registerConfigurationChangeListener = (
         alwaysLogToOutputChannel(
           generateChangeSummary(previousSettings, settings),
         );
+        const heapSizeChanged =
+          previousSettings.apex.environment?.jsHeapSizeGB !==
+          settings.apex.environment?.jsHeapSizeGB;
         previousSettings = settings;
+
+        // V8 reads --max-old-space-size only while spawning the server. The
+        // server then translates that inherited flag into the data owner's
+        // Worker resourceLimits. A runtime configuration notification cannot
+        // change either existing isolate, so relaunch before forwarding this
+        // restart-required setting to the old process.
+        if (
+          event.affectsConfiguration('apex.environment.jsHeapSizeGB') &&
+          heapSizeChanged &&
+          restartForHeapSizeChange
+        ) {
+          logToOutputChannel(
+            'Restarting Apex Language Server to apply JavaScript heap size change',
+            'info',
+          );
+          await restartForHeapSizeChange();
+          return;
+        }
 
         // Update trace level if trace.server configuration changed
         if (

@@ -341,9 +341,9 @@ describe('Worker concurrency + interop (live assistance bus)', () => {
         ),
       );
 
-      // The write-back: a fresh symbol table for writtenUri at v1. We re-query
-      // its already-merged table and re-submit it as an enriched write-back at a
-      // higher detail level so it is ACCEPTED (detail level increases).
+      // The lifecycle compile can already have committed a full-detail table at
+      // v1. Mark this as semantic enrichment so the write-back is accepted as a
+      // resolution update rather than rejected as a same-detail replay.
       const writeBack = Effect.promise(() =>
         dispatcher.queryDataOwner('UpdateSymbolSubset', {
           uri: writtenUri,
@@ -356,6 +356,7 @@ describe('Worker concurrency + interop (live assistance bus)', () => {
             fileUri: writtenUri,
           },
           enrichedDetailLevel: 'full',
+          semanticEnrichment: true,
           sourceWorkerId: 'test-writer',
         }),
       );

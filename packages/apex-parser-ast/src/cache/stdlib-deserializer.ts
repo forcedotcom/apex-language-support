@@ -45,7 +45,7 @@ import {
   ScopeType,
 } from '../types/symbol';
 
-import { TypeInfo } from '../types/typeInfo';
+import { TypeInfo, withTypeInfoNamespaceAccessor } from '../types/typeInfo';
 
 /**
  * Result of deserialization
@@ -526,19 +526,21 @@ export class StandardLibraryDeserializer {
       (tp: ProtoTypeReference) => this.convertTypeReference(tp),
     );
 
-    const typeInfo: TypeInfo = {
-      name: proto.name,
-      originalTypeString: proto.originalTypeString,
-      isArray: proto.isArray,
-      isCollection: proto.isCollection,
-      isPrimitive: proto.isPrimitive,
-      isBuiltIn: proto.isPrimitive,
-      typeParameters: typeParameters.length > 0 ? typeParameters : undefined,
-      keyType: proto.keyType
-        ? this.convertTypeReference(proto.keyType)
-        : undefined,
-      getNamespace: () => null,
-    };
+    const typeInfo: TypeInfo = withTypeInfoNamespaceAccessor(
+      {
+        name: proto.name,
+        originalTypeString: proto.originalTypeString,
+        isArray: proto.isArray,
+        isCollection: proto.isCollection,
+        isPrimitive: proto.isPrimitive,
+        isBuiltIn: proto.isPrimitive,
+        typeParameters: typeParameters.length > 0 ? typeParameters : undefined,
+        keyType: proto.keyType
+          ? this.convertTypeReference(proto.keyType)
+          : undefined,
+      },
+      () => null,
+    );
 
     return typeInfo;
   }
@@ -547,15 +549,17 @@ export class StandardLibraryDeserializer {
    * Create a void TypeInfo
    */
   private createVoidType(): TypeInfo {
-    return {
-      name: 'void',
-      originalTypeString: 'void',
-      isArray: false,
-      isCollection: false,
-      isPrimitive: true,
-      isBuiltIn: true,
-      getNamespace: () => null,
-    };
+    return withTypeInfoNamespaceAccessor(
+      {
+        name: 'void',
+        originalTypeString: 'void',
+        isArray: false,
+        isCollection: false,
+        isPrimitive: true,
+        isBuiltIn: true,
+      },
+      () => null,
+    );
   }
 
   /**

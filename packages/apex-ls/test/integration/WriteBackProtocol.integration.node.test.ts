@@ -184,6 +184,21 @@ describe('WriteBackProtocol Integration Tests', () => {
       expect(updateResult.versionMismatch).toBe(false);
       expect(updateResult.merged).toBe(0);
 
+      // Semantic enrichment can update resolution state without changing the
+      // structural symbol collection level.
+      const semanticUpdate = yield* topology.dataOwner.UpdateSymbolSubset(
+        new UpdateSymbolSubset({
+          uri: TEST_URI,
+          documentVersion: 1,
+          enrichedSymbolTable: enrichedSymbols,
+          enrichedDetailLevel: 'public-api' as const,
+          semanticEnrichment: true,
+          sourceWorkerId: 'test-worker-semantic-enrichment',
+        }),
+      );
+      expect(semanticUpdate.accepted).toBe(true);
+      expect(semanticUpdate.versionMismatch).toBe(false);
+
       logger.info(
         () =>
           `Same-level write-back correctly rejected: accepted=${updateResult.accepted}`,

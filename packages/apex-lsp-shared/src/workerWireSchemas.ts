@@ -22,7 +22,16 @@
  */
 
 import { Schema } from 'effect';
+import * as Transferable from 'effect/workers/Transferable';
 import { MissingArtifactPayloadSchema } from './wireSchemas';
+
+/**
+ * A worker-RPC field transported with native structured clone rather than
+ * Effect's default JSON codec. Parser DTOs and LSP results legitimately retain
+ * `undefined` fields which structured clone preserves but canonical JSON
+ * rejects.
+ */
+const StructuredClonePayload = Transferable.schema(Schema.Any, () => []);
 
 // ---------------------------------------------------------------------------
 // Worker roles
@@ -143,8 +152,8 @@ export class QuerySymbolSubset extends Schema.TaggedClass<QuerySymbolSubset>()(
   },
 ) {
   static readonly success = Schema.Struct({
-    /** JSON-encoded symbol table entries keyed by URI */
-    entries: Schema.Record(Schema.String, Schema.Unknown),
+    /** Parser-owned symbol-table entries keyed by URI. */
+    entries: Schema.Record(Schema.String, StructuredClonePayload),
     /** Document version for each URI (for write-back validation) */
     versions: Schema.Record(Schema.String, Schema.Number),
     /** Current detail level for each URI */
@@ -336,6 +345,10 @@ export class CompileDocument extends Schema.TaggedClass<CompileDocument>()(
     languageId: Schema.String,
     version: Schema.Number,
     priority: Schema.Literals(['high', 'low']),
+    /** Lifecycle compilation defaults to private; semantic requests may promote the current snapshot to full. */
+    detailLevel: Schema.optional(
+      Schema.Literals(['public-api', 'protected', 'private', 'full']),
+    ),
     /** Editor-session epoch captured with the lifecycle notification. */
     sessionEpoch: Schema.optional(Schema.Number),
     /** Lifecycle notification that scheduled this interactive compilation. */
@@ -405,8 +418,8 @@ export class ResourceLoaderGetSymbolTable extends Schema.TaggedClass<ResourceLoa
 ) {
   static readonly success = Schema.Struct({
     found: Schema.Boolean,
-    /** JSON-encoded symbol table, or undefined if not found */
-    symbolTable: Schema.optional(Schema.Unknown),
+    /** Parser-owned symbol-table DTO, absent if not found. */
+    symbolTable: Schema.optional(StructuredClonePayload),
   });
   static readonly failure = Schema.Struct({
     _tag: Schema.Literal('ResourceLoaderError'),
@@ -431,8 +444,8 @@ export class ResourceLoaderGetSymbolTables extends Schema.TaggedClass<ResourceLo
   },
 ) {
   static readonly success = Schema.Struct({
-    /** Class path to JSON-encoded symbol table; missing paths are omitted. */
-    entries: Schema.Record(Schema.String, Schema.Unknown),
+    /** Class path to parser-owned symbol-table DTO; missing paths are omitted. */
+    entries: Schema.Record(Schema.String, StructuredClonePayload),
   });
   static readonly failure = Schema.Struct({
     _tag: Schema.Literal('ResourceLoaderError'),
@@ -719,7 +732,7 @@ export class DispatchHover extends Schema.TaggedClass<DispatchHover>()(
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -738,7 +751,7 @@ export class DispatchDefinition extends Schema.TaggedClass<DispatchDefinition>()
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -764,7 +777,7 @@ export class DispatchCompletion extends Schema.TaggedClass<DispatchCompletion>()
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -783,7 +796,7 @@ export class DispatchSignatureHelp extends Schema.TaggedClass<DispatchSignatureH
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -801,7 +814,7 @@ export class DispatchCodeAction extends Schema.TaggedClass<DispatchCodeAction>()
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -851,7 +864,7 @@ export class DispatchReferences extends Schema.TaggedClass<DispatchReferences>()
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -876,7 +889,7 @@ export class DispatchRename extends Schema.TaggedClass<DispatchRename>()(
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -891,7 +904,7 @@ export class DispatchPrepareRename extends Schema.TaggedClass<DispatchPrepareRen
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -907,7 +920,7 @@ export class DispatchImplementation extends Schema.TaggedClass<DispatchImplement
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -928,7 +941,7 @@ export class DispatchDocumentSymbol extends Schema.TaggedClass<DispatchDocumentS
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -948,7 +961,7 @@ export class DispatchSemanticTokens extends Schema.TaggedClass<DispatchSemanticT
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -963,7 +976,7 @@ export class DispatchFoldingRange extends Schema.TaggedClass<DispatchFoldingRang
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -978,7 +991,7 @@ export class DispatchCodeLens extends Schema.TaggedClass<DispatchCodeLens>()(
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -993,7 +1006,7 @@ export class DispatchDiagnostic extends Schema.TaggedClass<DispatchDiagnostic>()
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Struct({ result: Schema.Unknown });
+  static readonly success = Schema.Struct({ result: StructuredClonePayload });
   static readonly failure = DispatchError;
 }
 
@@ -1036,13 +1049,16 @@ export class UpdateSymbolSubset extends Schema.TaggedClass<UpdateSymbolSubset>()
   {
     uri: Schema.String,
     documentVersion: Schema.Number, // Version this enrichment is based on
-    enrichedSymbolTable: Schema.Unknown, // Serialized SymbolTable
+    /** Parser-owned DTO transported by native worker structured clone. */
+    enrichedSymbolTable: StructuredClonePayload,
     enrichedDetailLevel: Schema.Literals([
       'public-api',
       'protected',
       'private',
       'full',
     ]),
+    /** The table adds semantic resolution at the same structural detail level. */
+    semanticEnrichment: Schema.optional(Schema.Boolean),
     sourceWorkerId: Schema.String, // For debugging/metrics
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),
@@ -1104,7 +1120,7 @@ export class ResolveDepUris extends Schema.TaggedClass<ResolveDepUris>()(
   },
 ) {
   static readonly success = Schema.Struct({
-    entries: Schema.Record(Schema.String, Schema.Unknown),
+    entries: Schema.Record(Schema.String, StructuredClonePayload),
   });
   static readonly failure = Schema.Struct({
     _tag: Schema.Literal('ResolveDepUrisError'),
@@ -1133,7 +1149,7 @@ export class ResolveDependentUris extends Schema.TaggedClass<ResolveDependentUri
   },
 ) {
   static readonly success = Schema.Struct({
-    entries: Schema.Record(Schema.String, Schema.Unknown),
+    entries: Schema.Record(Schema.String, StructuredClonePayload),
   });
   static readonly failure = Schema.Struct({
     _tag: Schema.Literal('ResolveDependentUrisError'),
@@ -1416,7 +1432,7 @@ export class QueryGraphData extends Schema.TaggedClass<QueryGraphData>()(
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Unknown;
+  static readonly success = StructuredClonePayload;
   static readonly failure = Schema.Struct({
     _tag: Schema.Literal('QueryGraphDataError'),
     message: Schema.String,
@@ -1432,7 +1448,7 @@ export class QueryDebuggerMetadata extends Schema.TaggedClass<QueryDebuggerMetad
     traceContext: Schema.optional(Schema.String),
   },
 ) {
-  static readonly success = Schema.Unknown;
+  static readonly success = StructuredClonePayload;
   static readonly failure = Schema.TaggedStruct('QueryDebuggerMetadataError', {
     message: Schema.String,
   });
@@ -1485,10 +1501,10 @@ export class DataOwnerQuerySymbolByName extends Schema.TaggedClass<DataOwnerQuer
       }),
     ),
     /**
-     * Serialized symbol tables keyed by owning file URI, so the worker can
+     * Parser-owned symbol-table DTOs keyed by owning file URI, so the worker can
      * ingest them locally (mirrors ResolveDepUris.entries).
      */
-    entries: Schema.Record(Schema.String, Schema.Unknown),
+    entries: Schema.Record(Schema.String, StructuredClonePayload),
   });
   static readonly failure = Schema.Struct({
     _tag: Schema.Literal('DataOwnerQuerySymbolByNameError'),
