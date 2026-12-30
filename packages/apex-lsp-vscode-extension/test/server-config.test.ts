@@ -326,6 +326,11 @@ describe('Server Config Module', () => {
       expect(getDebugExecArgv(serverOptions)).toContain(
         '--max-old-space-size=4096',
       );
+      expect(logToOutputChannel).toHaveBeenCalledWith(
+        'Language-server heap launch configuration: setting=4GB, ' +
+          'execArgv=--max-old-space-size=4096',
+        'info',
+      );
     });
 
     it('should not add heap size flag when jsHeapSizeGB is not set', () => {

@@ -8,7 +8,6 @@
 
 import * as vscode from 'vscode';
 import { formattedError, getLogLevel } from '@salesforce/apex-lsp-shared';
-import type { DocumentSemanticStateParams } from '@salesforce/apex-lsp-shared';
 import { logToOutputChannel } from './logging';
 import {
   getProfilingStatus,
@@ -30,19 +29,6 @@ let logLevelStatusItems: {
 const LOG_LEVELS = ['debug', 'info', 'warning', 'error'] as const;
 
 let apexServerStatusItem: vscode.LanguageStatusItem | undefined;
-let apexDocumentSemanticStatusItem: vscode.LanguageStatusItem | undefined;
-const documentSemanticStates = new Map<string, DocumentSemanticStateParams>();
-
-const documentSemanticStageRank: Readonly<
-  Record<DocumentSemanticStateParams['lifecycleStage'], number>
-> = {
-  compiling: 0,
-  stale: 0,
-  'parser-current': 1,
-  'semantic-pending': 2,
-  'semantically-current': 3,
-  blocked: 3,
-};
 let profilingToggleItem: vscode.LanguageStatusItem | undefined;
 
 /**
@@ -235,136 +221,6 @@ export const createApexServerStatusItem = (
   };
   apexServerStatusItem.busy = true;
   context.subscriptions.push(apexServerStatusItem);
-};
-
-/** Creates the active-editor status item from server-owned semantic state. */
-export const createApexDocumentSemanticStatusItem = (
-  context: vscode.ExtensionContext,
-): void => {
-  apexDocumentSemanticStatusItem = vscode.languages.createLanguageStatusItem(
-    'apex-ls-ts.documentSemanticStatus',
-    { language: 'apex' },
-  );
-  apexDocumentSemanticStatusItem.name = 'Apex-LS-TS Active File Analysis';
-  apexDocumentSemanticStatusItem.text = 'Apex analysis pending';
-  apexDocumentSemanticStatusItem.detail =
-    'Waiting for server-owned semantic state';
-  apexDocumentSemanticStatusItem.severity =
-    vscode.LanguageStatusSeverity.Information;
-  apexDocumentSemanticStatusItem.busy = true;
-  context.subscriptions.push(apexDocumentSemanticStatusItem);
-  context.subscriptions.push(
-    vscode.window.onDidChangeActiveTextEditor((editor) => {
-      const state = editor
-        ? documentSemanticStates.get(editor.document.uri.toString())
-        : undefined;
-      if (state) {
-        renderApexDocumentSemanticStatus(state);
-      } else {
-        renderPendingApexDocumentSemanticStatus();
-      }
-    }),
-  );
-  context.subscriptions.push(
-    vscode.workspace.onDidCloseTextDocument((document) => {
-      const uri = document.uri.toString();
-      documentSemanticStates.delete(uri);
-      if (vscode.window.activeTextEditor?.document.uri.toString() === uri) {
-        renderPendingApexDocumentSemanticStatus();
-      }
-    }),
-  );
-};
-
-/** Renders only the semantic state reported by the language server. */
-export const updateApexDocumentSemanticStatus = (
-  state: DocumentSemanticStateParams,
-): void => {
-  const existing = documentSemanticStates.get(state.uri);
-  if (existing && existing.documentVersion > state.documentVersion) return;
-  if (
-    existing &&
-    existing.documentVersion === state.documentVersion &&
-    documentSemanticStageRank[existing.lifecycleStage] >
-      documentSemanticStageRank[state.lifecycleStage]
-  ) {
-    return;
-  }
-  documentSemanticStates.set(state.uri, state);
-  const activeUri = vscode.window.activeTextEditor?.document.uri.toString();
-  if (activeUri !== undefined && activeUri !== state.uri) return;
-  renderApexDocumentSemanticStatus(state);
-};
-
-/** Clears cached semantic state when the language server restarts. */
-export const clearApexDocumentSemanticStatusState = (): void => {
-  documentSemanticStates.clear();
-  renderPendingApexDocumentSemanticStatus();
-};
-
-const renderApexDocumentSemanticStatus = (
-  state: DocumentSemanticStateParams,
-): void => {
-  if (!apexDocumentSemanticStatusItem) return;
-
-  const prerequisiteDetail = state.unresolvedPrerequisites.length
-    ? `; awaiting ${state.unresolvedPrerequisites.join(', ')}`
-    : '';
-  const presentation = {
-    compiling: {
-      text: '$(sync~spin) Analyzing current version',
-      detail: 'Compilation is pending for the current file version',
-      severity: vscode.LanguageStatusSeverity.Information,
-      busy: true,
-    },
-    'parser-current': {
-      text: '$(check) Syntax checked; semantic analysis pending',
-      detail: 'Parser state is current; semantic prerequisites remain',
-      severity: vscode.LanguageStatusSeverity.Information,
-      busy: true,
-    },
-    'semantic-pending': {
-      text: '$(sync~spin) Semantic analysis pending',
-      detail: 'Parser state is current; semantic prerequisites remain',
-      severity: vscode.LanguageStatusSeverity.Information,
-      busy: true,
-    },
-    'semantically-current': {
-      text: '$(check) Semantically current',
-      detail: 'Semantic analysis is current for this file version',
-      severity: vscode.LanguageStatusSeverity.Information,
-      busy: false,
-    },
-    blocked: {
-      text: '$(warning) Analysis incomplete',
-      detail: 'Semantic analysis is blocked',
-      severity: vscode.LanguageStatusSeverity.Warning,
-      busy: false,
-    },
-    stale: {
-      text: '$(sync~spin) Analysis stale: newer edit pending',
-      detail: 'A newer file version has superseded this analysis',
-      severity: vscode.LanguageStatusSeverity.Warning,
-      busy: true,
-    },
-  }[state.lifecycleStage];
-
-  apexDocumentSemanticStatusItem.text = presentation.text;
-  apexDocumentSemanticStatusItem.detail =
-    `${presentation.detail} (version ${state.documentVersion}, ${state.detailLevel})` +
-    prerequisiteDetail;
-  apexDocumentSemanticStatusItem.severity = presentation.severity;
-  apexDocumentSemanticStatusItem.busy = presentation.busy;
-};
-
-const renderPendingApexDocumentSemanticStatus = (): void => {
-  if (!apexDocumentSemanticStatusItem) return;
-  apexDocumentSemanticStatusItem.text = 'Apex analysis pending';
-  apexDocumentSemanticStatusItem.detail =
-    'Waiting for server-owned semantic state';
-  apexDocumentSemanticStatusItem.severity =
-    vscode.LanguageStatusSeverity.Information;
-  apexDocumentSemanticStatusItem.busy = true;
 };
 
 export const updateApexServerStatusLoading = (message: string) => {

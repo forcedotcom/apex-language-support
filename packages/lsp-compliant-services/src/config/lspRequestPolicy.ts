@@ -36,7 +36,13 @@ const LSP_REQUEST_POLICY: Record<LSPRequestType, LspRequestPolicy> = {
     enrichmentRequirement: 'public-api',
   },
   diagnostics: { priority: Priority.Normal, enrichmentRequirement: 'full' },
-  codeAction: { priority: Priority.Low, enrichmentRequirement: 'full' },
+  // CodeActionProcessingService builds its own parser-owned, request-scoped
+  // parse context for range-based refactorings. Its imported symbol table is
+  // only used for optional cursor context, so the data owner's normal
+  // private-detail open table is sufficient. Requiring full here makes every
+  // startup code-action request independently rebuild a large file's full
+  // table in a request worker, even though that table is not written back.
+  codeAction: { priority: Priority.Low, enrichmentRequirement: 'private' },
   signatureHelp: {
     priority: Priority.Immediate,
     enrichmentRequirement: 'full',

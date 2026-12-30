@@ -7,6 +7,10 @@
  */
 
 import { Schema } from 'effect';
+import * as Transferable from 'effect/workers/Transferable';
+
+/** Compiler-result table payload sent through native worker structured clone. */
+const StructuredClonePayload = Transferable.schema(Schema.Any, () => []);
 
 const SymbolStateRecorderDetail = Schema.Literals(['off', 'summary', 'full']);
 
@@ -44,23 +48,7 @@ export type SerializedParserDiagnostic = Schema.Schema.Type<
   typeof SerializedParserDiagnostic
 >;
 
-export const SerializedCompilationSymbolTable = Schema.Struct({
-  // Symbol/reference payloads already have an established JSON wire shape.
-  // Keep their leaves opaque here while making the table envelope explicit.
-  symbols: Schema.Array(Schema.Unknown),
-  references: Schema.Array(Schema.Unknown),
-  hierarchicalReferences: Schema.Array(Schema.Unknown),
-  // Method-body occurrence references kept apart from `references`.
-  occurrenceReferences: Schema.optional(Schema.Array(Schema.Unknown)),
-  metadata: Schema.Struct({
-    fileUri: Schema.String,
-    documentVersion: Schema.Number,
-    hasErrors: Schema.optional(Schema.Boolean),
-    parseCompleteness: Schema.Literals(['complete', 'incomplete', 'unknown']),
-    occurrencesIncomplete: Schema.optional(Schema.Boolean),
-  }),
-  fileUri: Schema.String,
-});
+export const SerializedCompilationSymbolTable = StructuredClonePayload;
 export type SerializedCompilationSymbolTable = Schema.Schema.Type<
   typeof SerializedCompilationSymbolTable
 >;
@@ -70,7 +58,8 @@ export const CompilationMetrics = Schema.Struct({
   serializeMs: Schema.Number,
   symbolCount: Schema.Number,
   referenceCount: Schema.Number,
-  payloadSizeBytes: Schema.Number,
+  /** Omitted when exact JSON byte measurement would duplicate a large table. */
+  payloadSizeBytes: Schema.optional(Schema.Number),
 });
 export type CompilationMetrics = Schema.Schema.Type<typeof CompilationMetrics>;
 

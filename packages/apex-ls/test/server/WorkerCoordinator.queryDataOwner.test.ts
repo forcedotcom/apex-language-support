@@ -102,6 +102,49 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
     expect(pooled[0]).toBeInstanceOf(DispatchHover);
   });
 
+  it('coalesces canonical detail promotion for one live snapshot', async () => {
+    const logger = createSpyLogger();
+    let resolveCompile: (() => void) | undefined;
+    const compileStarted = new Promise<void>((resolve) => {
+      resolveCompile = resolve;
+    });
+    const { topology, sent } = makeFakeTopology((message) => {
+      if (message instanceof CompileDocument) {
+        return compileStarted.then(() => ({ compiledCount: 1, elapsedMs: 1 }));
+      }
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      () => 'public class LiveBuffer {}',
+      () => 7,
+    );
+
+    const detail = {
+      uri: 'file:///workspace/LiveBuffer.cls',
+      content: 'public class LiveBuffer {}',
+      documentVersion: 7,
+      requiredDetailLevel: 'full' as const,
+    };
+    const first = dispatcher.queryDataOwner('EnsureSymbolDetail', detail);
+    const second = dispatcher.queryDataOwner('EnsureSymbolDetail', detail);
+    resolveCompile?.();
+    await Promise.all([first, second]);
+
+    const compiles = sent.filter(
+      (message) => message instanceof CompileDocument,
+    ) as CompileDocument[];
+    expect(compiles).toHaveLength(1);
+    expect(compiles[0]).toMatchObject({
+      uri: detail.uri,
+      content: detail.content,
+      version: detail.documentVersion,
+      detailLevel: 'full',
+      priority: 'high',
+    });
+  });
+
   it.each([
     ['implementation', DispatchImplementation],
     ['diagnostics', DispatchDiagnostic],
@@ -369,7 +412,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
   it('invalidates diagnostics after accepted symbol write-back, but not rejected write-back', async () => {
     const logger = createSpyLogger();
     const invalidate = vi.fn();
-    const { topology } = makeFakeTopology((message) =>
+    const { topology, sent } = makeFakeTopology((message) =>
       message instanceof UpdateSymbolSubset
         ? { accepted: true, merged: 1, versionMismatch: false }
         : { entries: {} },
@@ -387,7 +430,11 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       documentVersion: 4,
       enrichedSymbolTable: {},
       enrichedDetailLevel: 'full',
+      semanticEnrichment: true,
       sourceWorkerId: 'test-worker',
+    });
+    expect(sent[0]).toMatchObject({
+      semanticEnrichment: true,
     });
     expect(invalidate).toHaveBeenCalledWith({
       uri: 'file:///workspace/Consumer.cls',

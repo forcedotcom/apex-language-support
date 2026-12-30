@@ -28,7 +28,6 @@ import {
   type QueueStateParams,
   type QueueStateResult,
   type RequestWorkspaceLoadParams,
-  type DocumentSemanticStateParams,
   type SendWorkspaceBatchParams,
   type SendWorkspaceBatchResult,
   type WorkspaceIngestionCompleteParams,
@@ -182,7 +181,7 @@ interface CoreHandle {
   readonly workspaceLoadFailed: (params: WorkspaceLoadFailedParams) => void;
   readonly queueState: (params: QueueStateParams) => Promise<QueueStateResult>;
 
-  // --- Typed apex/* handler registrations (4 serverToClient) ---
+  // --- Typed apex/* handler registrations (3 serverToClient) ---
   readonly onFindMissingArtifact: (
     handler: (
       params: FindMissingArtifactParams,
@@ -193,9 +192,6 @@ interface CoreHandle {
   ) => Disposable;
   readonly onWorkspaceIngestionComplete: (
     handler: (params: WorkspaceIngestionCompleteParams) => void,
-  ) => Disposable;
-  readonly onDocumentSemanticState: (
-    handler: (params: DocumentSemanticStateParams) => void,
   ) => Disposable;
   readonly onQueueStateChanged: (
     handler: (params: QueueStateChangedParams) => void,
@@ -767,7 +763,6 @@ export class ApexClientCore implements ApexStandardLspClient {
       onRequestWorkspaceLoad: built.apexSurface.onRequestWorkspaceLoad,
       onWorkspaceIngestionComplete:
         built.apexSurface.onWorkspaceIngestionComplete,
-      onDocumentSemanticState: built.apexSurface.onDocumentSemanticState,
       onQueueStateChanged: built.apexSurface.onQueueStateChanged,
     };
     return new ApexClientCore(handle, closeScope);
@@ -1018,13 +1013,6 @@ export class ApexClientCore implements ApexStandardLspClient {
     handler: (params: WorkspaceIngestionCompleteParams) => void,
   ): Disposable {
     return this.handle.onWorkspaceIngestionComplete(handler);
-  }
-
-  /** Register a handler for `apex/documentSemanticState` notifications. */
-  onDocumentSemanticState(
-    handler: (params: DocumentSemanticStateParams) => void,
-  ): Disposable {
-    return this.handle.onDocumentSemanticState(handler);
   }
 
   /**

@@ -274,7 +274,8 @@ The extension does **not** directly call Salesforce REST/SOAP APIs. Customer org
 
 - Data originates from `vscode.workspace.fs.readFile()` (controlled by the host)
 - The postMessage boundary uses structured clone (no executable code transfer)
-- The worker sanitizes outgoing messages via `JSON.parse(JSON.stringify())` round-trip
+- Native structured clone rejects non-cloneable outgoing payloads; the worker no
+  longer applies a lossy JSON round-trip before sending protocol messages.
 
 **Recommendation:** Add Effect Schema validation (already used elsewhere via `WireIdentifierSpecSchema`) for `SendWorkspaceBatchParams` and the `__metadata.json` structure inside ZIP batches. This adds defense-in-depth against malformed data from a compromised host or filesystem provider.
 
@@ -541,7 +542,7 @@ The following areas were explicitly reviewed and found to be clean:
 | Web Worker loading                 | Clean  | Workers are loaded from same-origin extension resources (`vscode.Uri.joinPath(context.extensionUri, ...)`). No blob URLs.                           |
 | Webview sandboxing                 | Clean  | All 3 webviews use `vscode.window.createWebviewPanel` with `localResourceRoots` properly restricted to the extension's own directories.             |
 | Direct Salesforce API calls        | Clean  | Extension does not make direct calls to Salesforce APIs. Org data enters through the VS Code filesystem provider API.                               |
-| postMessage sanitization           | Clean  | Worker sanitizes outgoing messages via `JSON.parse(JSON.stringify())` round-trip to strip non-cloneable values.                                     |
+| postMessage transport              | Clean  | Native structured clone transports messages and rejects non-cloneable payloads; no lossy JSON sanitization wrapper is applied.                      |
 | Wire schema validation             | Clean  | Data crossing postMessage boundary for artifact resolution uses Effect Schema (`WireIdentifierSpecSchema`) for validation.                          |
 | CSP on webviews                    | Clean  | All 3 webviews enforce CSP with nonces: `default-src 'none'; script-src 'nonce-...'`.                                                               |
 | HTML escaping utility              | Clean  | `escapeHtml()` function exists and uses the safe `textContent`/`innerHTML` pattern. Now applied to all webview error strings (W-6 resolved).        |
@@ -555,7 +556,7 @@ The repository already has several strong security practices in place:
 **Web / Browser Security:**
 
 - **Content Security Policy** with nonces on all 3 webviews (`default-src 'none'; script-src 'nonce-...'`)
-- **postMessage sanitization** on the web worker via JSON round-trip stripping
+- **Native structured-clone transport** at the web-worker boundary; non-cloneable payloads are rejected rather than JSON-sanitized
 - **Effect Schema validation** for wire data crossing the postMessage boundary
 - **`localResourceRoots`** properly scoped on all webviews to prevent access to files outside the extension
 - **No browser storage** of customer data -- no localStorage, sessionStorage, or IndexedDB usage

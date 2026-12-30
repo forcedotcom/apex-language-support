@@ -7,7 +7,6 @@
  */
 
 import { Range, SymbolLocation } from './symbol';
-import { getLogger } from '@salesforce/apex-lsp-shared';
 
 /**
  * Represents the context in which a symbol reference is used
@@ -270,8 +269,6 @@ export interface SymbolReferenceOptions {
  * Enhanced SymbolReference implementation with computed properties
  */
 export class EnhancedSymbolReference implements SymbolReference {
-  private _logger = getLogger();
-
   public resolvedSymbolId?: string;
   public parentContext?: string;
   public access?: 'read' | 'write' | 'readwrite';

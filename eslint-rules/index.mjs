@@ -6,6 +6,8 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
+import workerRpcWireContractRule from './worker-rpc-wire-contract.mjs';
+
 const PLACEHOLDER_NAME =
   /^unknown(?:Class|Interface|Enum|Trigger|Constructor|Method|Parameter|Variable|Property|Field)$/;
 const TEXT_FALLBACK_HELPER =
@@ -115,6 +117,92 @@ const functionName = (node) => {
     return node.key?.type === 'Identifier' ? node.key.name : undefined;
   }
   return undefined;
+};
+
+const enclosingClassName = (node) => {
+  let current = node.parent;
+  while (current) {
+    if (
+      (current.type === 'ClassDeclaration' ||
+        current.type === 'ClassExpression') &&
+      current.id?.type === 'Identifier'
+    ) {
+      return current.id.name;
+    }
+    current = current.parent;
+  }
+  return undefined;
+};
+
+const isGetLoggerCall = (node) =>
+  node?.type === 'CallExpression' &&
+  node.callee.type === 'Identifier' &&
+  node.callee.name === 'getLogger';
+
+const noRuntimeServicesInTransportDtosRule = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Forbid runtime services on class instances that cross worker transport boundaries.',
+    },
+    schema: [
+      {
+        type: 'object',
+        properties: {
+          classNames: {
+            type: 'array',
+            items: { type: 'string' },
+          },
+        },
+        required: ['classNames'],
+        additionalProperties: false,
+      },
+    ],
+    messages: {
+      runtimeService:
+        '{{className}} crosses a worker boundary. Resolve getLogger() at its use site; do not retain it on the DTO.',
+    },
+  },
+  create(context) {
+    const [{ classNames = [] } = {}] = context.options;
+    const transportClassNames = new Set(classNames);
+
+    return {
+      PropertyDefinition(node) {
+        if (!isGetLoggerCall(node.value)) {
+          return;
+        }
+        const className = enclosingClassName(node);
+        if (!className || !transportClassNames.has(className)) {
+          return;
+        }
+        context.report({
+          node,
+          messageId: 'runtimeService',
+          data: { className },
+        });
+      },
+      AssignmentExpression(node) {
+        if (
+          !isGetLoggerCall(node.right) ||
+          node.left.type !== 'MemberExpression' ||
+          node.left.object.type !== 'ThisExpression'
+        ) {
+          return;
+        }
+        const className = enclosingClassName(node);
+        if (!className || !transportClassNames.has(className)) {
+          return;
+        }
+        context.report({
+          node,
+          messageId: 'runtimeService',
+          data: { className },
+        });
+      },
+    };
+  },
 };
 
 const parserOwnedSemanticsRule = {
@@ -315,5 +403,8 @@ const parserOwnedSemanticsRule = {
 export default {
   rules: {
     'parser-owned-semantics': parserOwnedSemanticsRule,
+    'no-runtime-services-in-transport-dtos':
+      noRuntimeServicesInTransportDtosRule,
+    'worker-rpc-wire-contract': workerRpcWireContractRule,
   },
 };

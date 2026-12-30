@@ -16,7 +16,6 @@ import {
 import {
   SymbolTable,
   CompilerService,
-  FullSymbolCollectorListener,
   ApexSymbol,
   VariableSymbol,
   TypeInfo,
@@ -130,39 +129,33 @@ export class DefaultApexDocumentSymbolProvider implements ApexDocumentSymbolProv
             `Document found in storage. Content length: ${documentText.length}`,
         );
 
-        // For document symbols, always compile fresh with FullSymbolCollectorListener
-        // to ensure we have complete symbol hierarchy (all visibility levels + block content)
-        // This ensures consistency and avoids issues with cached symbol tables created
-        // with different listeners
+        // An outline needs declaration hierarchy and ranges for every visibility,
+        // not local/body symbols or references. Use the parser-owned layered
+        // private level: dependency enforcement walks public, protected, and
+        // private declarations, while avoiding full detail's body collection.
+        // This remains request-local and never imports the canonical graph.
         let symbolTable: SymbolTable;
-        // Preserve full declaration/range behavior while omitting body-local
-        // symbols, method scopes, and expression references from this
-        // request-specific outline table.
-        const listener = new FullSymbolCollectorListener(undefined, {
-          collectBlockContent: false,
-        });
-
-        const settingsManager = ApexSettingsManager.getInstance();
-        const options = settingsManager.getCompilationOptions(
+        const options = ApexSettingsManager.getInstance().getCompilationOptions(
           'documentSymbols',
           documentText.length,
         );
 
-        // Set file URI and project namespace if needed
-        listener.setCurrentFileUri(documentUri);
-        if (options.projectNamespace) {
-          listener.setProjectNamespace(options.projectNamespace);
-        }
-
-        // Parse the document using the compiler service
+        // Parse the document using only declaration-level enrichment. Reference
+        // collection and resolution are unrelated to an outline and would
+        // duplicate large-file semantic work in this request worker.
         const result = yield* Effect.sync(() =>
-          self.compilerService.compile(documentText, documentUri, listener, {
-            ...options,
-            // Outline generation reads declaration hierarchy and ranges, not
-            // resolved references. This request has an ephemeral table, so
-            // skip both full collector same-file resolution passes.
-            enableReferenceCorrection: false,
-          }),
+          self.compilerService.compileLayered(
+            documentText,
+            documentUri,
+            ['private'],
+            undefined,
+            {
+              ...options,
+              collectReferences: false,
+              resolveReferences: false,
+              collectBodyOccurrences: false,
+            },
+          ),
         );
 
         logger.debug(

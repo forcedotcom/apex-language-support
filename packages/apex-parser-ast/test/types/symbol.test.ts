@@ -97,6 +97,17 @@ describe('sObject symbol substrate', () => {
     );
   });
 
+  it('creates structured-cloneable reference DTOs', () => {
+    const reference = new EnhancedSymbolReference(
+      'Account',
+      {} as SymbolLocation,
+      ReferenceContext.CLASS_REFERENCE,
+    );
+
+    expect(() => structuredClone(reference)).not.toThrow();
+    expect(structuredClone(reference)).not.toHaveProperty('_logger');
+  });
+
   it('preserves definition targets through symbol-table rehydration', () => {
     const table = SymbolTable.fromSerializedData({
       symbols: [sobject],
@@ -106,6 +117,48 @@ describe('sObject symbol substrate', () => {
     expect(table.getAllSymbols()[0].definitionTarget).toEqual({
       uri: 'sf-org-data:/Account',
     });
+  });
+
+  it('rehydrates non-enumerable TypeInfo accessors after structured clone', () => {
+    const returnType = {
+      name: 'String',
+      isArray: false,
+      isCollection: false,
+      isPrimitive: true,
+      originalTypeString: 'String',
+    };
+    const parameterType = {
+      name: 'List',
+      isArray: false,
+      isCollection: true,
+      isPrimitive: false,
+      originalTypeString: 'List<String>',
+    };
+    const wire = structuredClone({
+      symbols: [
+        {
+          ...sobject,
+          id: 'method-id',
+          kind: SymbolKind.Method,
+          returnType,
+          parameters: [
+            {
+              ...sobject,
+              id: 'parameter-id',
+              kind: SymbolKind.Parameter,
+              type: parameterType,
+            },
+          ],
+        },
+      ],
+      fileUri: sobject.fileUri,
+    });
+
+    const [method] = SymbolTable.fromSerializedData(wire).getAllSymbols();
+    expect((method as MethodSymbol).returnType.getNamespace()).toBeNull();
+    expect(
+      (method as MethodSymbol).parameters[0].type.getNamespace(),
+    ).toBeNull();
   });
 });
 

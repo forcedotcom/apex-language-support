@@ -22,7 +22,7 @@ import {
 
 describe('Remote stdlib SymbolTable deserialization', () => {
   it('SymbolTable.fromSerializedData reconstructs from a plain object', () => {
-    // Simulate what cloneForWire() produces: a plain object with arrays
+    // Simulate the parser-owned plain DTO transported across the worker boundary.
     const serialized = {
       symbols: [
         {
@@ -100,10 +100,7 @@ describe('Remote stdlib SymbolTable deserialization', () => {
     expect((plainObject as any).getMetadata).toBeUndefined();
   });
 
-  it('fromJSON handles toJSON wire format ({key, symbol} entries)', () => {
-    // SymbolTable.toJSON() produces {symbols: [{key, symbol}], scopes: []}
-    // cloneForWire (JSON round-trip) serializes via toJSON, so the IPC
-    // result has this shape — not a flat ApexSymbol array.
+  it('fromSerializedData handles parser-owned wire DTOs', () => {
     const st = new SymbolTable();
     st.setFileUri('apexlib://resources/StandardApexLibrary/System/String.cls');
     st.addSymbol({
@@ -128,11 +125,19 @@ describe('Remote stdlib SymbolTable deserialization', () => {
       parentId: null,
     } as any);
 
-    // Simulate cloneForWire: JSON round-trip strips prototype
-    const wireData = JSON.parse(JSON.stringify(st));
-    expect(wireData.symbols[0]).toHaveProperty('symbol');
+    // Convert the table through its parser-owned wire DTO rather than sending
+    // its class instance.
+    const wireData = {
+      symbols: st.getAllSymbols(),
+      references: st.getAllReferences(),
+      hierarchicalReferences: st.getAllHierarchicalReferences(),
+      occurrenceReferences: st.getOccurrenceReferences(),
+      metadata: st.getMetadata(),
+      fileUri: st.getFileUri(),
+    };
+    expect(wireData.symbols[0]).toHaveProperty('name', 'String');
 
-    const reconstructed = SymbolTable.fromJSON(wireData);
+    const reconstructed = SymbolTable.fromSerializedData(wireData);
     expect(reconstructed).toBeInstanceOf(SymbolTable);
 
     const symbols = reconstructed.getAllSymbols();

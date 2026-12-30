@@ -388,14 +388,9 @@ const loadDisposable = core.onRequestWorkspaceLoad((params) => {
   console.log('Server requests workspace load:', params);
 });
 
-// Workspace ingestion readiness is separate from active-file semantic state.
+// Workspace ingestion readiness notification.
 core.onWorkspaceIngestionComplete((params) => {
   console.log('Ingestion complete:', params);
-});
-core.onDocumentSemanticState((params) => {
-  console.log(
-    `Document ${params.uri} is ${params.lifecycleStage} at version ${params.documentVersion}`,
-  );
 });
 core.onQueueStateChanged((params) => {
   console.log('Queue state:', params);
@@ -407,14 +402,9 @@ All typed senders reject with `ApexClientDisposedError` after `dispose()`. All
 
 The typed surface contains five client-to-server operations
 (`sendWorkspaceBatch`, `processWorkspaceBatches`, `workspaceLoadComplete`,
-`workspaceLoadFailed`, and `queueState`) and five server-to-client handler
+`workspaceLoadFailed`, and `queueState`) and four server-to-client handler
 registrations (`onFindMissingArtifact`, `onRequestWorkspaceLoad`,
-`onWorkspaceIngestionComplete`, `onDocumentSemanticState`, and
-`onQueueStateChanged`). `onDocumentSemanticState` reports parser-owned
-analysis currentness for an open document; it does not report workspace
-ingestion readiness. Registering the handler is safe for every server, but use
-it only after the initialize result confirms
-`experimental.documentSemanticStateProvider.enabled === true`.
+`onWorkspaceIngestionComplete`, and `onQueueStateChanged`).
 
 ## API Reference
 
@@ -465,10 +455,6 @@ it only after the initialize result confirms
     `apex/requestWorkspaceLoad`; returns a `Disposable`.
   - `onWorkspaceIngestionComplete(handler)` — register a handler for
     `apex/workspaceIngestionComplete`; returns a `Disposable`.
-  - `onDocumentSemanticState(handler)` — register a handler for
-    `apex/documentSemanticState`; returns a `Disposable`. The payload contains
-    the document URI and version, semantic lifecycle stage, available detail
-    level, currentness, and unresolved semantic prerequisites.
   - `onQueueStateChanged(handler)` — register a handler for
     `apex/queueStateChanged`; returns a `Disposable`.
   - `isDisposed()` — whether the core has been disposed.

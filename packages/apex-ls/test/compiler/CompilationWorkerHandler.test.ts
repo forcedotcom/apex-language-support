@@ -12,7 +12,10 @@ import { SymbolTable } from '@salesforce/apex-lsp-parser-ast';
 import {
   CompileApexFile,
   CompileApexFileSuccess,
+  disableLogging,
   InitializeCompilationWorker,
+  setLoggerFactory,
+  type LoggerInterface,
 } from '@salesforce/apex-lsp-shared';
 import {
   createCompilationWorkerHandlers,
@@ -114,12 +117,48 @@ describe('CompilationWorkerHandler', () => {
     expect(result.symbolTable.metadata.documentVersion).toBe(4);
     expect(result.symbolTable.metadata.hasErrors).toBe(false);
     expect(result.metrics.symbolCount).toBeGreaterThan(0);
-    expect(result.metrics.payloadSizeBytes).toBeGreaterThan(0);
+    expect(result.metrics).not.toHaveProperty('payloadSizeBytes');
     expect(
       result.symbolTable.symbols.every(
         (symbol) => typeof symbol === 'object' && symbol !== null,
       ),
     ).toBe(true);
+  });
+
+  it('returns a structured-cloneable wire result without runtime logger state', async () => {
+    const functionBearingLogger: LoggerInterface = {
+      log: () => undefined,
+      debug: () => undefined,
+      info: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+      alwaysLog: () => undefined,
+    };
+    setLoggerFactory({ getLogger: () => functionBearingLogger });
+
+    try {
+      const handlers = createCompilationWorkerHandlers();
+      const result = await Effect.runPromise(
+        handlers.CompileApexFile(
+          new CompileApexFile({
+            uri: URI,
+            content:
+              'public class WorkerFixture { void run() { Target.compute(); } }',
+            languageId: 'apex',
+            version: 4,
+            detailLevel: 'private',
+            collectReferences: true,
+          }),
+        ),
+      );
+
+      expect(() => structuredClone(result)).not.toThrow();
+      expect(() =>
+        Schema.decodeSync(CompileApexFileSuccess)(structuredClone(result)),
+      ).not.toThrow();
+    } finally {
+      disableLogging();
+    }
   });
 
   it('ships method-body occurrence references apart from references', async () => {
