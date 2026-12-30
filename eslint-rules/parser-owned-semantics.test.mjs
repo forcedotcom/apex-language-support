@@ -11,7 +11,10 @@ import test from 'node:test';
 import { Linter } from 'eslint';
 import localRules from './index.mjs';
 
-const verify = (source) => {
+const verify = (
+  source,
+  rules = { 'local/parser-owned-semantics': 'error' },
+) => {
   const linter = new Linter();
   return linter.verify(source, [
     {
@@ -20,10 +23,55 @@ const verify = (source) => {
         sourceType: 'module',
       },
       plugins: { local: localRules },
-      rules: { 'local/parser-owned-semantics': 'error' },
+      rules,
     },
   ]);
 };
+
+test('rejects getLogger fields on configured transport DTO classes', () => {
+  const messages = verify(
+    'class EnhancedSymbolReference { logger = getLogger(); }',
+    {
+      'local/no-runtime-services-in-transport-dtos': [
+        'error',
+        { classNames: ['EnhancedSymbolReference'] },
+      ],
+    },
+  );
+
+  assert.deepEqual(
+    messages.map(({ messageId }) => messageId),
+    ['runtimeService'],
+  );
+});
+
+test('rejects constructor assignment of getLogger on transport DTO classes', () => {
+  const messages = verify(
+    'class EnhancedSymbolReference { constructor() { this.logger = getLogger(); } }',
+    {
+      'local/no-runtime-services-in-transport-dtos': [
+        'error',
+        { classNames: ['EnhancedSymbolReference'] },
+      ],
+    },
+  );
+
+  assert.deepEqual(
+    messages.map(({ messageId }) => messageId),
+    ['runtimeService'],
+  );
+});
+
+test('allows getLogger fields on non-transport classes', () => {
+  const messages = verify('class ParserService { logger = getLogger(); }', {
+    'local/no-runtime-services-in-transport-dtos': [
+      'error',
+      { classNames: ['EnhancedSymbolReference'] },
+    ],
+  });
+
+  assert.deepEqual(messages, []);
+});
 
 test('rejects semantic interpretation of composite parser-context text', () => {
   const messages = verify("const parts = ctx.getText().split('.');");

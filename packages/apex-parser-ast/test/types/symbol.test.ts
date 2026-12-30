@@ -97,6 +97,17 @@ describe('sObject symbol substrate', () => {
     );
   });
 
+  it('creates structured-cloneable reference DTOs', () => {
+    const reference = new EnhancedSymbolReference(
+      'Account',
+      {} as SymbolLocation,
+      ReferenceContext.CLASS_REFERENCE,
+    );
+
+    expect(() => structuredClone(reference)).not.toThrow();
+    expect(structuredClone(reference)).not.toHaveProperty('_logger');
+  });
+
   it('preserves definition targets through symbol-table rehydration', () => {
     const table = SymbolTable.fromSerializedData({
       symbols: [sobject],
