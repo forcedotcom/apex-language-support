@@ -38,6 +38,7 @@
       "ts4023-effect-errors",
       "typescript",
       "verification",
+      "worker-wire-safety",
       "shipped-issues"
     ],
     "agents": [

@@ -185,6 +185,7 @@ export class LCSAdapter {
     };
   };
   private workerPlatformWebUrl: string | undefined;
+  private runtimePlatform: 'desktop' | 'web' = 'desktop';
   private clientCapabilities?: ClientCapabilities;
   private readonly dynamicNavigationRegistrations = new Map<
     string,
@@ -1885,7 +1886,9 @@ export class LCSAdapter {
     // Set initial settings from client (includes serverMode from initializationOptions)
     configManager.setInitialSettings(params.initializationOptions);
 
-    // Extract telemetry metadata passed by the client
+    // Capture client runtime metadata. The browser server installs a `process`
+    // shim, so worker topology selection must use this client-declared platform
+    // rather than infer it from ambient globals.
     const envSettings = (params.initializationOptions as any)?.apex
       ?.environment;
     this.clientExtensionVersion =
@@ -1894,6 +1897,8 @@ export class LCSAdapter {
     this.clientWorkspaceFileCount = envSettings?.workspaceFileCount ?? 0;
     this.clientApexFileCount = envSettings?.apexFileCount ?? 0;
     this.workerPlatformWebUrl = envSettings?.workerPlatformWebUrl;
+    this.runtimePlatform =
+      envSettings?.runtimePlatform === 'web' ? 'web' : 'desktop';
 
     const serverModeAfter = configManager.getCapabilitiesManager().getMode();
 
@@ -2938,8 +2943,7 @@ export class LCSAdapter {
    * by the cold-read gate, long after the server is ready.)
    */
   private async startWorkerTopologyIfEnabled(): Promise<void> {
-    const isNodeJs =
-      typeof process !== 'undefined' && process.versions?.node != null;
+    const isNodeJs = this.runtimePlatform !== 'web';
 
     if (isNodeJs) {
       try {
@@ -2955,7 +2959,7 @@ export class LCSAdapter {
     const workersEnabled = isNodeJs
       ? process?.env?.APEX_WORKER_EXPERIMENT !== undefined ||
         workerSettings.experimental?.workers?.enabled === true
-      : workerSettings.experimental?.workers?.enabled === true;
+      : workerSettings.experimental?.workers?.enabled !== false;
 
     if (!workersEnabled) {
       return;
@@ -2981,13 +2985,11 @@ export class LCSAdapter {
         coordinatorModule,
         mediatorModule,
         resourceLoaderModule,
-        execArgvModule,
         workerUrlModule,
       ] = yield* Effect.all([
         Effect.promise(() => import('./WorkerCoordinator')),
         Effect.promise(() => import('./CoordinatorAssistanceMediator')),
         Effect.promise(() => import('./ResourceLoaderProxy')),
-        Effect.promise(() => import('./WorkerExecArgvBuilder')),
         Effect.promise(() => import('./WebWorkerUrlResolver')),
       ]);
 
@@ -3004,7 +3006,6 @@ export class LCSAdapter {
       } = coordinatorModule;
       const { CoordinatorAssistanceMediator } = mediatorModule;
       const { ResourceLoaderProxy } = resourceLoaderModule;
-      const { buildWorkerExecArgv } = execArgvModule;
       const { resolveWebWorkerUrl } = workerUrlModule;
 
       const { Scope } = yield* Effect.promise(() => import('effect'));
@@ -3037,6 +3038,7 @@ export class LCSAdapter {
         apexSettings.environment?.symbolStateRecorderDetail ?? 'off';
 
       const mainLogLevel = apexSettings.logLevel ?? 'error';
+      const configuredHeapSizeGb = apexSettings.environment?.jsHeapSizeGB;
 
       // Span collector URL for worker tracing (desktop only, if provided by extension)
       // Fallback to environment variable for testing scenarios
@@ -3086,14 +3088,16 @@ export class LCSAdapter {
         compilationPoolSize,
       };
 
-      const isNodeJs =
-        typeof process !== 'undefined' && process.versions?.node != null;
+      const isNodeJs = adapter.runtimePlatform !== 'web';
 
       let topology: any = null;
 
       const scope = Effect.runSync(Scope.make());
 
       if (isNodeJs) {
+        const { buildWorkerExecArgv } = yield* Effect.promise(
+          () => import('./WorkerExecArgvBuilder'),
+        );
         const path = yield* Effect.promise(() => import('path'));
         const fs = yield* Effect.promise(() => import('fs'));
 
@@ -3120,6 +3124,10 @@ export class LCSAdapter {
           const { execArgv, maxOldGenerationSizeMb } = buildWorkerExecArgv({
             role,
           });
+          const compilerHeapLimitMb =
+            role === 'dataOwner'
+              ? buildWorkerExecArgv({ role: 'compiler' }).maxOldGenerationSizeMb
+              : undefined;
           return makeNodeWorkerLayer(workerScript, {
             name: `apex-worker-${role}`,
             execArgv,
@@ -3135,6 +3143,9 @@ export class LCSAdapter {
               compilationConcurrency,
               spanCollectorUrl,
               symbolStateRecorderDetail,
+              requestedHeapSizeGb: configuredHeapSizeGb,
+              resourceHeapLimitMb: maxOldGenerationSizeMb,
+              compilerHeapLimitMb,
             },
           });
         };
@@ -3153,8 +3164,8 @@ export class LCSAdapter {
         // fall back to the coordinator-local path, and references — an empty
         // stub there — returns nothing). When href is unusable as a base, use
         // the client-injected absolute worker URL, then a file:// placeholder.
-        // The browser layer factory re-wraps fetched scripts in SAME-ORIGIN
-        // blob regardless, so the sub-worker always shares the parent's origin.
+        // The browser layer factory rebases this extension asset path onto the
+        // coordinator's virtual same-origin URL before constructing workers.
         // Logic lives in `resolveWebWorkerUrl` (pure, unit-tested for the
         // blob-URL regression).
         const workerUrl = resolveWebWorkerUrl({
@@ -3168,6 +3179,8 @@ export class LCSAdapter {
           makeBrowserWorkerLayerFactory(workerUrl, {
             compilationPoolSize,
             compilationConcurrency,
+            logLevel: mainLogLevel,
+            symbolStateRecorderDetail,
             logger: adapter.logger,
           }),
         );

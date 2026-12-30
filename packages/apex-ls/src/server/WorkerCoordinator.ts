@@ -78,6 +78,7 @@ import {
   type WorkspaceIncompleteReason,
   LSPConfigurationManager,
 } from '@salesforce/apex-lsp-shared';
+import type { SymbolCollectionLevel } from '@salesforce/apex-lsp-parser-ast';
 import {
   extractWorkspaceEditCapabilities,
   getDiagnosticRefreshService,
@@ -121,6 +122,9 @@ export const makeNodeWorkerLayer = (
     transferList?: any[];
     stdout?: boolean;
     stderr?: boolean;
+    onWorkerCreated?: (worker: {
+      readonly resourceLimits?: { readonly maxOldGenerationSizeMb?: number };
+    }) => void;
   },
 ) => {
   // Lazily resolve NodeWorker at call time (Node.js path only).
@@ -131,12 +135,13 @@ export const makeNodeWorkerLayer = (
 
   return NodeWorker.layer((_id: number) => {
     const assistChannel = new WT.MessageChannel();
+    const { onWorkerCreated, ...nodeWorkerOptions } = workerOptions ?? {};
     const w = new WT.Worker(workerScript, {
       // Prevent worker stdout/stderr from leaking into the LSP stdio
       // transport, which corrupts the Content-Length framed protocol.
       stdout: true,
       stderr: true,
-      ...workerOptions,
+      ...nodeWorkerOptions,
       workerData: {
         ...(workerOptions?.workerData as object | undefined),
         workerScript,
@@ -147,6 +152,7 @@ export const makeNodeWorkerLayer = (
         ...(workerOptions?.transferList ?? []),
       ],
     });
+    onWorkerCreated?.(w);
     rawWorkers.push(w);
     assistancePorts.push(assistChannel.port2);
     workerNames.push(workerOptions?.name ?? '');
@@ -264,6 +270,8 @@ export interface BrowserWorkerBootstrapOptions {
   readonly compilationPoolSize?: number;
   readonly compilationConcurrency?: number;
   readonly workerPlatformUrl?: string;
+  readonly logLevel?: string;
+  readonly symbolStateRecorderDetail?: 'off' | 'summary' | 'full';
   readonly logger?: LoggerInterface;
 }
 
@@ -391,6 +399,8 @@ export async function makeBrowserWorkerLayerFactory(
   options: {
     readonly compilationPoolSize: number;
     readonly compilationConcurrency: number;
+    readonly logLevel?: string;
+    readonly symbolStateRecorderDetail?: 'off' | 'summary' | 'full';
     readonly logger?: LoggerInterface;
   },
 ): Promise<
@@ -429,6 +439,8 @@ export async function makeBrowserWorkerLayerFactory(
         role,
         compilationPoolSize: options.compilationPoolSize,
         compilationConcurrency: options.compilationConcurrency,
+        logLevel: options.logLevel,
+        symbolStateRecorderDetail: options.symbolStateRecorderDetail,
         logger: options.logger,
         ...(role === 'dataOwner'
           ? { workerPlatformUrl: sameOriginWorkerUrl }
@@ -1135,6 +1147,12 @@ function createDispatcher(
     workerCount: number;
   }>;
   queryDataOwner(method: string, params: unknown): Promise<unknown>;
+  ensureCanonicalSymbolDetail(params: {
+    uri: string;
+    content: string;
+    documentVersion: number;
+    requiredDetailLevel: SymbolCollectionLevel;
+  }): Promise<unknown>;
   queryGraphData(params: {
     type: 'all' | 'file' | 'type';
     fileUri?: string;
@@ -1147,6 +1165,7 @@ function createDispatcher(
     kind: 'lineBreakpoints' | 'exceptionBreakpoints',
   ): Promise<unknown>;
 } {
+  const canonicalDetailCompilesInFlight = new Map<string, Promise<unknown>>();
   let available = true;
   let dispatchedCount = 0;
   const parserOnlyInFlight = new Map<string, Promise<unknown>>();
@@ -1446,7 +1465,8 @@ function createDispatcher(
             return request;
           })())
         : callbacks.dispatchToPool(msg));
-      return (response as { result: WorkerDispatchResult<T> }).result;
+      const result = (response as { result: WorkerDispatchResult<T> }).result;
+      return result;
     },
 
     getTopologyStatus: (): WorkerTopologyStatus => ({
@@ -1542,8 +1562,49 @@ function createDispatcher(
       };
     },
 
+    ensureCanonicalSymbolDetail(params: {
+      uri: string;
+      content: string;
+      documentVersion: number;
+      requiredDetailLevel: SymbolCollectionLevel;
+    }) {
+      const key = JSON.stringify([
+        params.uri,
+        params.documentVersion,
+        params.content,
+        params.requiredDetailLevel,
+      ]);
+      const existing = canonicalDetailCompilesInFlight.get(key);
+      if (existing) return existing;
+      const compile = sendTracedToDataOwner(
+        new CompileDocument({
+          uri: params.uri,
+          content: params.content,
+          languageId: 'apex',
+          version: params.documentVersion,
+          priority: 'high',
+          detailLevel: params.requiredDetailLevel,
+        }),
+      ).finally(() => {
+        if (canonicalDetailCompilesInFlight.get(key) === compile) {
+          canonicalDetailCompilesInFlight.delete(key);
+        }
+      });
+      canonicalDetailCompilesInFlight.set(key, compile);
+      return compile;
+    },
+
     async queryDataOwner(method: string, params: unknown): Promise<unknown> {
       switch (method) {
+        case 'EnsureSymbolDetail': {
+          const ensure = params as {
+            uri: string;
+            content: string;
+            documentVersion: number;
+            requiredDetailLevel: SymbolCollectionLevel;
+          };
+          return this.ensureCanonicalSymbolDetail(ensure);
+        }
         case 'QuerySymbolSubset': {
           const pqs = params as {
             uris?: string[];
@@ -1577,6 +1638,7 @@ function createDispatcher(
             enrichedSymbolTable: unknown;
             enrichedDetailLevel:
               'public-api' | 'protected' | 'private' | 'full';
+            semanticEnrichment?: boolean;
             sourceWorkerId: string;
           };
           return sendTracedToDataOwner(
@@ -1585,6 +1647,7 @@ function createDispatcher(
               documentVersion: pus.documentVersion,
               enrichedSymbolTable: pus.enrichedSymbolTable,
               enrichedDetailLevel: pus.enrichedDetailLevel,
+              semanticEnrichment: pus.semanticEnrichment,
               sourceWorkerId: pus.sourceWorkerId,
             }),
           );

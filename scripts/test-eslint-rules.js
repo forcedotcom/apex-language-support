@@ -12,7 +12,7 @@ const { mkdirSync, writeFileSync } = require('node:fs');
 
 execFileSync(
   process.execPath,
-  ['--test', 'eslint-rules/parser-owned-semantics.test.mjs'],
+  ['--test', 'eslint-rules/*.test.mjs'],
   { stdio: 'inherit' },
 );
 mkdirSync('.wireit', { recursive: true });

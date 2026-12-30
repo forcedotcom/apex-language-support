@@ -38,7 +38,9 @@ receive the operations their role owns:
   compilation while each notification is still stored. The extra identity is
   required because LSP versions restart after a close. Before parser work
   begins, the owner skips a request whose version or editor session is no
-  longer current.
+  longer current. Lifecycle compiles commit full-detail canonical tables, so
+  graph-backed references and non-local rename retain method-body occurrences
+  from open documents.
 - **Request pool (one or more workers):** parallel, request-scoped LSP work
   such as hover, completion, definition, diagnostics, folding ranges,
   references, and rename. Parser-only live-buffer requests, including folding
@@ -46,7 +48,12 @@ receive the operations their role owns:
   workers fetch workspace symbols from the data owner rather than owning a
   complete graph. An unchanged local cursor table may be reused only when it
   has no unresolved cross-file references; otherwise the worker refreshes from
-  the authoritative data-owner graph. The coordinator coalesces concurrent
+  the authoritative data-owner graph. For a live cursor request that needs a
+  higher detail level, the request worker first asks the data owner to promote
+  the exact URI, version, and content snapshot through its compilation pool.
+  The coordinator coalesces matching promotions; the request worker reloads the
+  canonical table and compiles locally only if it remains insufficient. The
+  coordinator coalesces concurrent
   parser-only document-symbol, semantic-token, and folding-range requests for
   the same current document version. It retains up to 64 completed results, clears
   them for document lifecycle and file mutations, and keys semantic-token
@@ -65,7 +72,11 @@ editor requests lenses again.
 
 The coordinator must not transform symbol data: mutations and reconciliation
 remain with the data owner, request-result processing remains in the request
-pool, and standard-library data remains with the resource loader.
+pool, and standard-library data remains with the resource loader. Large
+parser-owned RPC payloads use native structured clone rather than JSON round
+trips. Boundaries send plain-data symbol-table views; a receiving worker restores
+local runtime helpers, such as `TypeInfo` namespace accessors, when it rehydrates
+a view as a `SymbolTable`.
 
 ### Desktop Tracing
 
@@ -393,7 +404,15 @@ const worker = new Worker(serverWebJsUrl, { type: 'classic' });
 // Connect an LSP client using BrowserMessageReader/BrowserMessageWriter on `worker`
 ```
 
-The server spawns its internal workers from `worker.platform.web.js` (`WEB_WORKER_SCRIPT` in `server/WebWorkerUrlResolver.ts`), so serve it alongside `server.web.js`.
+The server spawns its internal workers from `worker.platform.web.js` (`WEB_WORKER_SCRIPT` in `server/WebWorkerUrlResolver.ts`), so serve it alongside `server.web.js`. Send
+`initializationOptions.apex.environment.runtimePlatform: 'web'` when initializing
+the web server. In a web runtime, the internal worker topology is enabled unless
+`apex.experimental.workers.enabled` is explicitly `false`. Send its absolute
+asset URL as `apex.environment.workerPlatformWebUrl`; the server uses that URL
+instead of deriving one from the parent worker's virtual location. The browser
+worker factory fetches this canonical extension asset, then constructs nested
+workers from its path on the parent worker's virtual origin to satisfy VS Code
+Web's same-origin worker isolation.
 
 ## Development
 

@@ -6,7 +6,7 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import { TypeInfo } from '../types/typeInfo';
+import { TypeInfo, withTypeInfoNamespaceAccessor } from '../types/typeInfo';
 import { Namespace, Namespaces } from '../namespace/NamespaceUtils';
 import { BuiltInTypeTablesImpl } from './BuiltInTypeTables';
 import { getLogger } from '@salesforce/apex-lsp-shared';
@@ -80,30 +80,34 @@ const createQualifiedTypeInfo = (
   const builtInNamespace = getBuiltInNamespace(namespace);
   if (builtInNamespace) {
     logger.debug(() => `Using built-in namespace: ${namespace}`);
-    return {
-      name: typeName, // Just the type name, not the full qualified name
-      isArray: false,
-      isCollection: false,
-      isPrimitive: false,
-      isBuiltIn: true, // Types from built-in namespaces (System, Schema, etc.) are built-in
-      namespace: builtInNamespace,
-      originalTypeString: typeString, // Keep full string with generics if present
-      getNamespace: () => builtInNamespace,
-    };
+    return withTypeInfoNamespaceAccessor(
+      {
+        name: typeName, // Just the type name, not the full qualified name
+        isArray: false,
+        isCollection: false,
+        isPrimitive: false,
+        isBuiltIn: true, // Types from built-in namespaces (System, Schema, etc.) are built-in
+        namespace: builtInNamespace,
+        originalTypeString: typeString, // Keep full string with generics if present
+      },
+      () => builtInNamespace,
+    );
   }
 
   // For custom namespaces, create a new namespace instance
   logger.debug(() => `Creating custom namespace: ${namespace}`);
   const customNamespace = new Namespace(namespace, '');
-  return {
-    name: typeName, // Just the type name, not the full qualified name
-    isArray: false,
-    isCollection: false,
-    isPrimitive: false,
-    namespace: customNamespace,
-    originalTypeString: typeString, // Keep full string with generics if present
-    getNamespace: () => customNamespace,
-  };
+  return withTypeInfoNamespaceAccessor(
+    {
+      name: typeName, // Just the type name, not the full qualified name
+      isArray: false,
+      isCollection: false,
+      isPrimitive: false,
+      namespace: customNamespace,
+      originalTypeString: typeString, // Keep full string with generics if present
+    },
+    () => customNamespace,
+  );
 };
 
 /**
@@ -122,43 +126,49 @@ const createSimpleTypeInfo = (
   // Check if it's a primitive/wrapper type first (these are now in ResourceLoader, not BuiltInTypeTables)
   if (isPrimitiveType(baseTypeName)) {
     logger.debug(() => `Found primitive type: ${baseTypeName}`);
-    return {
-      name: baseTypeName, // Just the base name, not the full generic string
-      isArray: false,
-      isCollection: false,
-      isPrimitive: true,
-      isBuiltIn: true, // Primitive types are built-in
-      originalTypeString: typeString, // Keep full string with generics if present
-      getNamespace: () => null, // Primitive types don't have namespaces
-    };
+    return withTypeInfoNamespaceAccessor(
+      {
+        name: baseTypeName, // Just the base name, not the full generic string
+        isArray: false,
+        isCollection: false,
+        isPrimitive: true,
+        isBuiltIn: true, // Primitive types are built-in
+        originalTypeString: typeString, // Keep full string with generics if present
+      },
+      () => null,
+    ); // Primitive types don't have namespaces
   }
 
   // Check if it's a built-in type in BuiltInTypeTables (scalar types like void, null, or SObjects)
   const builtInSymbol = builtInTypes.findType(baseTypeName.toLowerCase());
   if (builtInSymbol) {
     logger.debug(() => `Found built-in type: ${baseTypeName}`);
-    return {
-      name: baseTypeName, // Just the base name, not the full generic string
-      isArray: false,
-      isCollection: false,
-      isPrimitive: isPrimitiveType(baseTypeName), // void and null are primitives
-      isBuiltIn: true, // Types from BuiltInTypeTables are built-in
-      originalTypeString: typeString, // Keep full string with generics if present
-      getNamespace: () => null, // Built-in types don't have namespaces
-    };
+    return withTypeInfoNamespaceAccessor(
+      {
+        name: baseTypeName, // Just the base name, not the full generic string
+        isArray: false,
+        isCollection: false,
+        isPrimitive: isPrimitiveType(baseTypeName), // void and null are primitives
+        isBuiltIn: true, // Types from BuiltInTypeTables are built-in
+        originalTypeString: typeString, // Keep full string with generics if present
+      },
+      () => null,
+    ); // Built-in types don't have namespaces
   }
 
   // For user-defined types, we need namespace resolution
   logger.debug(() => `User-defined type requiring resolution: ${baseTypeName}`);
-  return {
-    name: baseTypeName, // Just the base name, not the full generic string
-    isArray: false,
-    isCollection: false,
-    isPrimitive: false,
-    originalTypeString: typeString, // Keep full string with generics if present
-    needsNamespaceResolution: true, // Mark for later resolution
-    getNamespace: () => null, // Will be resolved later
-  };
+  return withTypeInfoNamespaceAccessor(
+    {
+      name: baseTypeName, // Just the base name, not the full generic string
+      isArray: false,
+      isCollection: false,
+      isPrimitive: false,
+      originalTypeString: typeString, // Keep full string with generics if present
+      needsNamespaceResolution: true, // Mark for later resolution
+    },
+    () => null,
+  ); // Will be resolved later
 };
 
 /**
@@ -185,18 +195,21 @@ export { APEX_PRIMITIVE_TYPES_ARRAY as PRIMITIVE_TYPES } from './primitiveTypes'
 /**
  * Create TypeInfo for array types
  */
-export const createArrayTypeInfo = (elementType: TypeInfo): TypeInfo => ({
-  name: `${elementType.name}[]`,
-  isArray: true,
-  isCollection: false,
-  isPrimitive: false,
-  isBuiltIn: elementType.isBuiltIn, // Arrays of built-in types are also built-in
-  typeParameters: [elementType],
-  originalTypeString: `${elementType.originalTypeString}[]`,
-  namespace: elementType.namespace,
-  needsNamespaceResolution: elementType.needsNamespaceResolution,
-  getNamespace: () => elementType.getNamespace(),
-});
+export const createArrayTypeInfo = (elementType: TypeInfo): TypeInfo =>
+  withTypeInfoNamespaceAccessor(
+    {
+      name: `${elementType.name}[]`,
+      isArray: true,
+      isCollection: false,
+      isPrimitive: false,
+      isBuiltIn: elementType.isBuiltIn, // Arrays of built-in types are also built-in
+      typeParameters: [elementType],
+      originalTypeString: `${elementType.originalTypeString}[]`,
+      namespace: elementType.namespace,
+      needsNamespaceResolution: elementType.needsNamespaceResolution,
+    },
+    () => elementType.getNamespace(),
+  );
 
 /**
  * Create TypeInfo for collection types (List, Set, Map)
@@ -204,16 +217,22 @@ export const createArrayTypeInfo = (elementType: TypeInfo): TypeInfo => ({
 export const createCollectionTypeInfo = (
   collectionName: string,
   typeParameters: TypeInfo[] = [],
-): TypeInfo => ({
-  name: collectionName,
-  isArray: false,
-  isCollection: true,
-  isPrimitive: false,
-  isBuiltIn: true, // List, Set, Map are built-in types
-  typeParameters,
-  originalTypeString: buildCollectionTypeString(collectionName, typeParameters),
-  getNamespace: () => null, // Collections are built-in types
-});
+): TypeInfo =>
+  withTypeInfoNamespaceAccessor(
+    {
+      name: collectionName,
+      isArray: false,
+      isCollection: true,
+      isPrimitive: false,
+      isBuiltIn: true, // List, Set, Map are built-in types
+      typeParameters,
+      originalTypeString: buildCollectionTypeString(
+        collectionName,
+        typeParameters,
+      ),
+    },
+    () => null,
+  ); // Collections are built-in types
 
 /**
  * Create TypeInfo for Map types
@@ -221,17 +240,20 @@ export const createCollectionTypeInfo = (
 export const createMapTypeInfo = (
   keyType: TypeInfo,
   valueType: TypeInfo,
-): TypeInfo => ({
-  name: 'Map',
-  isArray: false,
-  isCollection: true,
-  isPrimitive: false,
-  isBuiltIn: true, // Map is a built-in type
-  keyType,
-  typeParameters: [valueType],
-  originalTypeString: `Map<${keyType.originalTypeString}, ${valueType.originalTypeString}>`,
-  getNamespace: () => null, // Map is a built-in type
-});
+): TypeInfo =>
+  withTypeInfoNamespaceAccessor(
+    {
+      name: 'Map',
+      isArray: false,
+      isCollection: true,
+      isPrimitive: false,
+      isBuiltIn: true, // Map is a built-in type
+      keyType,
+      typeParameters: [valueType],
+      originalTypeString: `Map<${keyType.originalTypeString}, ${valueType.originalTypeString}>`,
+    },
+    () => null,
+  ); // Map is a built-in type
 
 /**
  * Build type string for collection types with generics

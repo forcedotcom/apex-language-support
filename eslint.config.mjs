@@ -137,6 +137,21 @@ export default [
     },
   },
   {
+    files: ['packages/apex-parser-ast/src/types/symbolReference.ts'],
+    rules: {
+      'local/no-runtime-services-in-transport-dtos': [
+        'error',
+        { classNames: ['EnhancedSymbolReference'] },
+      ],
+    },
+  },
+  {
+    files: ['packages/**/*.ts'],
+    rules: {
+      'local/worker-rpc-wire-contract': 'warn',
+    },
+  },
+  {
     // e2e-tests: import plugin cannot resolve @playwright/test re-exports (Page, Locator, etc.)
     files: ['e2e-tests/**/*.ts'],
     rules: {

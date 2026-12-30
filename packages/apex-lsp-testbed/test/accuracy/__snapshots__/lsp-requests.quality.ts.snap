@@ -343,21 +343,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "DEFAULT_MAX_PRICE : Decimal",
           "range": {
             "end": {
-              "character": 60,
+              "character": 61,
               "line": 1,
             },
             "start": {
-              "character": 33,
+              "character": 25,
               "line": 1,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 50,
+              "character": 32,
               "line": 1,
             },
             "start": {
-              "character": 33,
+              "character": 25,
               "line": 1,
             },
           },
@@ -368,21 +368,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "DEFAULT_PAGE_SIZE : Integer",
           "range": {
             "end": {
-              "character": 54,
+              "character": 55,
               "line": 2,
             },
             "start": {
-              "character": 33,
+              "character": 25,
               "line": 2,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 50,
+              "character": 32,
               "line": 2,
             },
             "start": {
-              "character": 33,
+              "character": 25,
               "line": 2,
             },
           },
@@ -844,21 +844,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "MOCK_PICTURE_NAME : String",
           "range": {
             "end": {
-              "character": 69,
+              "character": 70,
               "line": 2,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 2,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 49,
+              "character": 31,
               "line": 2,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 2,
             },
           },
@@ -1158,21 +1158,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "BASE_URL : String",
           "range": {
             "end": {
-              "character": 99,
+              "character": 100,
               "line": 1,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 1,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 40,
+              "character": 31,
               "line": 1,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 1,
             },
           },
@@ -1210,21 +1210,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
               "name": "street : String",
               "range": {
                 "end": {
-                  "character": 28,
+                  "character": 29,
                   "line": 54,
                 },
                 "start": {
-                  "character": 22,
+                  "character": 15,
                   "line": 54,
                 },
               },
               "selectionRange": {
                 "end": {
-                  "character": 28,
+                  "character": 21,
                   "line": 54,
                 },
                 "start": {
-                  "character": 22,
+                  "character": 15,
                   "line": 54,
                 },
               },
@@ -1235,21 +1235,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
               "name": "city : String",
               "range": {
                 "end": {
-                  "character": 26,
+                  "character": 27,
                   "line": 56,
                 },
                 "start": {
-                  "character": 22,
+                  "character": 15,
                   "line": 56,
                 },
               },
               "selectionRange": {
                 "end": {
-                  "character": 26,
+                  "character": 21,
                   "line": 56,
                 },
                 "start": {
-                  "character": 22,
+                  "character": 15,
                   "line": 56,
                 },
               },
@@ -1260,21 +1260,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
               "name": "state : String",
               "range": {
                 "end": {
-                  "character": 27,
+                  "character": 28,
                   "line": 58,
                 },
                 "start": {
-                  "character": 22,
+                  "character": 15,
                   "line": 58,
                 },
               },
               "selectionRange": {
                 "end": {
-                  "character": 27,
+                  "character": 21,
                   "line": 58,
                 },
                 "start": {
-                  "character": 22,
+                  "character": 15,
                   "line": 58,
                 },
               },
@@ -1285,21 +1285,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
               "name": "country : String",
               "range": {
                 "end": {
-                  "character": 29,
+                  "character": 30,
                   "line": 60,
                 },
                 "start": {
-                  "character": 22,
+                  "character": 15,
                   "line": 60,
                 },
               },
               "selectionRange": {
                 "end": {
-                  "character": 29,
+                  "character": 21,
                   "line": 60,
                 },
                 "start": {
-                  "character": 22,
+                  "character": 15,
                   "line": 60,
                 },
               },
@@ -1310,21 +1310,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
               "name": "postalcode : String",
               "range": {
                 "end": {
-                  "character": 32,
+                  "character": 33,
                   "line": 62,
                 },
                 "start": {
-                  "character": 22,
+                  "character": 15,
                   "line": 62,
                 },
               },
               "selectionRange": {
                 "end": {
-                  "character": 32,
+                  "character": 21,
                   "line": 62,
                 },
                 "start": {
-                  "character": 22,
+                  "character": 15,
                   "line": 62,
                 },
               },
@@ -1361,21 +1361,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
               "name": "lat : Decimal",
               "range": {
                 "end": {
-                  "character": 26,
+                  "character": 27,
                   "line": 67,
                 },
                 "start": {
-                  "character": 23,
+                  "character": 15,
                   "line": 67,
                 },
               },
               "selectionRange": {
                 "end": {
-                  "character": 26,
+                  "character": 22,
                   "line": 67,
                 },
                 "start": {
-                  "character": 23,
+                  "character": 15,
                   "line": 67,
                 },
               },
@@ -1386,21 +1386,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
               "name": "lon : Decimal",
               "range": {
                 "end": {
-                  "character": 26,
+                  "character": 27,
                   "line": 69,
                 },
                 "start": {
-                  "character": 23,
+                  "character": 15,
                   "line": 69,
                 },
               },
               "selectionRange": {
                 "end": {
-                  "character": 26,
+                  "character": 22,
                   "line": 69,
                 },
                 "start": {
-                  "character": 23,
+                  "character": 15,
                   "line": 69,
                 },
               },
@@ -2086,21 +2086,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "STREET : String",
           "range": {
             "end": {
-              "character": 63,
+              "character": 64,
               "line": 2,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 2,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 38,
+              "character": 31,
               "line": 2,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 2,
             },
           },
@@ -2111,21 +2111,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "CITY : String",
           "range": {
             "end": {
-              "character": 48,
+              "character": 49,
               "line": 3,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 3,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 36,
+              "character": 31,
               "line": 3,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 3,
             },
           },
@@ -2136,21 +2136,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "POSTAL_CODE : String",
           "range": {
             "end": {
-              "character": 53,
+              "character": 54,
               "line": 4,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 4,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 43,
+              "character": 31,
               "line": 4,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 4,
             },
           },
@@ -2161,21 +2161,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "STATE : String",
           "range": {
             "end": {
-              "character": 49,
+              "character": 50,
               "line": 5,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 5,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 37,
+              "character": 31,
               "line": 5,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 5,
             },
           },
@@ -2186,21 +2186,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "COUNTRY : String",
           "range": {
             "end": {
-              "character": 49,
+              "character": 50,
               "line": 6,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 6,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 39,
+              "character": 31,
               "line": 6,
             },
             "start": {
-              "character": 32,
+              "character": 25,
               "line": 6,
             },
           },
@@ -2211,21 +2211,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "LATITUDE : Decimal",
           "range": {
             "end": {
-              "character": 49,
+              "character": 50,
               "line": 7,
             },
             "start": {
-              "character": 33,
+              "character": 25,
               "line": 7,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 41,
+              "character": 32,
               "line": 7,
             },
             "start": {
-              "character": 33,
+              "character": 25,
               "line": 7,
             },
           },
@@ -2236,21 +2236,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "LONGITUDE : Decimal",
           "range": {
             "end": {
-              "character": 51,
+              "character": 52,
               "line": 8,
             },
             "start": {
-              "character": 33,
+              "character": 25,
               "line": 8,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 42,
+              "character": 32,
               "line": 8,
             },
             "start": {
-              "character": 33,
+              "character": 25,
               "line": 8,
             },
           },
@@ -2965,21 +2965,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "x : String",
           "range": {
             "end": {
-              "character": 19,
+              "character": 20,
               "line": 1,
             },
             "start": {
-              "character": 18,
+              "character": 11,
               "line": 1,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 19,
+              "character": 17,
               "line": 1,
             },
             "start": {
-              "character": 18,
+              "character": 11,
               "line": 1,
             },
           },
@@ -2990,21 +2990,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "y : String",
           "range": {
             "end": {
-              "character": 20,
+              "character": 21,
               "line": 2,
             },
             "start": {
-              "character": 19,
+              "character": 12,
               "line": 2,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 20,
+              "character": 18,
               "line": 2,
             },
             "start": {
-              "character": 19,
+              "character": 12,
               "line": 2,
             },
           },
@@ -3639,21 +3639,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "Selector : mypkg_App.SomeFactory",
           "range": {
             "end": {
-              "character": 5,
+              "character": 6,
               "line": 17,
             },
             "start": {
-              "character": 46,
+              "character": 24,
               "line": 12,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 54,
+              "character": 33,
               "line": 12,
             },
             "start": {
-              "character": 46,
+              "character": 24,
               "line": 12,
             },
           },
@@ -3664,21 +3664,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
           "name": "Service : mypkg_App.SomeFactory",
           "range": {
             "end": {
-              "character": 5,
+              "character": 6,
               "line": 26,
             },
             "start": {
-              "character": 46,
+              "character": 24,
               "line": 19,
             },
           },
           "selectionRange": {
             "end": {
-              "character": 53,
+              "character": 33,
               "line": 19,
             },
             "start": {
-              "character": 46,
+              "character": 24,
               "line": 19,
             },
           },
@@ -3693,21 +3693,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
                   "name": "ClassName : String",
                   "range": {
                     "end": {
-                      "character": 31,
+                      "character": 32,
                       "line": 30,
                     },
                     "start": {
-                      "character": 22,
+                      "character": 15,
                       "line": 30,
                     },
                   },
                   "selectionRange": {
                     "end": {
-                      "character": 31,
+                      "character": 21,
                       "line": 30,
                     },
                     "start": {
-                      "character": 22,
+                      "character": 15,
                       "line": 30,
                     },
                   },
@@ -3718,21 +3718,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
                   "name": "NamespacePrefix : String",
                   "range": {
                     "end": {
-                      "character": 37,
+                      "character": 38,
                       "line": 31,
                     },
                     "start": {
-                      "character": 22,
+                      "character": 15,
                       "line": 31,
                     },
                   },
                   "selectionRange": {
                     "end": {
-                      "character": 37,
+                      "character": 21,
                       "line": 31,
                     },
                     "start": {
-                      "character": 22,
+                      "character": 15,
                       "line": 31,
                     },
                   },
@@ -3767,21 +3767,21 @@ exports[`LSP Request/Response Accuracy > textDocument/documentSymbol requests > 
               "name": "servicesByClassName : Map<String, String>",
               "range": {
                 "end": {
-                  "character": 81,
+                  "character": 82,
                   "line": 33,
                 },
                 "start": {
-                  "character": 34,
+                  "character": 14,
                   "line": 33,
                 },
               },
               "selectionRange": {
                 "end": {
-                  "character": 53,
+                  "character": 17,
                   "line": 33,
                 },
                 "start": {
-                  "character": 34,
+                  "character": 14,
                   "line": 33,
                 },
               },

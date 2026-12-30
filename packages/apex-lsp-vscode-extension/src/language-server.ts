@@ -602,6 +602,9 @@ export const createAndStartClient = async (
           candidateState.core,
           candidateState.rawClient,
           candidateState.serverMode,
+          environment === 'desktop'
+            ? () => restartLanguageServer(context, codeLensCallbacks)
+            : undefined,
         ),
       initializeApexLib: () => initializeApexLib(candidateState.core, context),
       sendConfiguration: () =>

@@ -38,7 +38,7 @@ const expected: Record<
     enrichmentRequirement: 'public-api',
   },
   diagnostics: { priority: Priority.Normal, enrichmentRequirement: 'full' },
-  codeAction: { priority: Priority.Low, enrichmentRequirement: 'full' },
+  codeAction: { priority: Priority.Low, enrichmentRequirement: 'private' },
   signatureHelp: {
     priority: Priority.Immediate,
     enrichmentRequirement: 'full',

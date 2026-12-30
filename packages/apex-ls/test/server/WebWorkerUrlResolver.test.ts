@@ -17,23 +17,21 @@ describe('resolveWebWorkerUrl', () => {
     'https://cdn.example.com/ext/apex/dist/worker.platform.web.js';
   const BLOB_UNUSABLE = 'blob:https://cdn.example.com/deadbeef';
 
-  describe('usable location.href base', () => {
-    it('resolves same-origin relative to an https bundle href', () => {
+  describe('worker URL selection', () => {
+    it('uses the injected extension asset when both URLs are available', () => {
       const url = resolveWebWorkerUrl({
         locationHref: 'https://cdn.example.com/ext/apex/dist/server.web.js',
         injectedWorkerUrl: INJECTED,
       });
-      expect(url).toBe(
-        `https://cdn.example.com/ext/apex/dist/${WEB_WORKER_SCRIPT}`,
-      );
+      expect(url).toBe(INJECTED);
     });
 
-    it('prefers the bundle origin over the injected URL when href is usable', () => {
+    it('prefers the injected extension URL over the server bundle origin', () => {
       const url = resolveWebWorkerUrl({
         locationHref: 'https://a.example.com/dist/server.web.js',
         injectedWorkerUrl: 'https://b.example.com/other/worker.platform.web.js',
       });
-      expect(url).toBe(`https://a.example.com/dist/${WEB_WORKER_SCRIPT}`);
+      expect(url).toBe('https://b.example.com/other/worker.platform.web.js');
     });
   });
 

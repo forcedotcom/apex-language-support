@@ -398,6 +398,8 @@ type WorkerPortsInit = {
   readonly compilationPoolSize?: number;
   readonly compilationConcurrency?: number;
   readonly workerPlatformUrl?: string;
+  readonly logLevel?: string;
+  readonly symbolStateRecorderDetail?: 'off' | 'summary' | 'full';
 };
 
 class BrowserWorkerPlatformUrlMissing extends Schema.TaggedError<BrowserWorkerPlatformUrlMissing>()(
@@ -454,6 +456,8 @@ function makeCompilationWorkerPoolLayer(data: WorkerPortsInit) {
         effectPort: effectChannel.port2,
         assistPort: assistChannel.port2,
         role: 'compiler',
+        logLevel: data.logLevel,
+        symbolStateRecorderDetail: data.symbolStateRecorderDetail,
       },
       [effectChannel.port2, assistChannel.port2],
     );
@@ -473,7 +477,12 @@ function makeCompilationWorkerPoolLayer(data: WorkerPortsInit) {
             Effect.provide(
               RpcWorker.layerInitialMessage(
                 InitializeCompilationWorker,
-                Effect.succeed(new InitializeCompilationWorker({})),
+                Effect.succeed(
+                  new InitializeCompilationWorker({
+                    logLevel: data.logLevel,
+                    symbolStateRecorderDetail: data.symbolStateRecorderDetail,
+                  }),
+                ),
               ),
             ),
           );
@@ -483,13 +492,18 @@ function makeCompilationWorkerPoolLayer(data: WorkerPortsInit) {
           yield* Effect.forEach(
             Array.from({ length: poolSize }),
             () =>
-              client.InitializeCompilationWorker({}).pipe(
-                Effect.tap(() =>
-                  Effect.sync(() => {
-                    initializedWorkers += 1;
-                  }),
+              client
+                .InitializeCompilationWorker({
+                  logLevel: data.logLevel,
+                  symbolStateRecorderDetail: data.symbolStateRecorderDetail,
+                })
+                .pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      initializedWorkers += 1;
+                    }),
+                  ),
                 ),
-              ),
             { concurrency: 'unbounded' },
           );
           return fromCompilationWorkerRpcClient(client, poolSize, concurrency);

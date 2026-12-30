@@ -13,9 +13,10 @@ _Avoid_: enrichment worker, pool worker, lspRequest worker
 
 **Data-owner worker**:
 The single stateful worker that owns the authoritative workspace graph at
-public-api detail (declarations plus body references, no locals/scopes) plus raw
-file content, and never evicts. Serves symbol-fetch requests, find-references
-occurrences (`dataOwner:FindReferenceOccurrences`), rename candidates
+full detail for lifecycle-compiled documents, plus raw file content, and never
+evicts. Full lifecycle tables retain member declarations and method-body
+occurrences needed by graph-backed queries. Serves symbol-fetch requests,
+find-references occurrences (`dataOwner:FindReferenceOccurrences`), rename candidates
 (`dataOwner:FindOccurrenceCandidates`), rename checks (`CheckMemberConflicts`,
 `ResolveMethodRenameFamily`), and graph-walk dependent discovery
 (`dataOwner:ResolveDependentUris`). All its work runs on one serial fiber
@@ -56,6 +57,14 @@ own Node child process (launched over stdio by the extension); on web it is the
 server Web Worker. It never runs in the VS Code extension host.
 _Avoid_: host, dispatcher, mediator
 
+**Web nested-worker URL**:
+The web client declares `apex.environment.runtimePlatform: 'web'` and injects
+the extension asset URL as `workerPlatformWebUrl`. The coordinator must use
+that canonical URL to fetch the extension asset, then construct the data
+owner, request pool, and compiler workers from its path on the server worker's
+virtual origin. Constructing them from the injected origin is cross-origin;
+deriving their path from the server bundle loses the extension asset path.
+
 **Worker boundary**:
 The thread split between the coordinator (the server's main thread) and the
 workers (each on its own thread), crossed by message-port wire protocol.
@@ -78,12 +87,11 @@ data-owner through the typed `WorkerAssistancePort` that apex-ls injects in
 ## Dependent discovery
 
 **In-body caller**:
-A file that calls the target symbol only inside a method body. Public-api tables
-hold declaration symbols plus parser-collected method-body occurrence references
-(a references-only `BlockContentListener` pass in `compilerService.compile`),
-stored apart from the table's main references (`getOccurrenceReferences`) so
-they never enter the reverse index; no locals/scopes. So in-body callers are
-found from stored tables.
+A file that calls the target symbol only inside a method body. Lifecycle tables
+compile at full detail and retain member declarations plus method-body
+occurrences, stored apart from the table's main references
+(`getOccurrenceReferences`) so they never enter the reverse index. So in-body
+callers are found from stored tables.
 
 **Stored-table discovery**:
 Find-references runs `findOccurrencesInFile` on the data-owner over stored

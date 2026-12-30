@@ -1409,7 +1409,7 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       expect(result).toHaveProperty('error');
       expect(result).not.toHaveProperty('changes');
       const errResult = result as { error: { code: number; message: string } };
-      expect(errResult.error.message).toContain('Cannot safely rename');
+      expect(errResult.error.message).toMatch(/cannot.*safely/i);
     }, 120_000);
 
     it('renames when the declaring type cannot be extended (W-25371142)', async () => {
@@ -3097,6 +3097,10 @@ ${leafBlock('Wrapper', 'f')}
             text: METHOD_SRC,
           }),
         );
+        const readiness = yield* Effect.promise(() =>
+          dispatcher.awaitSymbolDataReady!(METHOD_URI, 1, 10_000),
+        );
+        expect(readiness.ready).toBe(true);
 
         // Cursor on the `helper` DECLARATION (LSP line 5 `    public Integer
         // helper() {`, char 21 — inside `helper`).

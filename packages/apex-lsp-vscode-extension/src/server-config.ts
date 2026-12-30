@@ -254,6 +254,12 @@ export const createServerOptions = (
 
   // Get heap size flag
   const heapSizeFlag = getHeapSizeFlag(runtimePlatform);
+  logToOutputChannel(
+    'Language-server heap launch configuration: ' +
+      `setting=${getWorkspaceSettings().apex.environment?.jsHeapSizeGB ?? 'default'}GB, ` +
+      `execArgv=${heapSizeFlag[0] ?? 'default'}`,
+    'info',
+  );
 
   // Combine debug options and profiling flags
   const runExecArgv: string[] = [];

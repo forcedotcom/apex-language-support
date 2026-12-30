@@ -104,52 +104,42 @@ export function createCompilationWorkerHandlers(
           });
 
           const serializeStartedAt = now();
-          const wireTable: SerializedCompilationSymbolTable = {
-            symbols: symbolTable.getAllSymbols(),
-            references: symbolTable.getAllReferences(),
-            hierarchicalReferences: symbolTable.getAllHierarchicalReferences(),
-            occurrenceReferences: symbolTable.getOccurrenceReferences(),
-            metadata: symbolTable.getMetadata(),
-            fileUri: symbolTable.getFileUri(),
-          };
-
-          // Force the same pure-data boundary that postMessage will apply and
-          // measure its payload independently from compilation.
-          const { serialized, clonedTable } = yield* Effect.sync(() => {
-            const serialized = JSON.stringify(wireTable);
-            return {
-              serialized,
-              clonedTable: JSON.parse(
-                serialized,
-              ) as SerializedCompilationSymbolTable,
-            };
-          }).pipe(
+          const wireTable = yield* Effect.sync(
+            (): SerializedCompilationSymbolTable => ({
+              symbols: symbolTable.getAllSymbols(),
+              references: symbolTable.getAllReferences(),
+              hierarchicalReferences:
+                symbolTable.getAllHierarchicalReferences(),
+              occurrenceReferences: symbolTable.getOccurrenceReferences(),
+              metadata: symbolTable.getMetadata(),
+              fileUri: symbolTable.getFileUri(),
+            }),
+          ).pipe(
             Effect.withSpan('compiler.serializeSymbols', {
               attributes: {
                 'document.uri': request.uri,
                 'document.version': request.version,
-                'symbol.count': wireTable.symbols.length,
-                'reference.count': wireTable.references.length,
               },
             }),
           );
+
           const serializeMs = now() - serializeStartedAt;
 
-          return {
+          const result = {
             uri: request.uri,
             version: request.version,
             detailLevel: request.detailLevel,
-            symbolTable: clonedTable,
+            symbolTable: wireTable,
             parserDiagnostics: compilation.errors,
             warnings: compilation.warnings,
             metrics: {
               compileMs,
               serializeMs,
-              symbolCount: clonedTable.symbols.length,
-              referenceCount: clonedTable.references.length,
-              payloadSizeBytes: new TextEncoder().encode(serialized).byteLength,
+              symbolCount: wireTable.symbols.length,
+              referenceCount: wireTable.references.length,
             },
           };
+          return result;
         }),
       ).pipe(
         Effect.catchCause((cause) =>
