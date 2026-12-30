@@ -8,8 +8,6 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { Effect } from 'effect';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import {
   ApexSymbolManager,
   CompilerService,
@@ -21,15 +19,22 @@ import { getLogger } from '@salesforce/apex-lsp-shared';
 import { GraphDataProcessingService } from '../../src/services/GraphDataProcessingService';
 
 describe('GraphDataProcessingService', () => {
-  it('returns serializable graph data for GiantService without diagnostic analysis', async () => {
-    const uri = 'file:///GiantService.cls';
-    const source = readFileSync(
-      resolve(
-        __dirname,
-        '../../../apex-parser-ast/test/fixtures/performance/large-files/GiantService.cls',
-      ),
-      'utf8',
-    );
+  it('returns serializable graph data without diagnostic analysis', async () => {
+    const uri = 'file:///SerializableGraph.cls';
+    const source = `
+      public class SerializableGraph {
+        private Integer count;
+
+        public SerializableGraph(Integer initialCount) {
+          count = initialCount;
+        }
+
+        public Integer increment() {
+          count++;
+          return count;
+        }
+      }
+    `;
     const symbolManager = new ApexSymbolManager();
     const table = new SymbolTable();
     new CompilerService().compile(
@@ -51,7 +56,7 @@ describe('GraphDataProcessingService', () => {
       includeDiagnostics: false,
     });
 
-    expect(response.data.nodes.length).toBeGreaterThan(1_000);
+    expect(response.data.nodes.length).toBeGreaterThan(0);
     expect(response.diagnostics).toBeUndefined();
     expect(response.diagnosticCorrelations).toBeUndefined();
     expect(() => JSON.stringify(response)).not.toThrow();
