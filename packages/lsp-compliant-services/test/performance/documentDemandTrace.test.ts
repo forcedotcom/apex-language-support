@@ -80,6 +80,37 @@ describe('document semantic-demand trace', () => {
       });
       return compile.call(this, fileContent, fileName, listener, options);
     });
+    const compileLayered = CompilerService.prototype.compileLayered;
+    vi.spyOn(CompilerService.prototype, 'compileLayered').mockImplementation(
+      function (
+        this: CompilerService,
+        fileContent,
+        fileName,
+        layers,
+        existingSymbolTable,
+        options = {},
+        cachedParseTree,
+      ) {
+        traces.push({
+          consumer,
+          operation: 'compile',
+          listener: 'layered',
+          detail: layers.at(-1),
+          collectReferences: options.collectReferences,
+          resolveReferences: options.resolveReferences,
+          includeComments: options.includeComments,
+        });
+        return compileLayered.call(
+          this,
+          fileContent,
+          fileName,
+          layers,
+          existingSymbolTable,
+          options,
+          cachedParseTree,
+        );
+      },
+    );
     vi.spyOn(
       ApexReferenceResolver.prototype,
       'resolveSameFileReferences',
@@ -147,7 +178,10 @@ describe('document semantic-demand trace', () => {
         expect.objectContaining({
           consumer: 'documentSymbol',
           operation: 'compile',
-          listener: 'FullSymbolCollectorListener',
+          listener: 'layered',
+          detail: 'private',
+          collectReferences: false,
+          resolveReferences: false,
         }),
         expect.objectContaining({
           consumer: 'foldingRange',

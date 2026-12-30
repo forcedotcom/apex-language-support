@@ -874,10 +874,12 @@ describe('LSPQueueManager - New Effect-TS Implementation', () => {
         LSPQueueManager.getInstance().setWorkerDispatcher(null);
       });
 
-      it('dispatches once symbols are reported ready', async () => {
+      it('dispatches references to the worker when symbols are not ready (self-loading)', async () => {
         const manager = LSPQueueManager.getInstance();
-        const dispatch = vi.fn().mockResolvedValue({ result: 'warm' });
-        const awaitSymbolDataReady = vi.fn().mockResolvedValue({ ready: true });
+        const dispatch = vi.fn().mockResolvedValue({ result: 'from-worker' });
+        const awaitSymbolDataReady = vi
+          .fn()
+          .mockResolvedValue({ ready: false, reason: 'timeout' });
         manager.setWorkerDispatcher({
           isAvailable: () => true,
           canDispatch: () => true,
@@ -892,15 +894,15 @@ describe('LSPQueueManager - New Effect-TS Implementation', () => {
           position: { line: 0, character: 0 },
         });
 
-        // Awaited once (single deterministic wait, no polling) → dispatched.
-        expect(awaitSymbolDataReady).toHaveBeenCalledTimes(1);
-        expect(awaitSymbolDataReady).toHaveBeenCalledWith(
-          'warm-file',
-          -1,
-          expect.any(Number),
-        );
+        // References recompiles the live cursor document in the pool worker, so
+        // it must not fall through to the coordinator-local no-assistance stub.
+        expect(awaitSymbolDataReady).not.toHaveBeenCalled();
         expect(dispatch).toHaveBeenCalledTimes(1);
-        expect(result).toEqual({ result: 'warm' });
+        expect(dispatch).toHaveBeenCalledWith(
+          'references',
+          expect.objectContaining({ textDocument: { uri: 'warm-file' } }),
+        );
+        expect(result).toEqual({ result: 'from-worker' });
       });
 
       it('skips the gate when the file is not open (no compile coming)', async () => {
@@ -952,7 +954,7 @@ describe('LSPQueueManager - New Effect-TS Implementation', () => {
           dispatch,
         });
 
-        const result = await manager.submitReferencesRequest({
+        const result = await manager.submitImplementationRequest({
           textDocument: { uri: 'never-ready-file' },
           position: { line: 0, character: 0 },
         });
@@ -979,7 +981,7 @@ describe('LSPQueueManager - New Effect-TS Implementation', () => {
           dispatch,
         });
 
-        const result = await manager.submitReferencesRequest({
+        const result = await manager.submitImplementationRequest({
           textDocument: { uri: 'no-pending-file' },
           position: { line: 0, character: 0 },
         });
@@ -1050,7 +1052,7 @@ describe('LSPQueueManager - New Effect-TS Implementation', () => {
         // silently applied no edit (deterministic on web cold-open). This asserts
         // the gate is bypassed: awaitSymbolDataReady is NEVER awaited and the
         // worker IS dispatched, even though it reports not-ready. The existing
-        // references tests above prove a NON-self-loading type in the same
+        // implementation tests above prove a NON-self-loading type in the same
         // not-ready scenario does the opposite (awaits, then falls back), so this
         // pins the self-loading classification specifically.
         const manager = LSPQueueManager.getInstance();

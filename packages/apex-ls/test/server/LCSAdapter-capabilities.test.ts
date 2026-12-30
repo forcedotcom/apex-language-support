@@ -652,6 +652,58 @@ describe('LCSAdapter initialize: workspace.fileOperations (W-23631139)', () => {
     return result.capabilities;
   };
 
+  it('uses the client-declared Web runtime instead of the browser process shim', async () => {
+    const configManager = {
+      getCapabilities: vi.fn().mockReturnValue({}),
+      setInitialSettings: vi.fn(),
+      setClientCapabilities: vi.fn(),
+      setConnection: vi.fn(),
+      syncCapabilitiesWithSettings: vi.fn(),
+      getCapabilitiesManager: vi.fn().mockReturnValue({
+        getMode: vi.fn().mockReturnValue('production'),
+        getFeatureStates: vi.fn().mockReturnValue({}),
+      }),
+      getSettings: vi.fn().mockReturnValue({
+        apex: { environment: { additionalDocumentSchemes: undefined } },
+      }),
+    };
+    (LSPConfigurationManager.getInstance as Mock).mockReturnValue(
+      configManager,
+    );
+    // @ts-expect-error - private constructor, intentional direct construction
+    const adapter = new LCSAdapter({
+      connection: mockConnection,
+      logger: {
+        debug: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn(),
+        error: vi.fn(),
+        log: vi.fn(),
+        alwaysLog: vi.fn(),
+      },
+    });
+    vi.spyOn(adapter as any, 'setupProtocolHandlers').mockImplementation(
+      () => undefined,
+    );
+    vi.spyOn(adapter as any, 'registerHoverHandler').mockImplementation(
+      () => undefined,
+    );
+    vi.spyOn(
+      BackgroundProcessingInitializationService,
+      'getInstance',
+    ).mockReturnValue({ initialize: vi.fn() } as any);
+    await (adapter as any).handleInitialize({
+      processId: null,
+      rootUri: null,
+      capabilities: {},
+      initializationOptions: {
+        apex: { environment: { runtimePlatform: 'web' } },
+      },
+    });
+
+    expect((adapter as any).runtimePlatform).toBe('web');
+  });
+
   it.each(['production', 'productionDesktop', 'development'] as const)(
     'advertises didCreate/didRename/didDelete filters statically (%s)',
     async (mode) => {

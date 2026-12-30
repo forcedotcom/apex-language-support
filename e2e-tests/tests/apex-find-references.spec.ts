@@ -26,6 +26,7 @@ test.describe('Apex Find All References', () => {
     await test.step('Open a file with intra-file usages', async () => {
       await apexEditor.openFile('ApexClassExample.cls');
       await apexEditor.waitForLanguageServerReady();
+      await apexEditor.waitForLanguageClientStarted();
     });
 
     await test.step('Position on a symbol that is used more than once', async () => {

@@ -92,7 +92,7 @@ class PerformanceSettingsUI {
     const win = window as unknown as WindowWithVSCode;
     this.vscode = win.vscode || acquireVsCodeApi();
     this.currentSettings = win.initialSettings || initialSettings;
-    this.originalSettings = JSON.parse(JSON.stringify(this.currentSettings)); // Deep copy
+    this.originalSettings = structuredClone(this.currentSettings);
     this.setupEventListeners();
     this.setupMessageListener();
     this.render();

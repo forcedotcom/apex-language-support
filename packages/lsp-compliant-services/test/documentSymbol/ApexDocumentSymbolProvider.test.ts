@@ -7,7 +7,7 @@
  */
 
 import type { Mock, Mocked } from 'vitest';
-import { vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 vi.mock('@salesforce/apex-lsp-parser-ast', async () => {
   const originalModule = await vi.importActual(
     '@salesforce/apex-lsp-parser-ast',
@@ -72,6 +72,46 @@ describe('DefaultApexDocumentSymbolProvider - Unit Tests', () => {
   });
 
   describe('provideDocumentSymbols', () => {
+    it('includes every declaration visibility in the outline', async () => {
+      const docUri = 'file:///visibility.cls';
+      const textDocument = TextDocument.create(
+        docUri,
+        'apex',
+        1,
+        [
+          'public class Visibility {',
+          '  public String publicField;',
+          '  protected String protectedField;',
+          '  private String privateField;',
+          '  public void publicMethod() {}',
+          '  protected void protectedMethod() {}',
+          '  private void privateMethod() {}',
+          '}',
+        ].join('\n'),
+      );
+      mockStorage.getDocument.mockResolvedValue(textDocument);
+
+      const result = await Effect.runPromise(
+        symbolProvider.provideDocumentSymbols({
+          textDocument: { uri: docUri },
+        }),
+      );
+
+      expect(result).toEqual([
+        expect.objectContaining({
+          name: 'Visibility',
+          children: expect.arrayContaining([
+            expect.objectContaining({ name: 'publicField : String' }),
+            expect.objectContaining({ name: 'protectedField : String' }),
+            expect.objectContaining({ name: 'privateField : String' }),
+            expect.objectContaining({ name: 'publicMethod() : void' }),
+            expect.objectContaining({ name: 'protectedMethod() : void' }),
+            expect.objectContaining({ name: 'privateMethod() : void' }),
+          ]),
+        }),
+      ]);
+    });
+
     it('should return null when document is not found', async () => {
       mockStorage.getDocument.mockResolvedValue(null);
       const params: DocumentSymbolParams = {

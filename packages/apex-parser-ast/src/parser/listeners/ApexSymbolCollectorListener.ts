@@ -100,7 +100,11 @@ import {
   isAssignInsideSObjectConstructor,
 } from './ApexReferenceCollectorListener';
 import { Namespaces, Namespace } from '../../namespace/NamespaceUtils';
-import { TypeInfo, createPrimitiveType } from '../../types/typeInfo';
+import {
+  TypeInfo,
+  createPrimitiveType,
+  withTypeInfoNamespaceAccessor,
+} from '../../types/typeInfo';
 import {
   createTypeInfo,
   createCollectionTypeInfo,
@@ -5900,15 +5904,17 @@ export class ApexSymbolCollectorListener
       // BUT: Still try to link to a SymbolReference if one exists in the symbol table
       if (!typeInfo) {
         const fallbackReferenceScanStartedAt = performance.now();
-        const fallbackTypeInfo: TypeInfo = {
-          name: 'Object',
-          isArray: false,
-          isCollection: false,
-          isPrimitive: false,
-          originalTypeString: 'Object',
-          needsNamespaceResolution: true,
-          getNamespace: () => null,
-        };
+        const fallbackTypeInfo: TypeInfo = withTypeInfoNamespaceAccessor(
+          {
+            name: 'Object',
+            isArray: false,
+            isCollection: false,
+            isPrimitive: false,
+            originalTypeString: 'Object',
+            needsNamespaceResolution: true,
+          },
+          () => null,
+        );
 
         const chainedReferenceLookupStartedAt = performance.now();
         const chainedRefsByPosition = this.symbolTable.getChainedReferences();
@@ -6233,15 +6239,17 @@ export class ApexSymbolCollectorListener
       return typeInfo;
     }
     if (ctx.NULL()) {
-      return {
-        name: 'null',
-        isArray: false,
-        isCollection: false,
-        isPrimitive: true,
-        isBuiltIn: true,
-        originalTypeString: 'null',
-        getNamespace: () => null,
-      };
+      return withTypeInfoNamespaceAccessor(
+        {
+          name: 'null',
+          isArray: false,
+          isCollection: false,
+          isPrimitive: true,
+          isBuiltIn: true,
+          originalTypeString: 'null',
+        },
+        () => null,
+      );
     }
 
     return createTypeInfo('Object');
@@ -6273,15 +6281,17 @@ export class ApexSymbolCollectorListener
     }
 
     // Variable not found - mark as needing resolution
-    return {
-      name: 'Object',
-      isArray: false,
-      isCollection: false,
-      isPrimitive: false,
-      originalTypeString: varName,
-      needsNamespaceResolution: true,
-      getNamespace: () => null,
-    };
+    return withTypeInfoNamespaceAccessor(
+      {
+        name: 'Object',
+        isArray: false,
+        isCollection: false,
+        isPrimitive: false,
+        originalTypeString: varName,
+        needsNamespaceResolution: true,
+      },
+      () => null,
+    );
   }
 
   /**
@@ -6323,15 +6333,17 @@ export class ApexSymbolCollectorListener
     }
 
     // Method not found - mark as needing resolution
-    return {
-      name: 'Object',
-      isArray: false,
-      isCollection: false,
-      isPrimitive: false,
-      originalTypeString: methodName,
-      needsNamespaceResolution: true,
-      getNamespace: () => null,
-    };
+    return withTypeInfoNamespaceAccessor(
+      {
+        name: 'Object',
+        isArray: false,
+        isCollection: false,
+        isPrimitive: false,
+        originalTypeString: methodName,
+        needsNamespaceResolution: true,
+      },
+      () => null,
+    );
   }
 
   /**

@@ -4,7 +4,7 @@
   "displayName": "Salesforce Apex Language Server (Typescript)",
   "description": "VSCode extension for Apex Language Server",
   "icon": "resources/ApexTsIcon.png",
-  "version": "0.13.27",
+  "version": "0.13.28",
   "publisher": "salesforce",
   "sideEffects": false,
   "license": "BSD-3-Clause",
@@ -863,7 +863,9 @@
         "../apex-language-server-extension-api:compile",
         "precompile",
         "../apex-lsp-client:compile",
-        "../apex-parser-ast:compile"
+        "../apex-parser-ast:compile",
+        "../lsp-compliant-services:compile",
+        "../apex-ls:compile"
       ],
       "output": [
         "out/**/*.js",

@@ -77,7 +77,7 @@ function compileToWireSymbolTable(content: string, uri: string): unknown {
   });
   const st = result?.result instanceof SymbolTable ? result.result : table;
   // JSON round-trip to a plain tree — the same structured-clone-safe shape the
-  // compilation/enrichment workers send over the wire (cloneForWire).
+  // compilation/enrichment workers send over the structured-clone wire DTO.
   return JSON.parse(
     JSON.stringify({
       symbols: st.getAllSymbols(),
@@ -150,18 +150,23 @@ describe('Cross-worker DataOwnerQuerySymbolByName Integration Tests', () => {
       // Owning file's symbol table is returned for the worker to ingest.
       expect(queryResult.entries[TARGET_URI]).toBeDefined();
 
-      // Ingest-only payloads omit body occurrence references: the pool never
-      // scans or writes these tables back. (QuerySymbolSubset keeps them.)
-      expect(queryResult.entries[TARGET_URI]).not.toHaveProperty(
-        'occurrenceReferences',
-      );
+      // Ingest-only payloads intentionally do not transfer body occurrence
+      // references. Native structured clone preserves an explicit undefined
+      // field (unlike the former JSON clone), so assert the value rather than
+      // property absence. QuerySymbolSubset keeps the actual array.
+      expect(
+        (queryResult.entries[TARGET_URI] as { occurrenceReferences?: unknown })
+          .occurrenceReferences,
+      ).toBeUndefined();
       const depResult = yield* topology.dataOwner.ResolveDepUris(
         new ResolveDepUris({ classNames: ['CrossWorkerTarget'] }),
       );
       const depEntries = Object.values(depResult.entries);
       expect(depEntries.length).toBeGreaterThan(0);
       for (const entry of depEntries) {
-        expect(entry).not.toHaveProperty('occurrenceReferences');
+        expect(
+          (entry as { occurrenceReferences?: unknown }).occurrenceReferences,
+        ).toBeUndefined();
       }
     }).pipe(Effect.scoped);
 

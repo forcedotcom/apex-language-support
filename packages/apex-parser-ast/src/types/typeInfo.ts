@@ -6,7 +6,7 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import { Namespace } from '../namespace/NamespaceUtils';
+import { Namespace, Namespaces } from '../namespace/NamespaceUtils';
 
 /**
  * Interface representing information about an Apex type
@@ -89,18 +89,67 @@ export interface TypeInfo {
 }
 
 /**
+ * Installs the runtime namespace accessor without making it part of a worker
+ * payload. TypeInfo is parser-owned data, while this method is a local runtime
+ * convenience that structured clone cannot transport.
+ */
+export function withTypeInfoNamespaceAccessor<
+  T extends Omit<TypeInfo, 'getNamespace'>,
+>(typeInfo: T, getNamespace: () => Namespace | null): TypeInfo {
+  Object.defineProperty(typeInfo, 'getNamespace', {
+    value: getNamespace,
+    enumerable: false,
+  });
+  return typeInfo as unknown as TypeInfo;
+}
+
+/** Restores the local runtime accessor after a parser DTO crosses a worker boundary. */
+export function rehydrateTypeInfoNamespaceAccessor(
+  typeInfo: TypeInfo,
+): TypeInfo {
+  const namespace = typeInfo.namespace as unknown;
+  if (
+    namespace &&
+    !(namespace instanceof Namespace) &&
+    typeof namespace === 'object' &&
+    'global' in namespace &&
+    'module' in namespace &&
+    typeof namespace.global === 'string' &&
+    typeof namespace.module === 'string'
+  ) {
+    typeInfo.namespace = Namespaces.create(namespace.global, namespace.module);
+  }
+  if (!Object.hasOwn(typeInfo, 'getNamespace')) {
+    Object.defineProperty(typeInfo, 'getNamespace', {
+      value: () => typeInfo.namespace ?? null,
+      enumerable: false,
+    });
+  }
+  if (typeInfo.typeParameters) {
+    typeInfo.typeParameters.forEach(rehydrateTypeInfoNamespaceAccessor);
+  }
+  if (typeInfo.keyType) rehydrateTypeInfoNamespaceAccessor(typeInfo.keyType);
+  if (typeInfo.resolvedType) {
+    rehydrateTypeInfoNamespaceAccessor(typeInfo.resolvedType);
+  }
+  return typeInfo;
+}
+
+/**
  * Helper function to create a TypeInfo object for a primitive type
  */
 export function createPrimitiveType(name: string): TypeInfo {
-  return {
-    name,
-    isArray: false,
-    isCollection: false,
-    isPrimitive: true,
-    isBuiltIn: true, // Primitive types are built-in
-    originalTypeString: name,
-    getNamespace: () => null,
-  };
+  return withTypeInfoNamespaceAccessor(
+    {
+      name,
+      isArray: false,
+      isCollection: false,
+      isPrimitive: true,
+      isBuiltIn: true, // Primitive types are built-in
+      originalTypeString: name,
+    },
+    () => null,
+  );
 }
 
 /**
@@ -110,32 +159,36 @@ export function createCollectionType(
   name: string,
   typeParameters: TypeInfo[] = [],
 ): TypeInfo {
-  return {
-    name,
-    isArray: false,
-    isCollection: true,
-    isPrimitive: false,
-    isBuiltIn: true, // List, Set, Map are built-in types
-    typeParameters,
-    originalTypeString: buildTypeString(name, typeParameters),
-    getNamespace: () => null,
-  };
+  return withTypeInfoNamespaceAccessor(
+    {
+      name,
+      isArray: false,
+      isCollection: true,
+      isPrimitive: false,
+      isBuiltIn: true, // List, Set, Map are built-in types
+      typeParameters,
+      originalTypeString: buildTypeString(name, typeParameters),
+    },
+    () => null,
+  );
 }
 
 /**
  * Helper function to create a TypeInfo object for an array type
  */
 export function createArrayType(elementType: TypeInfo): TypeInfo {
-  return {
-    name: `${elementType.name}[]`,
-    isArray: true,
-    isCollection: false,
-    isPrimitive: false,
-    isBuiltIn: elementType.isBuiltIn, // Arrays of built-in types are also built-in
-    typeParameters: [elementType],
-    originalTypeString: `${elementType.originalTypeString}[]`,
-    getNamespace: () => elementType.getNamespace(),
-  };
+  return withTypeInfoNamespaceAccessor(
+    {
+      name: `${elementType.name}[]`,
+      isArray: true,
+      isCollection: false,
+      isPrimitive: false,
+      isBuiltIn: elementType.isBuiltIn, // Arrays of built-in types are also built-in
+      typeParameters: [elementType],
+      originalTypeString: `${elementType.originalTypeString}[]`,
+    },
+    () => elementType.getNamespace(),
+  );
 }
 
 /**
@@ -145,17 +198,19 @@ export function createMapType(
   keyType: TypeInfo,
   valueType: TypeInfo,
 ): TypeInfo {
-  return {
-    name: 'Map',
-    isArray: false,
-    isCollection: true,
-    isPrimitive: false,
-    isBuiltIn: true, // Map is a built-in type
-    keyType,
-    typeParameters: [valueType],
-    originalTypeString: `Map<${keyType.originalTypeString}, ${valueType.originalTypeString}>`,
-    getNamespace: () => null,
-  };
+  return withTypeInfoNamespaceAccessor(
+    {
+      name: 'Map',
+      isArray: false,
+      isCollection: true,
+      isPrimitive: false,
+      isBuiltIn: true, // Map is a built-in type
+      keyType,
+      typeParameters: [valueType],
+      originalTypeString: `Map<${keyType.originalTypeString}, ${valueType.originalTypeString}>`,
+    },
+    () => null,
+  );
 }
 
 /**

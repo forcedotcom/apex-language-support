@@ -72,9 +72,11 @@ import {
 } from './compiler/CompilationWorkerRpc.ts';
 
 import { availableParallelism } from 'node:os';
+import { getHeapStatistics } from 'node:v8';
 import {
   MessageChannel,
   parentPort,
+  threadId,
   workerData,
   Worker as NodeWorkerThread,
 } from 'node:worker_threads';
@@ -107,6 +109,24 @@ const pendingAssistanceCallbacks = new Map<
 >();
 let assistanceListenerAttached = false;
 let assistanceIdCounter = 0;
+let compilerWorkerIdCounter = 0;
+const compilerAssistancePorts = new Set<
+  import('node:worker_threads').MessagePort
+>();
+
+interface WorkerHeapDiagnosticsRequest {
+  readonly _tag: 'WorkerHeapDiagnosticsRequest';
+}
+
+function isWorkerHeapDiagnosticsRequest(
+  data: unknown,
+): data is WorkerHeapDiagnosticsRequest {
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    (data as Record<string, unknown>)._tag === 'WorkerHeapDiagnosticsRequest'
+  );
+}
 
 function ensureAssistanceListener(): void {
   if (assistanceListenerAttached) return;
@@ -115,6 +135,15 @@ function ensureAssistanceListener(): void {
   assistanceListenerAttached = true;
 
   port.on('message', (data: unknown) => {
+    if (isWorkerHeapDiagnosticsRequest(data)) {
+      sendHeapStartupDiagnostic();
+      if (runtimeWorkerData?.role === 'dataOwner') {
+        for (const compilerAssistPort of compilerAssistancePorts) {
+          compilerAssistPort.postMessage(data);
+        }
+      }
+      return;
+    }
     if (!isAssistanceResponse(data)) return;
 
     const pending = pendingAssistanceCallbacks.get(data.correlationId);
@@ -449,6 +478,10 @@ const runtimeWorkerData = workerData as
       workerScript?: string;
       spanCollectorUrl?: string;
       symbolStateRecorderDetail?: 'off' | 'summary' | 'full';
+      requestedHeapSizeGb?: number;
+      resourceHeapLimitMb?: number;
+      compilerHeapLimitMb?: number;
+      compilerWorkerId?: string;
     }
   | undefined;
 if (runtimeWorkerData?.role === 'compiler') {
@@ -471,11 +504,34 @@ const workerScript =
     ? __filename
     : runtimeWorkerData?.workerScript;
 
+const heapStartupDiagnostic =
+  '[worker] heap configuration: ' +
+  `role=${runtimeWorkerData?.role ?? 'unknown'}, ` +
+  `compilerId=${runtimeWorkerData?.compilerWorkerId ?? 'none'}, ` +
+  `setting=${runtimeWorkerData?.requestedHeapSizeGb ?? 'default'}GB, ` +
+  `resourceLimit=${runtimeWorkerData?.resourceHeapLimitMb ?? 'default'}MB, ` +
+  `effectiveV8Limit=${Math.round(getHeapStatistics().heap_size_limit / 1024 / 1024)}MB, ` +
+  `threadId=${threadId}`;
+
+const sendHeapStartupDiagnostic = (): void => {
+  const port = assistPort ?? parentPort;
+  if (!port) return;
+  const message: WorkerLogMessage = {
+    _tag: 'WorkerLogMessage',
+    level: 'info',
+    message: heapStartupDiagnostic,
+  };
+  port.postMessage(message);
+};
+
+ensureAssistanceListener();
+
 const spawnCompilerWorker = (): NodeWorkerThread => {
   if (!workerScript) {
     throw new Error('Worker script path is required to spawn compiler workers');
   }
   const compilerAssist = new MessageChannel();
+  const compilerWorkerId = `compiler-${++compilerWorkerIdCounter}`;
   compilerAssist.port1.on('message', (message: unknown) => {
     assistPort?.postMessage(message);
   });
@@ -483,11 +539,23 @@ const spawnCompilerWorker = (): NodeWorkerThread => {
     workerData: {
       role: 'compiler',
       assistPort: compilerAssist.port2,
+      requestedHeapSizeGb: runtimeWorkerData?.requestedHeapSizeGb,
+      resourceHeapLimitMb: runtimeWorkerData?.compilerHeapLimitMb,
+      compilerWorkerId,
     },
     transferList: [compilerAssist.port2],
     execArgv: workerScript.endsWith('.ts') ? ['--import', 'tsx'] : [],
+    ...(runtimeWorkerData?.compilerHeapLimitMb !== undefined && {
+      resourceLimits: {
+        maxOldGenerationSizeMb: runtimeWorkerData.compilerHeapLimitMb,
+      },
+    }),
   });
-  worker.once('exit', () => compilerAssist.port1.close());
+  compilerAssistancePorts.add(compilerAssist.port1);
+  worker.once('exit', () => {
+    compilerAssistancePorts.delete(compilerAssist.port1);
+    compilerAssist.port1.close();
+  });
   return worker;
 };
 

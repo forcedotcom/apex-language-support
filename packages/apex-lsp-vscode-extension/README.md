@@ -18,7 +18,6 @@ A Visual Studio Code extension providing comprehensive Apex language support pow
 
 - **Missing Artifact Resolution**: Automatically finds and loads referenced types when needed
 - **Workspace Loading**: Batch loading of Apex files for comprehensive cross-file analysis
-- **Active-File Analysis Status**: When the initialized server confirms `documentSemanticStateProvider.enabled`, shows the current file's parser-owned semantic analysis state in the editor language status, separately from workspace loading readiness
 - **Queue-Based Processing**: Priority-based request handling for responsive editing
 - **Performance Profiling**: Built-in CPU and heap profiling for performance analysis (desktop only)
 
@@ -111,9 +110,7 @@ import type { ApexExtensionApi } from '@salesforce/apex-language-server-extensio
 
 const apexExtension = vscode.extensions.getExtension<
   ApexExtensionApi<vscode.CodeLens>
->(
-  'salesforce.apex-language-server-extension',
-);
+>('salesforce.apex-language-server-extension');
 if (!apexExtension) {
   throw new Error('Salesforce Apex Language Server extension is unavailable');
 }
@@ -356,10 +353,29 @@ Optional tag appended to profile filenames for organization.
 #### `apex.environment.jsHeapSizeGB`
 
 **Type**: `number` (0.1-32 GB)  
-**Default**: (Node.js default)  
-**Desktop Only**
+**Default**: Host runtime default
+**Desktop request only; unsupported in web**
 
-Set Node.js heap size for large workspaces. Example: `4` for 4GB.
+Requests a JavaScript heap size from a desktop host. Example: `4` requests
+4 GB. Changing this setting automatically restarts the desktop language client
+because V8 heap limits are selected when the server and workers start.
+
+This setting is not a portable capacity control. VS Code desktop runs language
+servers with its bundled Electron runtime. Electron can retain the requested
+`--max-old-space-size` argument while keeping its own effective V8 heap cap,
+and it may not enforce per-worker Node `resourceLimits`. Browser workers do
+not support configuring their V8 heap.
+
+The **Apex Language Server Extension (Worker/Server)** Output channel records
+the effective worker V8 cap at startup. Treat the request as applied only when
+that cap matches the intended limit. If it does not, increasing this setting
+cannot expand the language-server heap in that host.
+
+Large-workspace scalability is therefore provided by bounded semantic work and
+avoiding duplicate semantic graphs, not by this setting. A project whose
+required canonical semantic state exceeds a host isolate's heap cap needs a
+future partitioned or remote-server solution; this setting is not an escape
+hatch.
 
 #### `apex.environment.additionalDocumentSchemes`
 
@@ -901,14 +917,22 @@ Then use **Apex: Start Profiling** and **Apex: Stop Profiling** commands to capt
 4. **Adjust Queue Concurrency**: Lower values for `apex.queueProcessing.maxConcurrency`
 5. **Profile Performance** (desktop): Enable profiling to identify bottlenecks
 
-### High Memory Usage (Desktop)
+### High Memory Usage
 
-1. **Increase Heap Size**: `"apex.environment.jsHeapSizeGB": 4`
-2. **Reduce Concurrency**: Lower `apex.queueProcessing.maxConcurrency` values
+1. **Reduce Concurrency**: Lower `apex.queueProcessing.maxConcurrency` values.
+2. **Profile the Workload** (desktop): Capture a profile to identify the
+   request or workspace operation retaining memory.
+3. **Check the Effective Heap Cap**: Inspect the **Apex Language Server
+   Extension (Worker/Server)** Output channel after startup. The configured
+   `apex.environment.jsHeapSizeGB` request cannot expand a cap that VS Code's
+   Electron runtime does not honor.
+4. **Report Reproducible Capacity Limits**: Include the project shape, active
+   files, effective cap, and a profile or trace. Very large projects require
+   bounded or partitioned semantic state rather than a larger extension heap.
 
 ### Settings Not Applying
 
-1. Most settings apply without a restart; `apex.environment.serverMode`, `apex.environment.symbolStateRecorderDetail`, `apex.custom`, and `apex.experimental.workers.*` require restarting the language server
+1. Most settings apply without a restart; `apex.environment.serverMode`, `apex.environment.symbolStateRecorderDetail`, `apex.custom`, and `apex.experimental.workers.*` require restarting the language server. Changing `apex.environment.jsHeapSizeGB` automatically restarts the desktop language client.
 2. Check for typos in `settings.json`
 3. Verify JSON syntax
 4. Use Command Palette: "Preferences: Open Settings (JSON)" to edit directly
