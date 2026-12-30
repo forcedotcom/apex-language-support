@@ -38,7 +38,7 @@ function makeMockWorker(): EventEmitter & { postMessage: Mock } {
 
 function makeMockPort(): EventEmitter & { postMessage: Mock } {
   const emitter = new EventEmitter();
-  (emitter as { postMessage: Mock }).postMessage = vi.fn();
+  (emitter as unknown as { postMessage: Mock }).postMessage = vi.fn();
   return emitter as EventEmitter & { postMessage: Mock };
 }
 

@@ -243,7 +243,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
         }),
       );
       const readiness = yield* Effect.promise(() =>
-        dispatcher.awaitSymbolDataReady(opened.uri, 1, 30_000),
+        dispatcher.awaitSymbolDataReady!(opened.uri, 1, 30_000),
       );
       if (!readiness.ready) {
         throw new Error(
@@ -379,7 +379,7 @@ describe('Enrichment round-trip through the worker topology (live assistance bus
         }),
       );
       yield* Effect.promise(() =>
-        dispatcher.awaitSymbolDataReady(URI, 1, 30_000),
+        dispatcher.awaitSymbolDataReady!(URI, 1, 30_000),
       );
 
       const hovers = [

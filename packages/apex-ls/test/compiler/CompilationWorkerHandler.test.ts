@@ -117,7 +117,7 @@ describe('CompilationWorkerHandler', () => {
     expect(result.symbolTable.metadata.documentVersion).toBe(4);
     expect(result.symbolTable.metadata.hasErrors).toBe(false);
     expect(result.metrics.symbolCount).toBeGreaterThan(0);
-    expect(result.metrics.payloadSizeBytes).toBeUndefined();
+    expect(result.metrics).not.toHaveProperty('payloadSizeBytes');
     expect(
       result.symbolTable.symbols.every(
         (symbol) => typeof symbol === 'object' && symbol !== null,
