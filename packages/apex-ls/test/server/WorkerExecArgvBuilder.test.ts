@@ -6,7 +6,6 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import { getHeapStatistics } from 'node:v8';
 import { buildWorkerExecArgv } from '../../src/server/WorkerExecArgvBuilder';
 
 describe('buildWorkerExecArgv', () => {
@@ -110,12 +109,14 @@ describe('buildWorkerExecArgv', () => {
     expect(result.execArgv).toEqual([]);
   });
 
-  it('gives request workers a bounded fraction of the server heap', () => {
-    const result = buildWorkerExecArgv({
-      role: 'lspRequest',
-      parentExecArgv: ['--max-old-space-size=32768'],
-    });
-    expect(result.maxOldGenerationSizeMb).toBeGreaterThanOrEqual(4096);
+  it('caps request workers at the fixed default heap even when the server heap is large', () => {
+    for (const serverHeapMb of [8192, 16384, 32768]) {
+      const result = buildWorkerExecArgv({
+        role: 'lspRequest',
+        parentExecArgv: [`--max-old-space-size=${serverHeapMb}`],
+      });
+      expect(result.maxOldGenerationSizeMb).toBe(4096);
+    }
   });
 
   it('gives compiler workers a smaller bounded fraction of the server heap', () => {
@@ -126,27 +127,25 @@ describe('buildWorkerExecArgv', () => {
     expect(result.maxOldGenerationSizeMb).toBe(1024);
   });
 
-  it('applies minimum bounds for request and compiler workers', () => {
+  it('uses the fixed request heap and compiler minimum for a small server heap', () => {
     const parentExecArgv = ['--max-old-space-size=1024'];
     expect(
       buildWorkerExecArgv({ role: 'lspRequest', parentExecArgv })
         .maxOldGenerationSizeMb,
-    ).toBeGreaterThanOrEqual(512);
+    ).toBe(4096);
     expect(
       buildWorkerExecArgv({ role: 'compiler', parentExecArgv })
         .maxOldGenerationSizeMb,
     ).toBe(256);
   });
 
-  it('does not reduce request workers below V8 default heap limit', () => {
+  it('uses the fixed request-worker heap rather than the parent V8 heap limit', () => {
     const result = buildWorkerExecArgv({
       role: 'lspRequest',
-      parentExecArgv: ['--max-old-space-size=4096'],
+      parentExecArgv: ['--max-old-space-size=8192'],
     });
 
-    expect(result.maxOldGenerationSizeMb).toBeGreaterThanOrEqual(
-      Math.floor(getHeapStatistics().heap_size_limit / (1024 * 1024)),
-    );
+    expect(result.maxOldGenerationSizeMb).toBe(4096);
   });
 
   it('leaves the bounded resource loader heap at its default', () => {

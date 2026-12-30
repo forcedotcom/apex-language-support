@@ -6,8 +6,6 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import { getHeapStatistics } from 'node:v8';
-
 export interface WorkerExecArgvOptions {
   readonly role: string;
   readonly parentExecArgv?: readonly string[];
@@ -24,14 +22,12 @@ function isPassthroughFlag(flag: string): boolean {
   return PASSTHROUGH_FLAGS.has(flag);
 }
 
-const REQUEST_WORKER_MIN_HEAP_MB = 512;
-const REQUEST_WORKER_MAX_HEAP_MB = 4096;
+// This must not be derived from the server's live V8 heap limit: the server
+// itself may be launched with --max-old-space-size, which would otherwise
+// give every request worker the full server budget.
+const REQUEST_WORKER_DEFAULT_HEAP_MB = 4096;
 const COMPILER_WORKER_MIN_HEAP_MB = 256;
 const COMPILER_WORKER_MAX_HEAP_MB = 1024;
-const BYTES_PER_MEGABYTE = 1024 * 1024;
-
-const v8DefaultHeapLimitMb = (): number =>
-  Math.floor(getHeapStatistics().heap_size_limit / BYTES_PER_MEGABYTE);
 
 function boundedFraction(
   totalMb: number,
@@ -53,16 +49,10 @@ function heapLimitForRole(
     case 'lspRequest':
       // Full-detail enrichment can materialize a substantial subset of the
       // graph. Do not reduce a request worker below V8's pre-existing default
-      // heap merely because the server's configured budget is smaller.
-      return Math.max(
-        v8DefaultHeapLimitMb(),
-        boundedFraction(
-          serverHeapMb,
-          8,
-          REQUEST_WORKER_MIN_HEAP_MB,
-          REQUEST_WORKER_MAX_HEAP_MB,
-        ),
-      );
+      // heap merely because the server's configured budget is smaller. This is
+      // fixed rather than read from the parent process because that process may
+      // already have a configured --max-old-space-size limit.
+      return REQUEST_WORKER_DEFAULT_HEAP_MB;
     case 'compiler':
       // Compilation is one-file-at-a-time work. Its pool is owned by the data
       // owner, so constrain every child explicitly rather than inheriting the
@@ -131,9 +121,9 @@ export function buildWorkerExecArgv(opts: WorkerExecArgvOptions): BuildResult {
       // `--max-old-space-size` is rejected by the Worker constructor as an
       // invalid execArgv flag, so it must NOT be forwarded. Translate it into
       // a resourceLimits value. The data owner receives the full budget;
-      // request and compilation workers receive bounded fractions so a large
-      // document cannot OOM at Electron's default limit without allowing all
-      // concurrent workers to consume the full workspace budget.
+      // request workers receive a fixed default and compilation workers a
+      // bounded fraction, preventing concurrent workers from each consuming
+      // the full workspace budget.
       const mb = Number(arg.slice('--max-old-space-size='.length));
       if (Number.isFinite(mb) && mb > 0) {
         maxOldGenerationSizeMb = heapLimitForRole(opts.role, mb);

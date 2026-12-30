@@ -250,9 +250,9 @@ Workers inherit profiling and debug flags from the main process via
 - **Debug** (`apex.debug: "inspect"`): Workers get `--inspect=0` (auto-assigned port). The main process keeps its fixed port (default 6009).
 - **Heap size**: `--max-old-space-size` is NOT forwarded as worker execArgv
   (Node rejects it). It becomes `resourceLimits.maxOldGenerationSizeMb`: data
-  owner gets the full configured limit; each request worker gets one-eighth,
-  bounded to 512–4096 MB; each compiler worker gets one-thirty-second, bounded
-  to 256–1024 MB. The resource loader retains Node's default limit. This is
+  owner gets the full configured limit; each request worker gets a fixed
+  4096 MB limit; each compiler worker gets one-thirty-second, bounded to
+  256–1024 MB. The resource loader retains Node's default limit. This is
   enforceable only in a native Node host that honors Node worker resource
   limits. VS Code's Electron runtime can retain the requested V8 flag and
   resource-limit values while retaining Electron's effective per-isolate cap;
