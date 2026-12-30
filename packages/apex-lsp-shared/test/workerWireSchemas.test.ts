@@ -56,6 +56,7 @@ describe('workerWireSchemas', () => {
         documentVersion: 1,
         enrichedSymbolTable,
         enrichedDetailLevel: 'full',
+        semanticEnrichment: true,
         sourceWorkerId: 'request-1',
       });
 
@@ -64,6 +65,7 @@ describe('workerWireSchemas', () => {
       const decoded = Schema.decodeSync(codec)(encoded);
 
       expect(decoded.enrichedSymbolTable).toEqual(enrichedSymbolTable);
+      expect(decoded.semanticEnrichment).toBe(true);
       expect(
         (
           decoded.enrichedSymbolTable as {

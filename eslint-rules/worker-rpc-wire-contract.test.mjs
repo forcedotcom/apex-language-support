@@ -12,9 +12,11 @@ import test from 'node:test';
 
 const lint = (file) =>
   JSON.parse(
-    execFileSync('pnpm', ['exec', 'eslint', file, '--format', 'json'], {
-      encoding: 'utf8',
-    }),
+    execFileSync(
+      process.execPath,
+      ['node_modules/eslint/bin/eslint.js', file, '--format', 'json'],
+      { encoding: 'utf8' },
+    ),
   )[0].messages;
 
 test('discovers opaque schemas reachable from compiler worker RPC contracts', () => {

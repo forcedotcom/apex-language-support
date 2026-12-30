@@ -3033,6 +3033,7 @@ export function writeBackEnrichedSymbols(
   uri: string,
   documentVersion: number,
   enrichedDetailLevel: 'public-api' | 'protected' | 'private' | 'full',
+  semanticEnrichment = false,
 ): Effect.Effect<boolean, never, never> {
   const startTime = Date.now();
   return Effect.gen(function* () {
@@ -3101,6 +3102,7 @@ export function writeBackEnrichedSymbols(
               documentVersion,
               enrichedSymbolTable,
               enrichedDetailLevel: actualDetailLevel,
+              semanticEnrichment,
               sourceWorkerId: workerId,
             },
             true,
@@ -3737,6 +3739,7 @@ const requestHandlers = {
                 req.textDocument.uri,
                 version,
                 achievedSymbolCollectionLevel,
+                true,
               )
             : false;
 
@@ -4545,7 +4548,11 @@ export const workerHandlers = {
             // cache is at the same-or-newer version AND same-or-richer level.
             const cachedVersion = currentState?.documentVersion ?? -1;
             const sameOrOlderVersion = req.documentVersion <= cachedVersion;
-            if (sameOrOlderVersion && enrichedOrder <= currentOrder) {
+            if (
+              sameOrOlderVersion &&
+              enrichedOrder <= currentOrder &&
+              !req.semanticEnrichment
+            ) {
               writeBackMetrics.rejectedDetailLevel++;
               yield* Effect.annotateCurrentSpan({
                 'data_owner.outcome': 'rejected-detail-level',
@@ -5783,7 +5790,15 @@ export const workerHandlers = {
       Effect.flatMap(() =>
         Effect.gen(function* () {
           const startTime = Date.now();
-          const requestedDetailLevel = req.detailLevel ?? 'private';
+          // The lifecycle table is the data owner's canonical semantic snapshot.
+          // Its default must retain method-body occurrence references for
+          // graph-backed operations (references and non-local rename). `private`
+          // collects member declarations but not every body occurrence, so treating
+          // it as current made those operations deterministically return no result
+          // on Web while hover/definition (which self-load their cursor file)
+          // continued to work. Explicit canonical-detail promotions retain their
+          // requested level; ordinary lifecycle compilation defaults to full.
+          const requestedDetailLevel = req.detailLevel ?? 'full';
           const compilationDetailLevel =
             requestedDetailLevel === 'protected'
               ? 'private'

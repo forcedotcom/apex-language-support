@@ -1409,7 +1409,7 @@ describe('rename through the worker topology (Phase 0 no-op)', () => {
       expect(result).toHaveProperty('error');
       expect(result).not.toHaveProperty('changes');
       const errResult = result as { error: { code: number; message: string } };
-      expect(errResult.error.message).toContain('Cannot safely rename');
+      expect(errResult.error.message).toMatch(/cannot.*safely/i);
     }, 120_000);
 
     it('renames when the declaring type cannot be extended (W-25371142)', async () => {

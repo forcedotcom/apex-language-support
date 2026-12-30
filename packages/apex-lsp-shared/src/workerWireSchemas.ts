@@ -1057,6 +1057,8 @@ export class UpdateSymbolSubset extends Schema.TaggedClass<UpdateSymbolSubset>()
       'private',
       'full',
     ]),
+    /** The table adds semantic resolution at the same structural detail level. */
+    semanticEnrichment: Schema.optional(Schema.Boolean),
     sourceWorkerId: Schema.String, // For debugging/metrics
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),

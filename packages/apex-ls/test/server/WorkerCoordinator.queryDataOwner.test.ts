@@ -412,7 +412,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
   it('invalidates diagnostics after accepted symbol write-back, but not rejected write-back', async () => {
     const logger = createSpyLogger();
     const invalidate = vi.fn();
-    const { topology } = makeFakeTopology((message) =>
+    const { topology, sent } = makeFakeTopology((message) =>
       message instanceof UpdateSymbolSubset
         ? { accepted: true, merged: 1, versionMismatch: false }
         : { entries: {} },
@@ -430,7 +430,11 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       documentVersion: 4,
       enrichedSymbolTable: {},
       enrichedDetailLevel: 'full',
+      semanticEnrichment: true,
       sourceWorkerId: 'test-worker',
+    });
+    expect(sent[0]).toMatchObject({
+      semanticEnrichment: true,
     });
     expect(invalidate).toHaveBeenCalledWith({
       uri: 'file:///workspace/Consumer.cls',

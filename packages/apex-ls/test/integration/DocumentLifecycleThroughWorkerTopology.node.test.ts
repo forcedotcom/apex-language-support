@@ -467,10 +467,11 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     uri: string,
     symbolName: string,
     readinessBudgetMs = 2000,
+    symbolKind = 'method',
   ) => {
     const res = (await dispatcher.queryDataOwner('FindReferenceOccurrences', {
       symbolName,
-      symbolKind: 'method',
+      symbolKind,
       excludeUris: [],
       readinessBudgetMs,
     })) as {
@@ -524,6 +525,28 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     const after = await occurrenceLines(uri, 'compute');
     expect(after.lines).toHaveLength(1);
     expect(after.lines[0]).toBeLessThan(edited.lines[0]!);
+  }, 60_000);
+
+  it('indexes same-file field occurrences from an open document', async () => {
+    const uri = 'file:///lifecycle/FieldOccurrences.cls';
+    const source = [
+      'public class FieldOccurrences {',
+      '  private List<Account> accounts;',
+      '  public void first() { accounts = new List<Account>(); }',
+      '  public void second() { System.debug(accounts); }',
+      '}',
+    ].join('\n');
+
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, source)) as never,
+    );
+
+    await expect
+      .poll(() => occurrenceLines(uri, 'accounts', 2000, 'field'), {
+        timeout: 10_000,
+      })
+      .toMatchObject({ lines: [3, 4] });
   }, 60_000);
 
   it('a saved file ingested at v1 after close returns its current call site', async () => {

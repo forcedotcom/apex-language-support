@@ -38,7 +38,9 @@ receive the operations their role owns:
   compilation while each notification is still stored. The extra identity is
   required because LSP versions restart after a close. Before parser work
   begins, the owner skips a request whose version or editor session is no
-  longer current.
+  longer current. Lifecycle compiles commit full-detail canonical tables, so
+  graph-backed references and non-local rename retain method-body occurrences
+  from open documents.
 - **Request pool (one or more workers):** parallel, request-scoped LSP work
   such as hover, completion, definition, diagnostics, folding ranges,
   references, and rename. Parser-only live-buffer requests, including folding
@@ -402,7 +404,15 @@ const worker = new Worker(serverWebJsUrl, { type: 'classic' });
 // Connect an LSP client using BrowserMessageReader/BrowserMessageWriter on `worker`
 ```
 
-The server spawns its internal workers from `worker.platform.web.js` (`WEB_WORKER_SCRIPT` in `server/WebWorkerUrlResolver.ts`), so serve it alongside `server.web.js`.
+The server spawns its internal workers from `worker.platform.web.js` (`WEB_WORKER_SCRIPT` in `server/WebWorkerUrlResolver.ts`), so serve it alongside `server.web.js`. Send
+`initializationOptions.apex.environment.runtimePlatform: 'web'` when initializing
+the web server. In a web runtime, the internal worker topology is enabled unless
+`apex.experimental.workers.enabled` is explicitly `false`. Send its absolute
+asset URL as `apex.environment.workerPlatformWebUrl`; the server uses that URL
+instead of deriving one from the parent worker's virtual location. The browser
+worker factory fetches this canonical extension asset, then constructs nested
+workers from its path on the parent worker's virtual origin to satisfy VS Code
+Web's same-origin worker isolation.
 
 ## Development
 

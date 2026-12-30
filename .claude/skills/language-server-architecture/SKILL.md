@@ -72,6 +72,9 @@ Coordinator (language-server main thread)
   notifications themselves. Versions restart after close, so URI/version alone
   cannot identify a live snapshot. Before compiling, skip a request whose
   stored owner version has advanced or whose editor session is stale.
+- Lifecycle compiles commit full-detail canonical tables. Do not lower their
+  detail level: data-owner graph queries for references and non-local rename
+  need method-body occurrences from open documents.
 
 ### Request-pool workers
 

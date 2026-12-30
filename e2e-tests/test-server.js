@@ -132,12 +132,20 @@ async function startTestServer() {
       JSON.stringify(
         {
           ...workspaceSettings,
-          'apex.logLevel': 'error',
+          'apex.logLevel':
+            process.env.E2E_APEX_DIAGNOSTICS === '1' ? 'debug' : 'error',
           'apex.environment.serverMode': 'development',
+          // Web E2E exercises graph-backed language features. Explicitly enable
+          // the worker topology instead of relying on configuration-default
+          // materialization in the browser extension host.
+          'apex.experimental.workers': {
+            ...(workspaceSettings['apex.experimental.workers'] ?? {}),
+            enabled: true,
+          },
           'workbench.startupEditor': 'none',
           'workbench.welcomePage.walkthroughs.openOnInstall': false,
           ...(process.env.E2E_APEX_DIAGNOSTICS === '1' && {
-            'apex.trace.server': 'messages',
+            'apex.trace.server': 'verbose',
           }),
         },
         null,

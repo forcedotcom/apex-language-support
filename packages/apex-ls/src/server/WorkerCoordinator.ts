@@ -270,6 +270,8 @@ export interface BrowserWorkerBootstrapOptions {
   readonly compilationPoolSize?: number;
   readonly compilationConcurrency?: number;
   readonly workerPlatformUrl?: string;
+  readonly logLevel?: string;
+  readonly symbolStateRecorderDetail?: 'off' | 'summary' | 'full';
   readonly logger?: LoggerInterface;
 }
 
@@ -397,6 +399,8 @@ export async function makeBrowserWorkerLayerFactory(
   options: {
     readonly compilationPoolSize: number;
     readonly compilationConcurrency: number;
+    readonly logLevel?: string;
+    readonly symbolStateRecorderDetail?: 'off' | 'summary' | 'full';
     readonly logger?: LoggerInterface;
   },
 ): Promise<
@@ -435,6 +439,8 @@ export async function makeBrowserWorkerLayerFactory(
         role,
         compilationPoolSize: options.compilationPoolSize,
         compilationConcurrency: options.compilationConcurrency,
+        logLevel: options.logLevel,
+        symbolStateRecorderDetail: options.symbolStateRecorderDetail,
         logger: options.logger,
         ...(role === 'dataOwner'
           ? { workerPlatformUrl: sameOriginWorkerUrl }
@@ -1632,6 +1638,7 @@ function createDispatcher(
             enrichedSymbolTable: unknown;
             enrichedDetailLevel:
               'public-api' | 'protected' | 'private' | 'full';
+            semanticEnrichment?: boolean;
             sourceWorkerId: string;
           };
           return sendTracedToDataOwner(
@@ -1640,6 +1647,7 @@ function createDispatcher(
               documentVersion: pus.documentVersion,
               enrichedSymbolTable: pus.enrichedSymbolTable,
               enrichedDetailLevel: pus.enrichedDetailLevel,
+              semanticEnrichment: pus.semanticEnrichment,
               sourceWorkerId: pus.sourceWorkerId,
             }),
           );

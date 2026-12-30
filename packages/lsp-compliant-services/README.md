@@ -160,6 +160,21 @@ the request worker reloads the canonical table. It performs a request-local
 compile only if that table is still insufficient; a canonical promotion does
 not require an enrichment write-back.
 
+### Cold-Read Routing for Self-Loading Requests
+
+The worker-topology queue normally waits for the data owner to commit an open
+document's lifecycle compilation before dispatching graph-backed requests.
+Requests that compile their current cursor snapshot from the request's
+parser-supplied `content` bypass that readiness gate and go directly to a
+request-pool worker. This prevents a cold Web document from falling back to the
+coordinator-local service, which has no worker-assistance port.
+
+Find-references is self-loading: its request-pool worker recompiles the cursor
+file at full detail before resolving parser-owned occurrences, then queries the
+data owner for stored-workspace occurrences. The bypass applies only to the
+cursor file's lifecycle readiness; missing, stale, or still-ingesting stored
+workspace tables can still make the result incomplete.
+
 Worker RPC sends large parser-owned DTOs using native structured clone rather
 than JSON round trips. RPC boundaries construct plain-data symbol-table views;
 when a worker rehydrates one as a `SymbolTable`, it also restores local runtime
