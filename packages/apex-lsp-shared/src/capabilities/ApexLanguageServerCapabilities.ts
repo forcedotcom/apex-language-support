@@ -197,8 +197,6 @@ export type ExperimentalCapabilities = {
   requestWorkspaceLoadProvider?: { enabled: boolean };
   /** Client supports apex/queueStateChanged notifications (development mode only) */
   queueStateProvider?: { enabled: boolean };
-  /** Client supports server-owned active-document semantic state notifications. */
-  documentSemanticStateProvider?: { enabled: boolean };
 };
 
 /**
@@ -292,9 +290,6 @@ export const PRODUCTION_WEB_CAPABILITIES: ExtendedServerCapabilities = {
       enabled: true,
     },
     requestWorkspaceLoadProvider: {
-      enabled: true,
-    },
-    documentSemanticStateProvider: {
       enabled: true,
     },
   },
@@ -393,9 +388,6 @@ export const DEVELOPMENT_CAPABILITIES: ExtendedServerCapabilities = {
       enabled: true,
     },
     requestWorkspaceLoadProvider: {
-      enabled: true,
-    },
-    documentSemanticStateProvider: {
       enabled: true,
     },
     queueStateProvider: {

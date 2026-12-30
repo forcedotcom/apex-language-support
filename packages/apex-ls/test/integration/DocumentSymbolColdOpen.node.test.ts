@@ -56,7 +56,6 @@ import {
   enableConsoleLogging,
   setLogLevel,
   type WorkerRole,
-  type DocumentSemanticStateParams,
 } from '@salesforce/apex-lsp-shared';
 import { Effect } from 'effect';
 import { vi } from 'vitest';
@@ -104,7 +103,6 @@ function wireProductionMediator(
     sendNotification: async () => undefined,
   },
   signalDiagnosticRefresh?: () => Promise<void>,
-  publishDocumentSemanticState?: (state: DocumentSemanticStateParams) => void,
   handleDataOwnerRequest?: (
     method: string,
     params: unknown,
@@ -119,7 +117,6 @@ function wireProductionMediator(
       logger,
       getResourceLoaderProxy: () => resourceLoaderProxy,
       signalDiagnosticRefresh,
-      publishDocumentSemanticState,
     }),
     logger,
     (method, params) =>
@@ -260,7 +257,6 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
       resolveRefresh();
       return Promise.resolve();
     });
-    const semanticStates: DocumentSemanticStateParams[] = [];
     const connection = {
       sendRequest: async () => null,
       sendNotification: async () => undefined,
@@ -283,7 +279,6 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
         logger,
         connection,
         signalDiagnosticRefresh,
-        (state) => semanticStates.push(state),
       );
       yield* runRemoteStdlibWarmupPhase(topology, 1);
       yield* Effect.promise(() =>
@@ -322,22 +317,6 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
     expect(signalDiagnosticRefresh).toHaveBeenCalledTimes(1);
     expect(initialDiagnostics).toEqual(expect.any(Array));
     expect(refreshedDiagnostics).toEqual(expect.any(Array));
-    expect(semanticStates).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          uri: URI,
-          documentVersion: 1,
-          lifecycleStage: 'parser-current',
-          unresolvedPrerequisites: ['symbol-enrichment'],
-        }),
-        expect.objectContaining({
-          uri: URI,
-          documentVersion: 1,
-          lifecycleStage: 'semantically-current',
-          unresolvedPrerequisites: [],
-        }),
-      ]),
-    );
   }, 120_000);
 
   it('rejects a superseded enrichment write-back and only settles the current source version', async () => {
@@ -354,7 +333,6 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
       resolveV1WriteBackCompleted = resolve;
     });
     const signalDiagnosticRefresh = vi.fn(() => Promise.resolve());
-    const semanticStates: DocumentSemanticStateParams[] = [];
     const versionTwoSource = `${SAMPLE}\n// Version two`;
     let currentSource = SAMPLE;
 
@@ -379,7 +357,6 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
         logger,
         undefined,
         signalDiagnosticRefresh,
-        (state) => semanticStates.push(state),
         async (method, params) => {
           if (
             method === 'UpdateSymbolSubset' &&
@@ -412,8 +389,6 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
         dispatcher.dispatch('diagnostics', { textDocument: { uri: URI } }),
       );
       yield* Effect.promise(() => v1WriteBackStarted);
-      const statesBeforeVersionTwo = semanticStates.length;
-
       yield* Effect.promise(() =>
         dispatcher.dispatch('documentChange', {
           document: {
@@ -446,9 +421,6 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
         versionTwoDiagnostics,
         currentSymbols,
         refreshCallsAfterV1WriteBack,
-        statesAfterVersionTwoStarted: semanticStates.slice(
-          statesBeforeVersionTwo,
-        ),
       };
     }).pipe(Effect.scoped);
 
@@ -457,36 +429,12 @@ describe('documentSymbol on a cold-opened file (live assistance bus)', () => {
       versionTwoDiagnostics,
       currentSymbols,
       refreshCallsAfterV1WriteBack,
-      statesAfterVersionTwoStarted,
     } = await Effect.runPromise(program);
 
     expect(versionOneDiagnostics).toEqual(expect.any(Array));
     expect(versionTwoDiagnostics).toEqual(expect.any(Array));
     expect(currentSymbols.versions[URI]).toBe(2);
     expect(refreshCallsAfterV1WriteBack).toBe(0);
-    expect(semanticStates).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          uri: URI,
-          documentVersion: 1,
-          lifecycleStage: 'parser-current',
-        }),
-        expect.objectContaining({
-          uri: URI,
-          documentVersion: 2,
-          lifecycleStage: 'parser-current',
-        }),
-      ]),
-    );
-    expect(statesAfterVersionTwoStarted).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          uri: URI,
-          documentVersion: 1,
-          lifecycleStage: 'semantically-current',
-        }),
-      ]),
-    );
   }, 120_000);
 
   it('refreshes and re-pulls diagnostics after shared sObject artifact installation', async () => {
