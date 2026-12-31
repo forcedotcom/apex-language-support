@@ -9,7 +9,10 @@ import * as vscode from 'vscode';
 import { getGraphWebviewContent } from '../webviews/graphView';
 import { getClient } from '../language-server';
 import { formattedError } from '@salesforce/apex-lsp-shared';
-import type { GraphDataShape } from '@salesforce/apex-lsp-shared';
+import type {
+  GraphDataParams,
+  GraphDataShape,
+} from '@salesforce/apex-lsp-shared';
 import { requestGraphData } from '../extensionServerOperations';
 
 /**
@@ -118,6 +121,23 @@ export const graphNodeNavigationUri = (filePath: string): vscode.Uri =>
     ? vscode.Uri.parse(filePath)
     : vscode.Uri.file(filePath);
 
+export const getGraphRequestParams = (
+  useFile: boolean,
+  fileUri: string | undefined,
+): GraphDataParams =>
+  useFile && fileUri
+    ? {
+        type: 'file',
+        fileUri,
+        includeMetadata: true,
+        includeDiagnostics: false,
+      }
+    : {
+        type: 'all',
+        includeMetadata: true,
+        includeDiagnostics: false,
+      };
+
 /**
  * Save graph data to workspace .graph folder with timestamped filename
  * @param graphData The graph data to save
@@ -180,306 +200,6 @@ async function saveGraphDataToWorkspace(graphData: GraphData): Promise<void> {
   }
 }
 
-/**
- * Generate canned graph data for testing the symbol graph functionality
- *
- * This function creates realistic sample data representing Apex classes and their relationships:
- * - System namespace: ApexPages class with Message and addMessage
- * - Database namespace: Batchable interface with context and methods
- * - Custom classes: AccountService and AccountController with methods
- * - Trigger classes: AccountTrigger with before/after methods
- * - Relationships: contains, calls, references between different elements
- *
- * @returns Sample graph data representing Apex classes and their relationships
- */
-function getCannedGraphData(): GraphData {
-  return {
-    nodes: [
-      // System namespace classes
-      {
-        id: 'system-apex-pages',
-        label: 'ApexPages',
-        type: 'class',
-        namespace: 'System',
-        filePath: 'System/ApexPages.cls',
-        line: 1,
-        description: 'Provides access to the current page context and state',
-      },
-      {
-        id: 'system-apex-pages-message',
-        label: 'Message',
-        type: 'class',
-        namespace: 'System',
-        filePath: 'System/ApexPages.cls',
-        line: 15,
-        description: 'Represents a message to display to the user',
-      },
-      {
-        id: 'system-apex-pages-addMessage',
-        label: 'addMessage',
-        type: 'method',
-        namespace: 'System',
-        filePath: 'System/ApexPages.cls',
-        line: 25,
-        description: 'Adds a message to the current page',
-      },
-
-      // Database namespace classes
-      {
-        id: 'database-batchable',
-        label: 'Batchable',
-        type: 'class',
-        namespace: 'Database',
-        filePath: 'Database/Batchable.cls',
-        line: 1,
-        description: 'Interface for batch processing',
-      },
-      {
-        id: 'database-batchable-context',
-        label: 'BatchableContext',
-        type: 'class',
-        namespace: 'Database',
-        filePath: 'Database/Batchable.cls',
-        line: 10,
-        description: 'Context object for batch processing',
-      },
-      {
-        id: 'database-batchable-start',
-        label: 'start',
-        type: 'method',
-        namespace: 'Database',
-        filePath: 'Database/Batchable.cls',
-        line: 20,
-        description: 'Start method for batch processing',
-      },
-      {
-        id: 'database-batchable-execute',
-        label: 'execute',
-        type: 'method',
-        namespace: 'Database',
-        filePath: 'Database/Batchable.cls',
-        line: 30,
-        description: 'Execute method for batch processing',
-      },
-      {
-        id: 'database-batchable-finish',
-        label: 'finish',
-        type: 'method',
-        namespace: 'Database',
-        filePath: 'Database/Batchable.cls',
-        line: 40,
-        description: 'Finish method for batch processing',
-      },
-
-      // Custom classes
-      {
-        id: 'custom-account-service',
-        label: 'AccountService',
-        type: 'class',
-        namespace: 'Custom',
-        filePath: 'Custom/AccountService.cls',
-        line: 1,
-        description: 'Service class for Account operations',
-      },
-      {
-        id: 'custom-account-service-create',
-        label: 'createAccount',
-        type: 'method',
-        namespace: 'Custom',
-        filePath: 'Custom/AccountService.cls',
-        line: 10,
-        description: 'Creates a new Account record',
-      },
-      {
-        id: 'custom-account-service-update',
-        label: 'updateAccount',
-        type: 'method',
-        namespace: 'Custom',
-        filePath: 'Custom/AccountService.cls',
-        line: 25,
-        description: 'Updates an existing Account record',
-      },
-      {
-        id: 'custom-account-controller',
-        label: 'AccountController',
-        type: 'class',
-        namespace: 'Custom',
-        filePath: 'Custom/AccountController.cls',
-        line: 1,
-        description: 'Controller for Account-related operations',
-      },
-      {
-        id: 'custom-account-controller-save',
-        label: 'saveAccount',
-        type: 'method',
-        namespace: 'Custom',
-        filePath: 'Custom/AccountController.cls',
-        line: 15,
-        description: 'Saves Account data from the UI',
-      },
-
-      // Trigger classes
-      {
-        id: 'trigger-account-trigger',
-        label: 'AccountTrigger',
-        type: 'class',
-        namespace: 'Triggers',
-        filePath: 'Triggers/AccountTrigger.cls',
-        line: 1,
-        description: 'Trigger handler for Account object',
-      },
-      {
-        id: 'trigger-account-before-insert',
-        label: 'beforeInsert',
-        type: 'method',
-        namespace: 'Triggers',
-        filePath: 'Triggers/AccountTrigger.cls',
-        line: 10,
-        description: 'Handles before insert trigger logic',
-      },
-      {
-        id: 'trigger-account-after-update',
-        label: 'afterUpdate',
-        type: 'method',
-        namespace: 'Triggers',
-        filePath: 'Triggers/AccountTrigger.cls',
-        line: 25,
-        description: 'Handles after update trigger logic',
-      },
-    ],
-    edges: [
-      // System namespace relationships
-      {
-        id: 'apex-pages-contains-message',
-        source: 'system-apex-pages',
-        target: 'system-apex-pages-message',
-        type: 'contains',
-        label: 'contains',
-      },
-      {
-        id: 'apex-pages-contains-addMessage',
-        source: 'system-apex-pages',
-        target: 'system-apex-pages-addMessage',
-        type: 'contains',
-        label: 'contains',
-      },
-
-      // Database namespace relationships
-      {
-        id: 'batchable-contains-context',
-        source: 'database-batchable',
-        target: 'database-batchable-context',
-        type: 'contains',
-        label: 'contains',
-      },
-      {
-        id: 'batchable-contains-start',
-        source: 'database-batchable',
-        target: 'database-batchable-start',
-        type: 'contains',
-        label: 'contains',
-      },
-      {
-        id: 'batchable-contains-execute',
-        source: 'database-batchable',
-        target: 'database-batchable-execute',
-        type: 'contains',
-        label: 'contains',
-      },
-      {
-        id: 'batchable-contains-finish',
-        source: 'database-batchable',
-        target: 'database-batchable-finish',
-        type: 'contains',
-        label: 'contains',
-      },
-
-      // Custom class relationships
-      {
-        id: 'account-service-contains-create',
-        source: 'custom-account-service',
-        target: 'custom-account-service-create',
-        type: 'contains',
-        label: 'contains',
-      },
-      {
-        id: 'account-service-contains-update',
-        source: 'custom-account-service',
-        target: 'custom-account-service-update',
-        type: 'contains',
-        label: 'contains',
-      },
-      {
-        id: 'account-controller-contains-save',
-        source: 'custom-account-controller',
-        target: 'custom-account-controller-save',
-        type: 'contains',
-        label: 'contains',
-      },
-      {
-        id: 'account-controller-calls-service',
-        source: 'custom-account-controller-save',
-        target: 'custom-account-service-create',
-        type: 'calls',
-        label: 'calls',
-      },
-      {
-        id: 'account-controller-calls-update',
-        source: 'custom-account-controller-save',
-        target: 'custom-account-service-update',
-        type: 'calls',
-        label: 'calls',
-      },
-
-      // Trigger relationships
-      {
-        id: 'account-trigger-contains-before-insert',
-        source: 'trigger-account-trigger',
-        target: 'trigger-account-before-insert',
-        type: 'contains',
-        label: 'contains',
-      },
-      {
-        id: 'account-trigger-contains-after-update',
-        source: 'trigger-account-trigger',
-        target: 'trigger-account-after-update',
-        type: 'contains',
-        label: 'contains',
-      },
-      {
-        id: 'trigger-calls-service',
-        source: 'trigger-account-before-insert',
-        target: 'custom-account-service-create',
-        type: 'calls',
-        label: 'calls',
-      },
-      {
-        id: 'trigger-calls-update',
-        source: 'trigger-account-after-update',
-        target: 'custom-account-service-update',
-        type: 'calls',
-        label: 'calls',
-      },
-
-      // Cross-namespace references
-      {
-        id: 'custom-references-system',
-        source: 'custom-account-service-create',
-        target: 'system-apex-pages-addMessage',
-        type: 'references',
-        label: 'references',
-      },
-      {
-        id: 'custom-references-database',
-        source: 'custom-account-service',
-        target: 'database-batchable',
-        type: 'references',
-        label: 'references',
-      },
-    ],
-  };
-}
-
 export async function showGraph(context: vscode.ExtensionContext) {
   console.log('showGraph function called');
 
@@ -494,7 +214,7 @@ export async function showGraph(context: vscode.ExtensionContext) {
     return;
   }
 
-  // Get active editor URI for file-specific diagnostics
+  // Scope graph data to the active Apex file when available.
   const activeEditor = vscode.window.activeTextEditor;
   const fileUri = activeEditor?.document.uri.toString();
   const isApexFile = activeEditor?.document.languageId === 'apex';
@@ -524,52 +244,31 @@ export async function showGraph(context: vscode.ExtensionContext) {
     scopeChoice = 'all';
   }
 
-  const useFile = scopeChoice === 'file' && fileUri && isApexFile;
+  const useFile = scopeChoice === 'file' && !!fileUri && isApexFile;
 
   // Get graph data from language server (custom request)
-  let graphData: GraphData & {
-    diagnostics?: unknown[];
-    diagnosticCorrelations?: unknown[];
-  };
+  let graphData: GraphData;
 
   try {
-    // Try to get data from language server, include diagnostics when viewing Apex file
-    const requestParams: {
-      type: 'file' | 'all';
-      includeMetadata: boolean;
-      includeDiagnostics: boolean;
-      fileUri?: string;
-    } = {
-      type: useFile ? 'file' : 'all',
-      includeMetadata: true,
-      includeDiagnostics: !!useFile,
-    };
-    if (useFile) {
-      requestParams.fileUri = fileUri;
-    }
-
+    // A graph request must remain bounded to graph data. Diagnostics perform
+    // separate semantic analysis and can dwarf a large file's graph payload.
+    const requestParams = getGraphRequestParams(useFile, fileUri);
     const response = await requestGraphData(client, requestParams);
     console.log('Successfully loaded graph data from language server');
 
     // Extract the actual graph data from the response
     const responseData = response.data;
     graphData = convertProtocolGraphData(responseData);
-    if (response.diagnostics) {
-      graphData.diagnostics = response.diagnostics;
-    }
-    if (response.diagnosticCorrelations) {
-      graphData.diagnosticCorrelations = response.diagnosticCorrelations;
-    }
 
-    // Save graph data to workspace .graph folder (without diagnostics for smaller file)
+    // Save graph data to workspace .graph folder.
     await saveGraphDataToWorkspace(graphData);
   } catch (error) {
-    console.error('Failed to get graph data from language server:', error);
-    vscode.window.showWarningMessage(
-      'Failed to load graph data from language server. Using sample data for testing.',
+    const message = formattedError(error);
+    console.error('Failed to get graph data from language server:', message);
+    await vscode.window.showErrorMessage(
+      `Failed to load symbol graph: ${message}`,
     );
-    // Return canned data for testing
-    graphData = getCannedGraphData();
+    return;
   }
 
   // Create the panel

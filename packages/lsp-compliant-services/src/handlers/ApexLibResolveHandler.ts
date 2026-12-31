@@ -33,6 +33,15 @@ export type ApexLibResourceFileResolver = (
 
 const APEXLIB_RESOURCE_PREFIX = 'apexlib://resources/StandardApexLibrary/';
 
+export const standardLibraryPathFromApexLibUri = (
+  uri: string,
+): string | undefined => {
+  if (!uri.startsWith(APEXLIB_RESOURCE_PREFIX)) {
+    return undefined;
+  }
+  return uri.slice(APEXLIB_RESOURCE_PREFIX.length);
+};
+
 /**
  * Process resolve request for apexlib URIs
  *
@@ -51,10 +60,10 @@ export async function processOnResolve(
     logger.debug(`Processing resolve request for: ${params.uri}`);
 
     if (resourceFileResolver) {
-      if (!params.uri.startsWith(APEXLIB_RESOURCE_PREFIX)) {
+      const resourcePath = standardLibraryPathFromApexLibUri(params.uri);
+      if (!resourcePath) {
         throw new Error(`Invalid apexlib URI: ${params.uri}`);
       }
-      const resourcePath = params.uri.slice(APEXLIB_RESOURCE_PREFIX.length);
       const content = await resourceFileResolver(resourcePath);
       if (content === undefined) {
         throw new Error(`Document not found: ${params.uri}`);
