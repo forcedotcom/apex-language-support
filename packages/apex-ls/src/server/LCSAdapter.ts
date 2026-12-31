@@ -90,6 +90,7 @@ import {
   ApexStorageManager,
   ApexStorage,
   dispatchProcessOnResolve,
+  standardLibraryPathFromApexLibUri,
   BackgroundProcessingInitializationService,
   initializeLSPQueueManager,
   LSPQueueManager,
@@ -1310,6 +1311,20 @@ export class LCSAdapter {
         );
         try {
           const resourceLoaderProxy = this.resourceLoaderProxy;
+          const resourcePath = standardLibraryPathFromApexLibUri(params.uri);
+          // A virtual standard-library document is a coordinator request, so
+          // read it directly from the resource-loader worker. This avoids
+          // routing the content-provider request through generic dispatch
+          // machinery before an editor can render the target.
+          if (resourcePath) {
+            const content = resourceLoaderProxy
+              ? await resourceLoaderProxy.getFile(resourcePath)
+              : await ResourceLoader.getInstance().getFile(resourcePath);
+            if (content === undefined) {
+              throw new Error(`Document not found: ${params.uri}`);
+            }
+            return { content };
+          }
           return await this.runWithSpanAndRecord(
             LSP_SPAN_NAMES.RESOLVE_APEXLIB,
             () =>

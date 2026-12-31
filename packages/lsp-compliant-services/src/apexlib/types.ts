@@ -58,13 +58,6 @@ export interface EditorContext {
     scheme: string,
     provider: TextDocumentContentProvider,
   ): any;
-
-  /**
-   * Create a file system watcher
-   * @param pattern The file pattern to watch
-   * @returns File system watcher instance
-   */
-  createFileSystemWatcher(pattern: string): any;
 }
 
 /**

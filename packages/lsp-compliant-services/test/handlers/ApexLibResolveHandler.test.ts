@@ -46,6 +46,7 @@ vi.mock('../../src/storage/ApexStorageManager');
 import {
   processOnResolve,
   dispatchProcessOnResolve,
+  standardLibraryPathFromApexLibUri,
 } from '../../src/handlers/ApexLibResolveHandler';
 
 describe('ApexLibResolveHandler', () => {
@@ -81,6 +82,22 @@ describe('ApexLibResolveHandler', () => {
     } as unknown as Mocked<ReturnType<typeof ApexStorageManager.getInstance>>;
 
     (ApexStorageManager.getInstance as Mock).mockReturnValue(mockStorage);
+  });
+
+  describe('standardLibraryPathFromApexLibUri', () => {
+    it('extracts case-preserving standard-library paths', () => {
+      expect(
+        standardLibraryPathFromApexLibUri(
+          'apexlib://resources/StandardApexLibrary/system/string.cls',
+        ),
+      ).toBe('system/string.cls');
+    });
+
+    it('rejects non-standard-library URIs', () => {
+      expect(standardLibraryPathFromApexLibUri('apexlib://test.cls')).toBe(
+        undefined,
+      );
+    });
   });
 
   describe('processOnResolve', () => {
