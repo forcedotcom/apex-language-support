@@ -148,7 +148,18 @@ const builds: BuildOptions[] = [
     ],
     // Browser bundle runs in a web-worker extension host (vscode.dev).
     define: { global: 'globalThis', __APEX_LS_TARGET__: '"web"' },
-    alias: NODE_POLYFILLS,
+    // tsconfig `paths` map @salesforce/apex-lsp-shared/* straight to out/*,
+    // bypassing the package's `browser` export condition. Without these
+    // aliases the Node tracing modules land in the bundle and their external
+    // OTEL require throws in the web extension host, e.g. when ApexLib loads
+    // lsp-compliant-services, leaving apexlib:// documents unopenable.
+    alias: {
+      ...NODE_POLYFILLS,
+      '@salesforce/apex-lsp-shared/observability/coordinatorEffectTracing':
+        '@salesforce/apex-lsp-shared/observability/coordinatorEffectTracing.browser',
+      '@salesforce/apex-lsp-shared/observability/workerTracing':
+        '@salesforce/apex-lsp-shared/observability/workerTracing.browser',
+    },
     keepNames: true,
     loader: {
       '.zip': 'dataurl',
