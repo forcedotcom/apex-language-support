@@ -1361,10 +1361,10 @@ function createDispatcher(
             .then((result) => {
               const compileResult = result as
                 { compiledCount?: number } | undefined;
-              if (
-                (compileResult?.compiledCount ?? 0) > 0 &&
-                documentUri.startsWith(`${APEX_ORG_ARTIFACT_SCHEME}:`)
-              ) {
+              if ((compileResult?.compiledCount ?? 0) === 0) {
+                return;
+              }
+              if (documentUri.startsWith(`${APEX_ORG_ARTIFACT_SCHEME}:`)) {
                 callbacks.invalidateSemanticDiagnostics?.({
                   // An installed org artifact is shared semantic graph state. Its
                   // consumers may be different observed documents, so it needs the
@@ -1372,6 +1372,23 @@ function createDispatcher(
                   uri: 'apex://workspace-semantic-graph',
                   documentVersion: -1,
                   reason: 'artifact-installation',
+                });
+                return;
+              }
+              // A pull that ran before this commit could only return parser
+              // diagnostics (the owner table was still the previous version).
+              // Ask the client to re-pull now that the matching table exists.
+              // A newer live version will signal on its own commit, so skip
+              // superseded compiles; the refresh debounce coalesces typing.
+              const liveVersion = callbacks.getDocumentVersion?.(documentUri);
+              if (
+                liveVersion === undefined ||
+                liveVersion === compileMsg.version
+              ) {
+                callbacks.invalidateSemanticDiagnostics?.({
+                  uri: documentUri,
+                  documentVersion: compileMsg.version,
+                  reason: 'lifecycle-compile',
                 });
               }
             })
@@ -1640,6 +1657,7 @@ function createDispatcher(
               'public-api' | 'protected' | 'private' | 'full';
             semanticEnrichment?: boolean;
             sourceWorkerId: string;
+            sourceContentFingerprint?: string;
           };
           return sendTracedToDataOwner(
             new UpdateSymbolSubset({
@@ -1649,6 +1667,9 @@ function createDispatcher(
               enrichedDetailLevel: pus.enrichedDetailLevel,
               semanticEnrichment: pus.semanticEnrichment,
               sourceWorkerId: pus.sourceWorkerId,
+              ...(pus.sourceContentFingerprint === undefined
+                ? {}
+                : { sourceContentFingerprint: pus.sourceContentFingerprint }),
             }),
           );
         }

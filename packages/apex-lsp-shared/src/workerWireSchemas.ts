@@ -1060,6 +1060,11 @@ export class UpdateSymbolSubset extends Schema.TaggedClass<UpdateSymbolSubset>()
     /** The table adds semantic resolution at the same structural detail level. */
     semanticEnrichment: Schema.optional(Schema.Boolean),
     sourceWorkerId: Schema.String, // For debugging/metrics
+    /**
+     * `textFingerprint` of the text the table was compiled from. When present,
+     * the data owner rejects the write-back unless it matches its stored text.
+     */
+    sourceContentFingerprint: Schema.optional(Schema.String),
     /** W3C traceparent for distributed tracing (optional) */
     traceContext: Schema.optional(Schema.String),
   },

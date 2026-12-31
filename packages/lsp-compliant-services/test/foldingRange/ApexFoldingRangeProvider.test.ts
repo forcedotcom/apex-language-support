@@ -258,12 +258,52 @@ describe('ApexFoldingRangeProvider', () => {
       );
       mockStorage.getDocument
         .mockResolvedValueOnce(oldDocument)
+        .mockResolvedValueOnce(newDocument)
         .mockResolvedValueOnce(newDocument);
+      // Only the old text has a foldable (multi-line) block comment, so the
+      // ranges identify which text produced them.
+      const compile = vi
+        .spyOn((provider as any).compilerService, 'compile')
+        .mockImplementation((text: unknown) => ({
+          errors: [],
+          comments:
+            text === oldDocument.getText()
+              ? [
+                  {
+                    type: 'Block',
+                    range: {
+                      startLine: 1,
+                      startColumn: 0,
+                      endLine: 2,
+                      endColumn: 2,
+                    },
+                  },
+                ]
+              : [],
+        }));
 
-      await Effect.runPromise(provider.getFoldingRanges(documentUri));
-      await Effect.runPromise(provider.getFoldingRanges(documentUri));
+      const first = await Effect.runPromise(
+        provider.getFoldingRanges(documentUri),
+      );
+      const reopened = await Effect.runPromise(
+        provider.getFoldingRanges(documentUri),
+      );
+      const repeated = await Effect.runPromise(
+        provider.getFoldingRanges(documentUri),
+      );
 
-      expect(mockStorage.getDocument).toHaveBeenCalledTimes(2);
+      expect(first).toEqual([
+        expect.objectContaining({ startLine: 0, endLine: 1, kind: 'comment' }),
+      ]);
+      // Same version, different text: recompiled, old ranges not served.
+      expect(reopened).toEqual([]);
+      // Unchanged reopened text: served from the cache.
+      expect(repeated).toEqual([]);
+      expect(compile).toHaveBeenCalledTimes(2);
+      expect(compile.mock.calls.map(([text]) => text)).toEqual([
+        oldDocument.getText(),
+        newDocument.getText(),
+      ]);
     });
 
     it('uses the folding cache for the same source snapshot', async () => {

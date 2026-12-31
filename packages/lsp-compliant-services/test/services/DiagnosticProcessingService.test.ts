@@ -299,6 +299,109 @@ describe('DiagnosticProcessingService', () => {
       expect(runSemanticValidators).not.toHaveBeenCalled();
     });
 
+    describe('full (cache-miss) path with an owner table from another version', () => {
+      const VOID_RETURN = 'Void method must not return a value';
+      const classSource = (body: string) =>
+        `public class OwnerVersion {\n  ${body}\n}`;
+
+      /** Registers an owner table compiled from `source` at `version`. */
+      const registerOwnerTable = async (
+        uri: string,
+        source: string,
+        version: number,
+      ) => {
+        const table = new SymbolTable();
+        new CompilerService().compile(
+          source,
+          uri,
+          new FullSymbolCollectorListener(table),
+          { collectReferences: true, resolveReferences: true },
+        );
+        await Effect.runPromise(
+          symbolManager.addSymbolTable(table, uri, version),
+        );
+      };
+
+      const pull = (uri: string) =>
+        service.processDiagnostic(
+          { textDocument: { uri } },
+          {
+            queuePrerequisiteEnrichment: false,
+            waitForDocumentCache: false,
+            semanticGraphRevision: 7,
+          },
+        );
+
+      it('does not report a stale-table semantic error on a newer clean version', async () => {
+        const uri = 'file:///OwnerVersionStaleClean.cls';
+        await registerOwnerTable(uri, classSource('public void m() { }'), 1);
+        mockStorage.getDocument.mockResolvedValue(
+          TextDocument.create(
+            uri,
+            'apex',
+            2,
+            classSource('public Integer m() { Integer q = 1; return q + 1; }'),
+          ),
+        );
+
+        const diagnostics = await pull(uri);
+
+        expect(diagnostics.map((d) => d.message)).not.toContain(VOID_RETURN);
+        const state = getDocumentStateCache().getCurrentState(uri);
+        expect(state?.diagnosticState).toEqual(
+          expect.objectContaining({
+            sourceVersion: 2,
+            completeness: 'partial',
+            invalidationReason: 'prerequisite-pending',
+            outstandingPrerequisites: ['symbol-table'],
+          }),
+        );
+        // Nothing semantic may be cached for v2 from the v1 table.
+        expect(
+          getDocumentStateCache().getFreshSemanticDiagnostics(uri, 2, 7),
+        ).toBeNull();
+      });
+
+      it('does not keep a fixed stale-table semantic error on a newer version', async () => {
+        const uri = 'file:///OwnerVersionStaleError.cls';
+        await registerOwnerTable(
+          uri,
+          classSource('public void m() { Integer q = 1; return q; }'),
+          1,
+        );
+        mockStorage.getDocument.mockResolvedValue(
+          TextDocument.create(
+            uri,
+            'apex',
+            2,
+            classSource('public Integer m() { Integer q = 1; return q; }'),
+          ),
+        );
+
+        const diagnostics = await pull(uri);
+
+        expect(diagnostics.map((d) => d.message)).not.toContain(VOID_RETURN);
+        expect(
+          getDocumentStateCache().getFreshSemanticDiagnostics(uri, 2, 7),
+        ).toBeNull();
+      });
+
+      it('still validates semantically when the owner table matches the document version', async () => {
+        const uri = 'file:///OwnerVersionCurrent.cls';
+        const source = classSource(
+          'public void m() { Integer q = 1; return q; }',
+        );
+        await registerOwnerTable(uri, source, 2);
+        mockStorage.getDocument.mockResolvedValue(
+          TextDocument.create(uri, 'apex', 2, source),
+        );
+
+        const diagnostics = await pull(uri);
+
+        expect(diagnostics.map((d) => d.message)).toContain(VOID_RETURN);
+      });
+    });
+
     it('should preserve parser-owned semantic diagnostic details', async () => {
       const source = [
         'public class InvalidListInitializer {',

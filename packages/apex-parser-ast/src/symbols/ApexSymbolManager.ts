@@ -5452,6 +5452,13 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
             // branch. The previous graph lookup scanned this file's graph
             // symbols and ranges again for every cross-file reference, despite
             // the stable SymbolTable already carrying the scope hierarchy.
+            //
+            // Edge source is deliberately the enclosing method or type, not
+            // the innermost field/local declaration: `Integer f = B.x;` is a
+            // dependency of the class, `Integer h = B.y;` in m() of method m.
+            // Same-file edges already attribute this way, and no production
+            // consumer needs the finer granularity (CrossFileEdgeAttribution
+            // test pins it).
             const sourceLookupStartedAt = Date.now();
             const sourceSymbol = self.findContainingSymbolFromSymbolTable(
               typeRef,
@@ -5543,7 +5550,9 @@ export class ApexSymbolManager implements ISymbolManager, SymbolProvider {
           // If the target is not loaded, defer from the parser-owned source
           // declaration. This avoids repeating a graph-wide containment scan
           // for each unavailable target while preserving the source selected by
-          // the existing same-file resolver.
+          // the existing same-file resolver. As for resolved edges above, the
+          // source is the enclosing method or type (not the innermost
+          // field/local), so a drained deferred edge matches an eager one.
           const sourceLookupStartedAt = Date.now();
           const sourceSymbol = self.findContainingSymbolFromSymbolTable(
             typeRef,

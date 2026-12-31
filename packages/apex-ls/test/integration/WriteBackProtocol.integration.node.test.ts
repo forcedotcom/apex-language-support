@@ -27,6 +27,7 @@ import {
   DispatchDocumentOpen,
   UpdateSymbolSubset,
   getLogger,
+  textFingerprint,
 } from '@salesforce/apex-lsp-shared';
 import { Effect } from 'effect';
 
@@ -207,4 +208,94 @@ describe('WriteBackProtocol Integration Tests', () => {
 
     await Effect.runPromise(program);
   }, 120_000);
+  describe('source validation', () => {
+    const tableBuiltAt = (documentVersion: number) => ({
+      symbols: [],
+      references: [],
+      hierarchicalReferences: [],
+      metadata: {
+        fileUri: TEST_URI,
+        documentVersion,
+        parseCompleteness: 'complete' as const,
+      },
+      fileUri: TEST_URI,
+    });
+
+    /** Stores v2 on a fresh data owner, then sends one write-back. */
+    const writeBackAgainstStoredV2 = (
+      update: (storedV2: string) => UpdateSymbolSubset,
+    ) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const topology = yield* initializeTopology({
+            poolSize: 1,
+            enableResourceLoader: false,
+            logger,
+            workerLayerFactory,
+          });
+          const storedV2 = SAMPLE_APEX_CLASS + '\n// v2\n';
+          yield* topology.dataOwner.DispatchDocumentOpen(
+            new DispatchDocumentOpen({
+              uri: TEST_URI,
+              languageId: 'apex',
+              version: 2,
+              content: storedV2,
+            }),
+          );
+          return yield* topology.dataOwner.UpdateSymbolSubset(update(storedV2));
+        }).pipe(Effect.scoped),
+      );
+
+    it('rejects a table built from another version even when the claimed version is current', async () => {
+      const result = await writeBackAgainstStoredV2(
+        () =>
+          new UpdateSymbolSubset({
+            uri: TEST_URI,
+            documentVersion: 2,
+            enrichedSymbolTable: tableBuiltAt(1),
+            enrichedDetailLevel: 'full' as const,
+            sourceWorkerId: 'test-worker-relabelled',
+          }),
+      );
+
+      expect(result).toEqual({
+        accepted: false,
+        merged: 0,
+        versionMismatch: true,
+      });
+    }, 120_000);
+
+    it('rejects a write-back compiled from text other than the stored text', async () => {
+      const result = await writeBackAgainstStoredV2(
+        () =>
+          new UpdateSymbolSubset({
+            uri: TEST_URI,
+            documentVersion: 2,
+            enrichedSymbolTable: tableBuiltAt(2),
+            enrichedDetailLevel: 'full' as const,
+            sourceWorkerId: 'test-worker-other-text',
+            sourceContentFingerprint: textFingerprint(SAMPLE_APEX_CLASS),
+          }),
+      );
+
+      expect(result.accepted).toBe(false);
+      expect(result.versionMismatch).toBe(true);
+    }, 120_000);
+
+    it('accepts a write-back compiled from the stored text', async () => {
+      const result = await writeBackAgainstStoredV2(
+        (storedV2) =>
+          new UpdateSymbolSubset({
+            uri: TEST_URI,
+            documentVersion: 2,
+            enrichedSymbolTable: tableBuiltAt(2),
+            enrichedDetailLevel: 'full' as const,
+            sourceWorkerId: 'test-worker-current',
+            sourceContentFingerprint: textFingerprint(storedV2),
+          }),
+      );
+
+      expect(result.accepted).toBe(true);
+    }, 120_000);
+  });
 });

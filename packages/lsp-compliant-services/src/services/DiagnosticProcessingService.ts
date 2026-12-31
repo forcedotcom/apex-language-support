@@ -808,15 +808,44 @@ export class DiagnosticProcessingService implements IDiagnosticProcessor {
         () =>
           `[DEBUG-FETCH] About to fetch symbol table for URI: ${document.uri}`,
       );
-      const enrichedTable =
-        (await runWithSpan(
-          'diagnostic.fullPath.getSymbolTable',
-          () => this.symbolManager.getSymbolTableForFile(document.uri),
+      const ownerTable = await runWithSpan(
+        'diagnostic.fullPath.getSymbolTable',
+        () => this.symbolManager.getSymbolTableForFile(document.uri),
+        {
+          'document.uri': document.uri,
+          'document.version': document.version,
+        },
+      );
+
+      // Same rule as the cached path: a registered table from another document
+      // version is not evidence about this version. Keep the parser
+      // diagnostics, mark semantic prerequisites pending, and let the refresh
+      // that follows the matching commit re-pull. The parser table compiled
+      // above is only a fallback when nothing is registered yet.
+      if (
+        ownerTable &&
+        ownerTable.getMetadata().documentVersion !== document.version
+      ) {
+        parseCache.recordDiagnosticState(
+          document.uri,
           {
-            'document.uri': document.uri,
-            'document.version': document.version,
+            sourceVersion: document.version,
+            completeness: 'partial',
+            invalidationReason: 'prerequisite-pending',
+            outstandingPrerequisites: ['symbol-table'],
           },
-        )) || table;
+          diagnostics,
+        );
+        this.logger.debug(
+          () =>
+            `Skipping semantic validation for ${document.uri} (full path): ` +
+            `registered table v${ownerTable.getMetadata().documentVersion} ` +
+            `does not match document v${document.version}`,
+        );
+        return diagnostics;
+      }
+
+      const enrichedTable = ownerTable || table;
 
       // Let the per-validator prerequisite system (ValidatorRegistry.checkValidatorPrerequisites)
       // decide what runs. It already gates on symbol collection, references, and cross-file resolution.

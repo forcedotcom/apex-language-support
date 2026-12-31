@@ -80,6 +80,7 @@ import {
   ApexCapabilitiesManager,
   ApexSettingsManager,
   getLogger,
+  textFingerprint,
   type LineBreakpointInfo,
   type ExceptionBreakpointInfo,
 } from '@salesforce/apex-lsp-shared';
@@ -3059,6 +3060,30 @@ export function writeBackEnrichedSymbols(
       return false;
     }
 
+    // The owner merges the table under `documentVersion`. A table that came
+    // from another version (e.g. the owner's previous commit, loaded before
+    // its new compile landed) must not be relabelled as this one.
+    const tableVersion = symbolTable.getMetadata().documentVersion;
+    if (tableVersion !== documentVersion) {
+      yield* Effect.logDebug(
+        `[ENRICHMENT] Write-back skipped: table for ${uri} is v${tableVersion}, ` +
+          `not claimed v${documentVersion}`,
+      );
+      return false;
+    }
+
+    // Identity of the text this worker compiled, so the owner can drop a
+    // write-back whose source text is not its stored text for the version.
+    const localDocument = yield* Effect.tryPromise({
+      try: () =>
+        Promise.resolve(svc.storageManager.getStorage().getDocument(uri)),
+      catch: () => undefined,
+    }).pipe(Effect.orElseSucceed(() => undefined));
+    const sourceContentFingerprint =
+      localDocument && localDocument.version === documentVersion
+        ? textFingerprint(localDocument.getText())
+        : undefined;
+
     // Transfer the parser DTO through the explicitly structured-clone-aware
     // UpdateSymbolSubset field. JSON.parse(JSON.stringify(...)) transiently
     // materializes a second complete graph in this request worker and OOMs
@@ -3103,6 +3128,9 @@ export function writeBackEnrichedSymbols(
               enrichedDetailLevel: actualDetailLevel,
               semanticEnrichment,
               sourceWorkerId: workerId,
+              ...(sourceContentFingerprint === undefined
+                ? {}
+                : { sourceContentFingerprint }),
             },
             true,
           ),
@@ -3869,6 +3897,7 @@ interface WriteBackMetrics {
   attempted: number;
   accepted: number;
   rejectedVersionMismatch: number;
+  rejectedSourceMismatch: number;
   rejectedDocumentMissing: number;
   rejectedDetailLevel: number;
   totalSymbolsMerged: number;
@@ -3883,6 +3912,7 @@ const writeBackMetrics: WriteBackMetrics = {
   attempted: 0,
   accepted: 0,
   rejectedVersionMismatch: 0,
+  rejectedSourceMismatch: 0,
   rejectedDocumentMissing: 0,
   rejectedDetailLevel: 0,
   totalSymbolsMerged: 0,
@@ -3890,16 +3920,56 @@ const writeBackMetrics: WriteBackMetrics = {
 
 /**
  * Latest lifecycle snapshot with an accepted owner parser and cross-file graph
- * pass. Versions restart after close, so content distinguishes a reopened
- * document from its previous editor session.
+ * pass. Versions restart after close, so the editor session epoch and a text
+ * fingerprint distinguish a reopened document from its previous session (the
+ * fingerprint also covers callers that carry no epoch). Keyed by identity
+ * rather than text so an open document's source is not retained twice.
  */
 const completedInteractiveCompileSnapshots = new Map<
   string,
   { key: string; detailLevel: SymbolCollectionLevel }
 >();
 
-const interactiveCompileSnapshotKey = (version: number, content: string) =>
-  JSON.stringify([version, content]);
+const interactiveCompileSnapshotKey = (
+  version: number,
+  sessionEpoch: number | undefined,
+  content: string,
+) => `${version}:${sessionEpoch ?? '-'}:${textFingerprint(content)}`;
+
+/**
+ * Fingerprint of the text the owner's interactive compile last committed per
+ * document. Unlike the snapshot above it survives close: a closed document
+ * keeps its table, and a reopen at the same version with different text must
+ * not treat that table as current canonical detail.
+ */
+const lastInteractiveCompileSourceFingerprints = new Map<string, string>();
+
+/** The table for this uri was replaced or removed; drop all lifecycle completion state. */
+const forgetInteractiveCompile = (uri: string): void => {
+  completedInteractiveCompileSnapshots.delete(uri);
+  lastInteractiveCompileSourceFingerprints.delete(uri);
+};
+
+/**
+ * A lifecycle compile from an ended editor session must not commit text the
+ * owner no longer stores. A close keeps a workspace document's stored text, so
+ * when the stored snapshot is still exactly this request's version and text,
+ * compiling it only brings the table in line with that text. Blocking it would
+ * leave the kept document without a matching table (and find-references
+ * reporting it pending) whenever the close lands before the compile commits.
+ */
+const isSessionBlockedCompile = (
+  req: { uri: string; version: number; content: string; sessionEpoch?: number },
+  currentDocument: { version: number; getText(): string } | null | undefined,
+): boolean =>
+  DocumentLifecycleState.getInstance().isStaleSessionEpoch(
+    req.uri,
+    req.sessionEpoch,
+  ) &&
+  !(
+    currentDocument?.version === req.version &&
+    currentDocument.getText() === req.content
+  );
 
 // ---------------------------------------------------------------------------
 // Handlers — one per _tag in AllWorkerRequests
@@ -4496,6 +4566,55 @@ export const workerHandlers = {
               // write-back (if any) will resolve its own latch. Release any
               // awaiter for this version so it re-evaluates.
               resolveReadiness(req.uri, req.documentVersion);
+              return {
+                accepted: false,
+                merged: 0,
+                versionMismatch: true,
+              };
+            }
+
+            // Source validation: the table must have been built from this
+            // version's stored text. A request worker can hold the owner's
+            // previous table (or newer live text) while it reports the stored
+            // version; merging that table would overwrite this version's own
+            // compile with declarations from different source.
+            const tableVersion = (
+              req.enrichedSymbolTable as {
+                metadata?: { documentVersion?: number };
+              } | null
+            )?.metadata?.documentVersion;
+            const sourceMismatch =
+              tableVersion !== undefined && tableVersion !== req.documentVersion
+                ? 'table-version'
+                : req.sourceContentFingerprint !== undefined &&
+                    req.sourceContentFingerprint !==
+                      textFingerprint(currentDoc.getText())
+                  ? 'content'
+                  : undefined;
+            if (sourceMismatch) {
+              writeBackMetrics.rejectedSourceMismatch++;
+              yield* Effect.annotateCurrentSpan({
+                'data_owner.outcome': `rejected-${sourceMismatch}-mismatch`,
+                'document.table_version': tableVersion ?? -1,
+                ...symbolStateAttributes(() => ({
+                  phase: 'enrichment.write_back.reject',
+                  uri: req.uri,
+                  workerId,
+                  workerRole: assignedRole ?? 'unassigned',
+                  documentVersion: req.documentVersion,
+                  ownerVersion: currentDoc.version,
+                  tableVersion,
+                  content: currentDoc.getText(),
+                  outcome: `rejected-${sourceMismatch}-mismatch`,
+                })),
+              });
+              yield* Effect.logDebug(
+                `[DATA-OWNER] Write-back rejected: ${sourceMismatch} mismatch ` +
+                  `(table=v${tableVersion ?? '?'}, update=v${req.documentVersion}) ` +
+                  `for ${req.uri} from ${req.sourceWorkerId}`,
+              );
+              // Not terminal for this version: the owner's own compile of the
+              // stored text resolves the readiness latch when it commits.
               return {
                 accepted: false,
                 merged: 0,
@@ -5377,7 +5496,7 @@ export const workerHandlers = {
               // older private lifecycle table at the same version. It must
               // therefore make any prior lifecycle completion ineligible for
               // reopen suppression.
-              completedInteractiveCompileSnapshots.delete(entry.uri);
+              forgetInteractiveCompile(entry.uri);
               // Workspace origin: a later didClose keeps this stored text
               // rather than dropping it (W-23631139).
               DocumentLifecycleState.getInstance().markWorkspaceDocument(
@@ -5710,9 +5829,7 @@ export const workerHandlers = {
         const outcome = yield* Effect.promise(() =>
           dataOwnerFileLifecycle(svc).deleteFiles(req.uris),
         );
-        req.uris.forEach((uri) =>
-          completedInteractiveCompileSnapshots.delete(uri),
-        );
+        req.uris.forEach((uri) => forgetInteractiveCompile(uri));
         yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
         return outcome;
       }),
@@ -5730,8 +5847,8 @@ export const workerHandlers = {
           dataOwnerFileLifecycle(svc).renameFiles(req.files),
         );
         req.files.forEach((file) => {
-          completedInteractiveCompileSnapshots.delete(file.oldUri);
-          completedInteractiveCompileSnapshots.delete(file.newUri);
+          forgetInteractiveCompile(file.oldUri);
+          forgetInteractiveCompile(file.newUri);
         });
         yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
         return outcome;
@@ -5742,9 +5859,7 @@ export const workerHandlers = {
     'DispatchFilesCreated',
     (svc, req) =>
       Effect.sync(() => {
-        req.uris.forEach((uri) =>
-          completedInteractiveCompileSnapshots.delete(uri),
-        );
+        req.uris.forEach((uri) => forgetInteractiveCompile(uri));
         return dataOwnerFileLifecycle(svc).createFiles(req.uris);
       }),
   ),
@@ -5756,9 +5871,7 @@ export const workerHandlers = {
         const outcome = yield* Effect.promise(() =>
           dataOwnerFileLifecycle(svc).evictUriScheme(req.scheme),
         );
-        outcome.evictedUris.forEach((uri) =>
-          completedInteractiveCompileSnapshots.delete(uri),
-        );
+        outcome.evictedUris.forEach((uri) => forgetInteractiveCompile(uri));
         yield* Effect.annotateCurrentSpan(fileOperationAttributes(outcome));
         return outcome;
       }),
@@ -5799,14 +5912,10 @@ export const workerHandlers = {
           // because a newer notification can still arrive while this compiles.
           const services = yield* ensureDataOwnerServices;
           const storage = services.storageManager.getStorage();
-          const staleSession =
-            DocumentLifecycleState.getInstance().isStaleSessionEpoch(
-              req.uri,
-              req.sessionEpoch,
-            );
           const currentDocument = yield* Effect.promise(() =>
             storage.getDocument(req.uri),
           );
+          const staleSession = isSessionBlockedCompile(req, currentDocument);
           if (
             staleSession ||
             !currentDocument ||
@@ -5850,14 +5959,22 @@ export const workerHandlers = {
             services.symbolManager.getSymbolTableForFile(req.uri),
           );
           const existingDetailLevel = existingTable?.getDetailLevel();
+          const lastCompiledFingerprint =
+            lastInteractiveCompileSourceFingerprints.get(req.uri);
           const hasCurrentCanonicalDetail =
             existingTable?.getMetadata().documentVersion === req.version &&
             existingDetailLevel !== null &&
             existingDetailLevel !== undefined &&
-            !shouldEnrich(existingDetailLevel, requestedDetailLevel);
+            !shouldEnrich(existingDetailLevel, requestedDetailLevel) &&
+            (lastCompiledFingerprint === undefined ||
+              lastCompiledFingerprint === textFingerprint(req.content));
           if (
             (snapshot?.key ===
-              interactiveCompileSnapshotKey(req.version, req.content) &&
+              interactiveCompileSnapshotKey(
+                req.version,
+                req.sessionEpoch,
+                req.content,
+              ) &&
               !shouldEnrich(snapshot.detailLevel, requestedDetailLevel)) ||
             hasCurrentCanonicalDetail
           ) {
@@ -5911,11 +6028,10 @@ export const workerHandlers = {
                 storage.getDocument(req.uri),
               );
               const contentMatches = currentDocument?.getText() === req.content;
-              const staleSession =
-                DocumentLifecycleState.getInstance().isStaleSessionEpoch(
-                  req.uri,
-                  req.sessionEpoch,
-                );
+              const staleSession = isSessionBlockedCompile(
+                req,
+                currentDocument,
+              );
               if (
                 staleSession ||
                 !currentDocument ||
@@ -6002,8 +6118,16 @@ export const workerHandlers = {
                 })(
                   svc.symbolManager.resolveCrossFileReferencesForFile(req.uri),
                 );
+                lastInteractiveCompileSourceFingerprints.set(
+                  req.uri,
+                  textFingerprint(req.content),
+                );
                 completedInteractiveCompileSnapshots.set(req.uri, {
-                  key: interactiveCompileSnapshotKey(req.version, req.content),
+                  key: interactiveCompileSnapshotKey(
+                    req.version,
+                    req.sessionEpoch,
+                    req.content,
+                  ),
                   detailLevel: requestedDetailLevel,
                 });
               }
