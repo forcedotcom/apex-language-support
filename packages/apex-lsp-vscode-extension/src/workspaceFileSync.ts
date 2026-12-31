@@ -26,23 +26,29 @@ import {
 } from './workspace-namespace-provenance';
 
 /**
- * Client half of the workspace file lifecycle (W-23631139).
+ * Client half of the workspace file lifecycle (W-23631139, narrowed by
+ * W-25444931).
  *
  * The server learns about file operations through the standard
  * workspace/didCreateFiles / didRenameFiles notifications (advertised via
  * `workspace.fileOperations`), but those carry no content: a rename only evicts
- * the old URI and re-admits the new one. This module then pushes the on-disk
- * text of every affected Apex file as a one-file workspace batch
- * (`apex/sendWorkspaceBatch` + `apex/processWorkspaceBatches`, i.e. ingest +
- * compile on the data owner).
+ * the old URI. Apex sources stay lazily loaded (editor-driven), so this module
+ * does NOT read or push files created, dropped or moved through VS Code
+ * Explorer.
  *
- * On didClose VS Code sends a restoring document change before the close if a
- * user discards dirty edits, so no on-disk re-push is needed.
+ * The one exception is a language-server-driven type rename: the server's
+ * `textDocument/rename` WorkspaceEdit carries `RenameFile` operations, which
+ * this module records (see {@link WorkspaceFileSyncMiddleware.sendRequest}).
+ * When VS Code then emits `workspace/didRenameFiles` for exactly those
+ * destinations, their on-disk text is pushed as a one-file workspace batch
+ * (`apex/sendWorkspaceBatch` + `apex/processWorkspaceBatches`, i.e. ingest +
+ * compile on the data owner). Explorer renames, creates and drops are
+ * forwarded for old-URI eviction only; the destination is deliberately left
+ * lazy.
  *
  * Open editor buffers stay authoritative: the data owner keeps an open
  * document's content when an ingest for it arrives (see
- * DocumentLifecycleState.shouldSkipWorkspaceIngest), so pushing a renamed file
- * that is open in an editor cannot clobber unsaved edits.
+ * DocumentLifecycleState.shouldSkipWorkspaceIngest).
  *
  * Everything here is URI/path mechanics and file transport; the server parses
  * the content.
@@ -56,8 +62,8 @@ type WorkspaceBatchSender = Pick<
 interface WorkspaceFileSyncDeps {
   /** The running client, or undefined while (re)starting / stopped. */
   readonly getCore: () => WorkspaceBatchSender | undefined;
-  readonly fs?: Pick<vscode.FileSystem, 'readFile' | 'stat' | 'readDirectory'>;
-  readonly joinPath?: (base: vscode.Uri, name: string) => vscode.Uri;
+  readonly fs?: Pick<vscode.FileSystem, 'readFile'>;
+  readonly now?: () => number;
   readonly isInWorkspace?: (uri: vscode.Uri) => boolean;
   readonly namespaceOf?: (
     uris: readonly vscode.Uri[],
@@ -66,17 +72,35 @@ interface WorkspaceFileSyncDeps {
 
 type Middleware = NonNullable<LanguageClientOptions['middleware']>;
 
-export type WorkspaceFileSyncMiddleware = Pick<Middleware, 'didClose'> & {
+export type WorkspaceFileSyncMiddleware = Pick<
+  Middleware,
+  'didClose' | 'sendRequest'
+> & {
   readonly workspace: Pick<
     NonNullable<Middleware['workspace']>,
     'didCreateFiles' | 'didRenameFiles'
   >;
 };
 
-const APEX_SOURCE_EXTENSIONS = ['.cls', '.trigger'] as const;
+/** How long a server-issued RenameFile destination awaits its didRenameFiles. */
+const SERVER_RENAME_TTL_MS = 2 * 60 * 1000;
 
-/** Folders never worth enumerating for workspace Apex sources. */
-const SKIPPED_FOLDER_NAMES = new Set(['node_modules', '.git', '.sf', '.sfdx']);
+/** `RenameFile` destinations in a raw LSP WorkspaceEdit (documentChanges). */
+const renameFileTargets = (edit: unknown): string[] => {
+  const changes = (edit as { documentChanges?: unknown } | null | undefined)
+    ?.documentChanges;
+  if (!Array.isArray(changes)) {
+    return [];
+  }
+  return changes.flatMap((change: unknown) => {
+    const op = change as { kind?: unknown; newUri?: unknown };
+    return op?.kind === 'rename' && typeof op.newUri === 'string'
+      ? [op.newUri]
+      : [];
+  });
+};
+
+const APEX_SOURCE_EXTENSIONS = ['.cls', '.trigger'] as const;
 
 /** True for `.cls` / `.trigger` URIs (case-insensitive path suffix). */
 export const isApexSourceUri = (uri: vscode.Uri): boolean => {
@@ -98,52 +122,31 @@ const createSessionId = (reason: string): string =>
 
 export const createWorkspaceFileSync = (deps: WorkspaceFileSyncDeps) => {
   const fs = deps.fs ?? vscode.workspace.fs;
-  const joinPath =
-    deps.joinPath ?? ((base, name) => vscode.Uri.joinPath(base, name));
+  const now = deps.now ?? Date.now;
   const isInWorkspace =
     deps.isInWorkspace ??
     ((uri) => vscode.workspace.getWorkspaceFolder(uri) !== undefined);
   const namespaceOf = deps.namespaceOf ?? defaultNamespaceOf;
 
-  /**
-   * Expand file and folder URIs to the Apex source files they contain. A URI
-   * that no longer exists (or cannot be stat'ed) contributes nothing.
-   */
-  const collectApexFiles = async (
-    uris: readonly vscode.Uri[],
-  ): Promise<vscode.Uri[]> => {
-    const found = new Map<string, vscode.Uri>();
-    const visit = async (uri: vscode.Uri): Promise<void> => {
-      let type: vscode.FileType;
-      try {
-        type = (await fs.stat(uri)).type;
-      } catch {
-        return;
-      }
-      // FileType is a bit set (File = 1, Directory = 2, SymbolicLink = 64).
-      if (type & 2) {
-        let children: [string, vscode.FileType][];
-        try {
-          children = await fs.readDirectory(uri);
-        } catch {
-          return;
-        }
-        for (const [name, childType] of children) {
-          if (childType & 2 && SKIPPED_FOLDER_NAMES.has(name)) {
-            continue;
-          }
-          await visit(joinPath(uri, name));
-        }
-        return;
-      }
-      if (type & 1 && isApexSourceUri(uri)) {
-        found.set(uri.toString(), uri);
-      }
-    };
-    for (const uri of uris) {
-      await visit(uri);
+  /** Destination URIs (string form) of server-issued RenameFile ops → expiry. */
+  const serverRenames = new Map<string, number>();
+
+  const recordServerRenames = (edit: unknown): void => {
+    const expiry = now() + SERVER_RENAME_TTL_MS;
+    for (const target of renameFileTargets(edit)) {
+      serverRenames.set(target, expiry);
     }
-    return [...found.values()];
+  };
+
+  /** Consume (one-shot) a server-issued rename destination if still pending. */
+  const consumeServerRename = (uri: vscode.Uri): boolean => {
+    const key = uri.toString();
+    const expiry = serverRenames.get(key);
+    if (expiry === undefined) {
+      return false;
+    }
+    serverRenames.delete(key);
+    return expiry >= now();
   };
 
   /**
@@ -227,14 +230,17 @@ export const createWorkspaceFileSync = (deps: WorkspaceFileSyncDeps) => {
     }
   };
 
-  /** Push the Apex files under the given (new) file / folder URIs. */
-  const pushCreatedOrMoved = async (
-    uris: readonly vscode.Uri[],
-    reason: string,
-  ): Promise<number> =>
-    pushFiles(await collectApexFiles(uris.filter(isInWorkspace)), reason);
-
   const middleware: WorkspaceFileSyncMiddleware = {
+    // Observe (never alter) the server's rename response so its RenameFile
+    // destinations can be correlated with the later didRenameFiles.
+    sendRequest: async (type, params, token, next) => {
+      const result = await next(type, params, token);
+      const method = typeof type === 'string' ? type : type.method;
+      if (method === 'textDocument/rename') {
+        recordServerRenames(result);
+      }
+      return result;
+    },
     // VS Code sends a restoring didChange before didClose when a user discards
     // dirty edits. Forwarding the close is therefore sufficient: re-reading
     // and recompiling the same on-disk file would discard the completed
@@ -243,18 +249,41 @@ export const createWorkspaceFileSync = (deps: WorkspaceFileSyncDeps) => {
       await next(document);
     },
     workspace: {
-      // Notify first: the server evicts the old URIs and re-admits the new
-      // ones, then accepts the new content.
+      // Notify first: the server evicts the old URIs. Only destinations the
+      // server itself issued as RenameFile ops are ingested; an Explorer rename
+      // destination stays lazy.
       didRenameFiles: async (event, next) => {
         await next(event);
-        await pushCreatedOrMoved(
-          event.files.map((file) => file.newUri),
-          'rename',
-        );
+        const correlated: vscode.Uri[] = [];
+        const lazy: string[] = [];
+        for (const file of event.files) {
+          if (
+            consumeServerRename(file.newUri) &&
+            isInWorkspace(file.newUri) &&
+            isApexSourceUri(file.newUri)
+          ) {
+            correlated.push(file.newUri);
+          } else {
+            lazy.push(file.newUri.toString());
+          }
+        }
+        if (lazy.length > 0) {
+          logToOutputChannel(
+            `📄 [file-sync] rename origin=explorer: left lazy (not ingested): ${lazy.join(', ')}`,
+            'debug',
+          );
+        }
+        await pushFiles(correlated, 'server-rename');
       },
+      // Explorer create / drop never reads or ingests content; sources load
+      // lazily when an editor or reference needs them.
       didCreateFiles: async (event, next) => {
         await next(event);
-        await pushCreatedOrMoved(event.files, 'create');
+        const created = event.files.map((file) => file.toString()).join(', ');
+        logToOutputChannel(
+          `📄 [file-sync] create origin=explorer: left lazy: ${created}`,
+          'debug',
+        );
       },
     },
   };
@@ -263,8 +292,5 @@ export const createWorkspaceFileSync = (deps: WorkspaceFileSyncDeps) => {
     middleware,
     /** File-operation pushes are awaited by their middleware handlers. */
     whenIdle: async (): Promise<void> => undefined,
-    collectApexFiles,
-    pushFiles,
-    pushCreatedOrMoved,
   };
 };
