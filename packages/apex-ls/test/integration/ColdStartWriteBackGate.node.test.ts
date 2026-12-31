@@ -398,6 +398,10 @@ describe('Cold-start interactive compilation + readiness gate', () => {
             openParams(TEST_URI, event.text, event.version),
           ),
         );
+        const readiness = yield* Effect.promise(() =>
+          dispatcher.awaitSymbolDataReady!(TEST_URI, event.version, 10_000),
+        );
+        expect(readiness.ready).toBe(true);
         observed.push(
           (yield* Effect.promise(() =>
             dispatcher.queryDataOwner('QuerySymbolSubset', {

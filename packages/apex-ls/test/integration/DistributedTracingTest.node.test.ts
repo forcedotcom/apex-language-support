@@ -64,6 +64,7 @@ describe('withExtractedTraceContext()', () => {
       provide: <A, E>(effect: Effect.Effect<A, E>) =>
         provideWorkerTracing<A, E>()(effect),
       withParent: withExtractedTraceContext,
+      activeTraceContext: () => getActiveWorkerTraceContextEffect,
     });
 
     // Start a mock OTLP HTTP server to capture exported spans

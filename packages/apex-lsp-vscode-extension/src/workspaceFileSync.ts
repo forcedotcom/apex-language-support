@@ -36,8 +36,8 @@ import {
  * (`apex/sendWorkspaceBatch` + `apex/processWorkspaceBatches`, i.e. ingest +
  * compile on the data owner).
  *
- * On didClose the server keeps the last known text of a workspace document;
- * re-pushing the on-disk text reverts edits the user discarded when closing.
+ * On didClose VS Code sends a restoring document change before the close if a
+ * user discards dirty edits, so no on-disk re-push is needed.
  *
  * Open editor buffers stay authoritative: the data owner keeps an open
  * document's content when an ingest for it arrives (see
@@ -234,38 +234,13 @@ export const createWorkspaceFileSync = (deps: WorkspaceFileSyncDeps) => {
   ): Promise<number> =>
     pushFiles(await collectApexFiles(uris.filter(isInWorkspace)), reason);
 
-  /**
-   * After a workspace Apex document closes, re-push its on-disk text so the
-   * server's stored copy drops any edits discarded on close. Untitled buffers
-   * and documents outside the workspace (apexlib:, org artifacts) are skipped.
-   */
-  const pushClosedDocument = async (
-    document: Pick<vscode.TextDocument, 'uri'>,
-  ): Promise<number> => {
-    const { uri } = document;
-    if (uri.scheme === 'untitled' || !isApexSourceUri(uri)) {
-      return 0;
-    }
-    if (!isInWorkspace(uri)) {
-      return 0;
-    }
-    return pushFiles([uri], 'close');
-  };
-
-  const inFlight = new Set<Promise<unknown>>();
-  const track = <T>(work: Promise<T>): void => {
-    inFlight.add(work);
-    void work.finally(() => inFlight.delete(work));
-  };
-
   const middleware: WorkspaceFileSyncMiddleware = {
-    // Send the close FIRST so the server ends the editor session before the
-    // re-pushed text arrives (same connection, so it is received in order).
-    // The push is not awaited: the client's close bookkeeping (pending change
-    // cleanup) runs after this middleware resolves.
+    // VS Code sends a restoring didChange before didClose when a user discards
+    // dirty edits. Forwarding the close is therefore sufficient: re-reading
+    // and recompiling the same on-disk file would discard the completed
+    // version-bound lifecycle result on every clean close.
     didClose: async (document, next) => {
       await next(document);
-      track(pushClosedDocument(document));
     },
     workspace: {
       // Notify first: the server evicts the old URIs and re-admits the new
@@ -286,15 +261,10 @@ export const createWorkspaceFileSync = (deps: WorkspaceFileSyncDeps) => {
 
   return {
     middleware,
-    /** Resolves once every push started by the middleware has settled. */
-    whenIdle: async (): Promise<void> => {
-      while (inFlight.size > 0) {
-        await Promise.allSettled([...inFlight]);
-      }
-    },
+    /** File-operation pushes are awaited by their middleware handlers. */
+    whenIdle: async (): Promise<void> => undefined,
     collectApexFiles,
     pushFiles,
     pushCreatedOrMoved,
-    pushClosedDocument,
   };
 };

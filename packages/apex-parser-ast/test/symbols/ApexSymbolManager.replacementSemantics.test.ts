@@ -160,6 +160,31 @@ describe('Apex symbol replacement semantics', () => {
     expect(afterSecond.totalReferences).toBe(afterFirst.totalReferences);
   });
 
+  it('registers a bulk-ingested table once rather than once per symbol', async () => {
+    const fileUri = 'file:///test/BulkRegistration.cls';
+    const table = compile(
+      `
+        public class BulkRegistration {
+          private Integer first;
+          private Integer second;
+          public void run() { Integer localValue = first + second; }
+        }
+      `,
+      fileUri,
+    );
+    const refManager = (
+      manager as unknown as {
+        symbolRefManager: ApexSymbolRefManager;
+      }
+    ).symbolRefManager;
+    const register = vi.spyOn(refManager, 'registerSymbolTable');
+
+    await Effect.runPromise(manager.addSymbolTable(table, fileUri));
+
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(await manager.getSymbolTableForFile(fileUri)).toBe(table);
+  });
+
   it('supersede lets a lower-versioned table replace a newer one; default still rejects it', async () => {
     const fileUri = 'file:///test/SupersedeClass.cls';
     const edited = 'public class SupersedeClass { public Integer editedOnly; }';

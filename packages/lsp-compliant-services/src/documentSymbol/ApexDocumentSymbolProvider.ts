@@ -16,7 +16,6 @@ import {
 import {
   SymbolTable,
   CompilerService,
-  FullSymbolCollectorListener,
   ApexSymbol,
   VariableSymbol,
   TypeInfo,
@@ -130,33 +129,32 @@ export class DefaultApexDocumentSymbolProvider implements ApexDocumentSymbolProv
             `Document found in storage. Content length: ${documentText.length}`,
         );
 
-        // For document symbols, always compile fresh with FullSymbolCollectorListener
-        // to ensure we have complete symbol hierarchy (all visibility levels + block content)
-        // This ensures consistency and avoids issues with cached symbol tables created
-        // with different listeners
+        // An outline needs declaration hierarchy and ranges for every visibility,
+        // not local/body symbols or references. Use the parser-owned layered
+        // private level: dependency enforcement walks public, protected, and
+        // private declarations, while avoiding full detail's body collection.
+        // This remains request-local and never imports the canonical graph.
         let symbolTable: SymbolTable;
-        // Create a full symbol collector listener to parse the document
-        const listener = new FullSymbolCollectorListener();
-
-        const settingsManager = ApexSettingsManager.getInstance();
-        const options = settingsManager.getCompilationOptions(
+        const options = ApexSettingsManager.getInstance().getCompilationOptions(
           'documentSymbols',
           documentText.length,
         );
 
-        // Set file URI and project namespace if needed
-        listener.setCurrentFileUri(documentUri);
-        if (options.projectNamespace) {
-          listener.setProjectNamespace(options.projectNamespace);
-        }
-
-        // Parse the document using the compiler service
+        // Parse the document using only declaration-level enrichment. Reference
+        // collection and resolution are unrelated to an outline and would
+        // duplicate large-file semantic work in this request worker.
         const result = yield* Effect.sync(() =>
-          self.compilerService.compile(
+          self.compilerService.compileLayered(
             documentText,
             documentUri,
-            listener,
-            options,
+            ['private'],
+            undefined,
+            {
+              ...options,
+              collectReferences: false,
+              resolveReferences: false,
+              collectBodyOccurrences: false,
+            },
           ),
         );
 

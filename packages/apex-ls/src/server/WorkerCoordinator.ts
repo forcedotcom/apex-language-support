@@ -55,6 +55,7 @@ import {
   DispatchImplementation,
   DispatchDocumentSymbol,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchCodeLens,
   DispatchDiagnostic,
   DispatchCrossFileEnrichment,
@@ -77,6 +78,7 @@ import {
   type WorkspaceIncompleteReason,
   LSPConfigurationManager,
 } from '@salesforce/apex-lsp-shared';
+import type { SymbolCollectionLevel } from '@salesforce/apex-lsp-parser-ast';
 import {
   extractWorkspaceEditCapabilities,
   getDiagnosticRefreshService,
@@ -120,6 +122,9 @@ export const makeNodeWorkerLayer = (
     transferList?: any[];
     stdout?: boolean;
     stderr?: boolean;
+    onWorkerCreated?: (worker: {
+      readonly resourceLimits?: { readonly maxOldGenerationSizeMb?: number };
+    }) => void;
   },
 ) => {
   // Lazily resolve NodeWorker at call time (Node.js path only).
@@ -130,12 +135,13 @@ export const makeNodeWorkerLayer = (
 
   return NodeWorker.layer((_id: number) => {
     const assistChannel = new WT.MessageChannel();
+    const { onWorkerCreated, ...nodeWorkerOptions } = workerOptions ?? {};
     const w = new WT.Worker(workerScript, {
       // Prevent worker stdout/stderr from leaking into the LSP stdio
       // transport, which corrupts the Content-Length framed protocol.
       stdout: true,
       stderr: true,
-      ...workerOptions,
+      ...nodeWorkerOptions,
       workerData: {
         ...(workerOptions?.workerData as object | undefined),
         workerScript,
@@ -146,6 +152,7 @@ export const makeNodeWorkerLayer = (
         ...(workerOptions?.transferList ?? []),
       ],
     });
+    onWorkerCreated?.(w);
     rawWorkers.push(w);
     assistancePorts.push(assistChannel.port2);
     workerNames.push(workerOptions?.name ?? '');
@@ -263,6 +270,8 @@ export interface BrowserWorkerBootstrapOptions {
   readonly compilationPoolSize?: number;
   readonly compilationConcurrency?: number;
   readonly workerPlatformUrl?: string;
+  readonly logLevel?: string;
+  readonly symbolStateRecorderDetail?: 'off' | 'summary' | 'full';
   readonly logger?: LoggerInterface;
 }
 
@@ -390,6 +399,8 @@ export async function makeBrowserWorkerLayerFactory(
   options: {
     readonly compilationPoolSize: number;
     readonly compilationConcurrency: number;
+    readonly logLevel?: string;
+    readonly symbolStateRecorderDetail?: 'off' | 'summary' | 'full';
     readonly logger?: LoggerInterface;
   },
 ): Promise<
@@ -428,6 +439,8 @@ export async function makeBrowserWorkerLayerFactory(
         role,
         compilationPoolSize: options.compilationPoolSize,
         compilationConcurrency: options.compilationConcurrency,
+        logLevel: options.logLevel,
+        symbolStateRecorderDetail: options.symbolStateRecorderDetail,
         logger: options.logger,
         ...(role === 'dataOwner'
           ? { workerPlatformUrl: sameOriginWorkerUrl }
@@ -485,6 +498,8 @@ export interface TopologyConfig {
   readonly logLevel?: string;
   /** Mirrors LSP `apex.environment.serverMode` for worker-side capabilities (e.g. dev hover metrics). */
   readonly serverMode?: 'production' | 'development';
+  /** Semantic-state diagnostic capture detail for all worker roles. */
+  readonly symbolStateRecorderDetail?: 'off' | 'summary' | 'full';
   /** Span collector URL for worker tracing (desktop only, if provided by extension). */
   readonly spanCollectorUrl?: string;
   /** Per-role worker layer factory. When provided, each worker spawn uses a role-specific layer
@@ -507,6 +522,7 @@ const makeInitMessage = (
   role: WorkerRole,
   logLevel?: string,
   serverMode: 'production' | 'development' = 'production',
+  symbolStateRecorderDetail: 'off' | 'summary' | 'full' = 'off',
   spanCollectorUrl?: string,
 ) =>
   new WorkerInit({
@@ -514,6 +530,7 @@ const makeInitMessage = (
     protocolVersion: WIRE_PROTOCOL_VERSION,
     logLevel,
     serverMode,
+    symbolStateRecorderDetail,
     spanCollectorUrl,
   });
 
@@ -613,7 +630,8 @@ export function initializeTopology(
   Worker.WorkerPlatform | Worker.Spawner | Scope.Scope
 > {
   return Effect.gen(function* () {
-    const { logger, logLevel, spanCollectorUrl } = config;
+    const { logger, logLevel, spanCollectorUrl, symbolStateRecorderDetail } =
+      config;
     const serverMode = config.serverMode ?? 'production';
     const poolSize = clampPoolSize(config.poolSize);
 
@@ -663,6 +681,7 @@ export function initializeTopology(
                         'resourceLoader',
                         logLevel,
                         serverMode,
+                        symbolStateRecorderDetail,
                         spanCollectorUrl,
                       ),
                     ),
@@ -690,6 +709,7 @@ export function initializeTopology(
                     'dataOwner',
                     logLevel,
                     serverMode,
+                    symbolStateRecorderDetail,
                     spanCollectorUrl,
                   ),
                 ),
@@ -713,6 +733,7 @@ export function initializeTopology(
                     'lspRequest',
                     logLevel,
                     serverMode,
+                    symbolStateRecorderDetail,
                     spanCollectorUrl,
                   ),
                 ),
@@ -958,9 +979,9 @@ const DISPATCH_ROUTING: Record<LSPRequestType, DispatchTarget> = {
   diagnostics: 'requestPool',
   documentSymbol: 'requestPool',
   semanticTokens: 'requestPool',
+  foldingRange: 'requestPool',
   executeCommand: 'coordinatorOnly',
   findMissingArtifact: 'coordinatorOnly',
-  foldingRange: 'coordinatorOnly',
   hover: 'requestPool',
   // Implementation search must read the workspace-wide symbol graph (the
   // dataOwner's authoritative store), so it runs in the enrichment pool like
@@ -1040,6 +1061,55 @@ const FILE_OPERATION_TYPES: ReadonlySet<LSPRequestType> = new Set([
   'uriSchemeEvicted',
 ]);
 
+const PARSER_ONLY_CACHE_INVALIDATION_TYPES: ReadonlySet<LSPRequestType> =
+  new Set([
+    'documentOpen',
+    'documentChange',
+    'documentSave',
+    'documentClose',
+    'filesDeleted',
+    'filesRenamed',
+    'filesCreated',
+    'uriSchemeEvicted',
+  ]);
+
+const MAX_PARSER_ONLY_RESULT_CACHE_ENTRIES = 64;
+
+/** Builds an in-flight key for parser-only requests whose output is buffer-bound. */
+function getParserOnlyRequestKey(
+  type: LSPRequestType,
+  params: WorkerDispatchArgs[1],
+  getDocumentVersion?: (uri: string) => number | undefined,
+): string | undefined {
+  if (
+    type !== 'documentSymbol' &&
+    type !== 'semanticTokens' &&
+    type !== 'foldingRange'
+  ) {
+    return undefined;
+  }
+  if (!('textDocument' in params)) {
+    return undefined;
+  }
+  const textDocument = params.textDocument;
+  if (!textDocument) {
+    return undefined;
+  }
+  const uri = textDocument.uri;
+  const version = getDocumentVersion?.(uri);
+  if (version === undefined) {
+    return undefined;
+  }
+  if (type === 'semanticTokens') {
+    if (!('semanticTokenLegend' in params)) {
+      return undefined;
+    }
+    const legend = params.semanticTokenLegend;
+    return JSON.stringify({ type, uri, version, legend });
+  }
+  return JSON.stringify({ type, uri, version });
+}
+
 /**
  * Core factory — creates a WorkerDispatchStrategy from transport callbacks.
  * Both direct-Worker and transport-isolated dispatchers use this.
@@ -1077,6 +1147,12 @@ function createDispatcher(
     workerCount: number;
   }>;
   queryDataOwner(method: string, params: unknown): Promise<unknown>;
+  ensureCanonicalSymbolDetail(params: {
+    uri: string;
+    content: string;
+    documentVersion: number;
+    requiredDetailLevel: SymbolCollectionLevel;
+  }): Promise<unknown>;
   queryGraphData(params: {
     type: 'all' | 'file' | 'type';
     fileUri?: string;
@@ -1089,8 +1165,27 @@ function createDispatcher(
     kind: 'lineBreakpoints' | 'exceptionBreakpoints',
   ): Promise<unknown>;
 } {
+  const canonicalDetailCompilesInFlight = new Map<string, Promise<unknown>>();
   let available = true;
   let dispatchedCount = 0;
+  const parserOnlyInFlight = new Map<string, Promise<unknown>>();
+  const parserOnlyResults = new Map<string, unknown>();
+  // A full-text didChange can legitimately follow didOpen with the same live
+  // document version. Lifecycle storage must accept both notifications, but
+  // compiling the same snapshot twice needlessly repeats parser collection and
+  // data-owner graph resolution. Versions restart after a close, so content is
+  // part of the short-lived compile identity.
+  const lifecycleCompilesInFlight = new Map<string, Promise<void>>();
+  const cacheParserOnlyResult = (key: string, response: unknown): void => {
+    parserOnlyResults.delete(key);
+    parserOnlyResults.set(key, response);
+    if (parserOnlyResults.size > MAX_PARSER_ONLY_RESULT_CACHE_ENTRIES) {
+      const oldestKey = parserOnlyResults.keys().next().value;
+      if (oldestKey !== undefined) {
+        parserOnlyResults.delete(oldestKey);
+      }
+    }
+  };
   const sendTracedToDataOwner = (message: DataOwnerRequest) => {
     injectTraceContextIntoMessage(
       message as unknown as Record<string, unknown>,
@@ -1203,6 +1298,9 @@ function createDispatcher(
     ): Promise<WorkerDispatchResult<T>> {
       const [type, params] = args as WorkerDispatchArgs;
       dispatchedCount++;
+      if (PARSER_ONLY_CACHE_INVALIDATION_TYPES.has(type)) {
+        parserOnlyResults.clear();
+      }
 
       if (
         type === 'documentOpen' ||
@@ -1237,29 +1335,60 @@ function createDispatcher(
           );
           return stored as WorkerDispatchResult<T>;
         }
-        const compileResult = (await callbacks.sendToDataOwner(compileMsg)) as
-          | {
-              compiledCount?: number;
-            }
-          | undefined;
         const documentUri =
           (params as DocumentEventParams).document?.uri ??
           (params as DocumentEventParams).textDocument?.uri ??
           '';
-        if (
-          (compileResult?.compiledCount ?? 0) > 0 &&
-          documentUri.startsWith(`${APEX_ORG_ARTIFACT_SCHEME}:`)
-        ) {
-          callbacks.invalidateSemanticDiagnostics?.({
-            // An installed org artifact is shared semantic graph state. Its
-            // consumers may be different observed documents, so it needs the
-            // same workspace-wide invalidation as SObject installation.
-            uri: 'apex://workspace-semantic-graph',
-            documentVersion: -1,
-            reason: 'artifact-installation',
-          });
+        // A lifecycle notification's contract is durable storage of its exact
+        // live buffer/version. Compiling that buffer, committing it to the
+        // owner graph, and resolving its cross-file references can take much
+        // longer for a large file. Do that existing version-bound work after
+        // acknowledging storage so didOpen/didChange/didSave never hold the
+        // lifecycle queue hostage. CompileDocument preserves its current
+        // version checks and resolves the readiness latch when it commits.
+        const compileKey = lifecycleCompileKey(compileMsg);
+        const existingCompile = lifecycleCompilesInFlight.get(compileKey);
+        if (existingCompile) {
+          logger.debug(
+            () =>
+              `[WorkerDispatch] joining identical in-flight ${type} compile for ${documentUri} ` +
+              `(v${compileMsg.version})`,
+          );
+        } else {
+          let compile: Promise<void>;
+          compile = callbacks
+            .sendToDataOwner(compileMsg)
+            .then((result) => {
+              const compileResult = result as
+                { compiledCount?: number } | undefined;
+              if (
+                (compileResult?.compiledCount ?? 0) > 0 &&
+                documentUri.startsWith(`${APEX_ORG_ARTIFACT_SCHEME}:`)
+              ) {
+                callbacks.invalidateSemanticDiagnostics?.({
+                  // An installed org artifact is shared semantic graph state. Its
+                  // consumers may be different observed documents, so it needs the
+                  // same workspace-wide invalidation as SObject installation.
+                  uri: 'apex://workspace-semantic-graph',
+                  documentVersion: -1,
+                  reason: 'artifact-installation',
+                });
+              }
+            })
+            .catch((error) => {
+              logger.warn(
+                () =>
+                  `[WorkerDispatch] background ${type} compile failed: ${String(error)}`,
+              );
+            })
+            .finally(() => {
+              if (lifecycleCompilesInFlight.get(compileKey) === compile) {
+                lifecycleCompilesInFlight.delete(compileKey);
+              }
+            });
+          lifecycleCompilesInFlight.set(compileKey, compile);
         }
-        return compileResult as WorkerDispatchResult<T>;
+        return stored as WorkerDispatchResult<T>;
       }
 
       if (FILE_OPERATION_TYPES.has(type)) {
@@ -1306,8 +1435,38 @@ function createDispatcher(
       );
       injectTraceContextIntoMessage(msg as unknown as Record<string, unknown>);
       logger.debug(() => `[WorkerDispatch] → requestPool: ${type}`);
-      const response = await callbacks.dispatchToPool(msg);
-      return (response as { result: WorkerDispatchResult<T> }).result;
+      const parserOnlyKey = getParserOnlyRequestKey(
+        type,
+        params,
+        callbacks.getDocumentVersion,
+      );
+      const cached = parserOnlyKey
+        ? parserOnlyResults.get(parserOnlyKey)
+        : undefined;
+      if (
+        cached !== undefined ||
+        (parserOnlyKey && parserOnlyResults.has(parserOnlyKey))
+      ) {
+        return (cached as { result: WorkerDispatchResult<T> }).result;
+      }
+      const response = await (parserOnlyKey
+        ? (parserOnlyInFlight.get(parserOnlyKey) ??
+          (() => {
+            const request = callbacks
+              .dispatchToPool(msg)
+              .then((result) => {
+                cacheParserOnlyResult(parserOnlyKey, result);
+                return result;
+              })
+              .finally(() => {
+                parserOnlyInFlight.delete(parserOnlyKey);
+              });
+            parserOnlyInFlight.set(parserOnlyKey, request);
+            return request;
+          })())
+        : callbacks.dispatchToPool(msg));
+      const result = (response as { result: WorkerDispatchResult<T> }).result;
+      return result;
     },
 
     getTopologyStatus: (): WorkerTopologyStatus => ({
@@ -1403,8 +1562,49 @@ function createDispatcher(
       };
     },
 
+    ensureCanonicalSymbolDetail(params: {
+      uri: string;
+      content: string;
+      documentVersion: number;
+      requiredDetailLevel: SymbolCollectionLevel;
+    }) {
+      const key = JSON.stringify([
+        params.uri,
+        params.documentVersion,
+        params.content,
+        params.requiredDetailLevel,
+      ]);
+      const existing = canonicalDetailCompilesInFlight.get(key);
+      if (existing) return existing;
+      const compile = sendTracedToDataOwner(
+        new CompileDocument({
+          uri: params.uri,
+          content: params.content,
+          languageId: 'apex',
+          version: params.documentVersion,
+          priority: 'high',
+          detailLevel: params.requiredDetailLevel,
+        }),
+      ).finally(() => {
+        if (canonicalDetailCompilesInFlight.get(key) === compile) {
+          canonicalDetailCompilesInFlight.delete(key);
+        }
+      });
+      canonicalDetailCompilesInFlight.set(key, compile);
+      return compile;
+    },
+
     async queryDataOwner(method: string, params: unknown): Promise<unknown> {
       switch (method) {
+        case 'EnsureSymbolDetail': {
+          const ensure = params as {
+            uri: string;
+            content: string;
+            documentVersion: number;
+            requiredDetailLevel: SymbolCollectionLevel;
+          };
+          return this.ensureCanonicalSymbolDetail(ensure);
+        }
         case 'QuerySymbolSubset': {
           const pqs = params as {
             uris?: string[];
@@ -1438,6 +1638,7 @@ function createDispatcher(
             enrichedSymbolTable: unknown;
             enrichedDetailLevel:
               'public-api' | 'protected' | 'private' | 'full';
+            semanticEnrichment?: boolean;
             sourceWorkerId: string;
           };
           return sendTracedToDataOwner(
@@ -1446,6 +1647,7 @@ function createDispatcher(
               documentVersion: pus.documentVersion,
               enrichedSymbolTable: pus.enrichedSymbolTable,
               enrichedDetailLevel: pus.enrichedDetailLevel,
+              semanticEnrichment: pus.semanticEnrichment,
               sourceWorkerId: pus.sourceWorkerId,
             }),
           );
@@ -1680,6 +1882,7 @@ function executeRequestPoolRpc(
     DispatchImplementation: client.DispatchImplementation,
     DispatchDocumentSymbol: client.DispatchDocumentSymbol,
     DispatchSemanticTokens: client.DispatchSemanticTokens,
+    DispatchFoldingRange: client.DispatchFoldingRange,
     DispatchCodeLens: client.DispatchCodeLens,
     DispatchDiagnostic: client.DispatchDiagnostic,
     DispatchCrossFileEnrichment: client.DispatchCrossFileEnrichment,
@@ -1847,7 +2050,37 @@ function buildCompileMessage(
   const version = p.document?.version ?? p.textDocument?.version ?? 0;
   const languageId = p.document?.languageId ?? 'apex';
   const priority = type === 'documentOpen' ? 'high' : 'high';
-  return new CompileDocument({ uri, content, languageId, version, priority });
+  const trigger =
+    type === 'documentOpen'
+      ? 'didOpen'
+      : type === 'documentChange'
+        ? 'didChange'
+        : 'didSave';
+  return new CompileDocument({
+    uri,
+    content,
+    languageId,
+    version,
+    priority,
+    sessionEpoch: p.sessionEpoch,
+    trigger,
+  });
+}
+
+/**
+ * Short-lived identity for a deferred lifecycle compilation.
+ *
+ * Versions restart after close, so URI and version alone do not identify the
+ * live source snapshot. The source content is transport data but also protects
+ * a reopened version from joining the ended session's in-flight compile.
+ */
+function lifecycleCompileKey(request: CompileDocument): string {
+  return JSON.stringify([
+    request.uri,
+    request.version,
+    request.sessionEpoch,
+    request.content,
+  ]);
 }
 
 function buildLspRequestMessage(
@@ -1972,13 +2205,21 @@ function buildLspRequestMessage(
         // worker with no document to compile and returned an empty outline on
         // cold open.
         content: getDocumentContent?.(p.textDocument.uri),
+        documentVersion: documentVersion ?? 0,
       });
     case 'semanticTokens':
       const semanticTokens = p as SemanticTokensParams;
       return new DispatchSemanticTokens({
         textDocument: { uri: semanticTokens.textDocument.uri },
         content: getDocumentContent?.(semanticTokens.textDocument.uri) ?? '',
+        documentVersion: documentVersion ?? 0,
         semanticTokenLegend: semanticTokens.semanticTokenLegend,
+      });
+    case 'foldingRange':
+      return new DispatchFoldingRange({
+        textDocument: { uri: p.textDocument.uri },
+        content: getDocumentContent?.(p.textDocument.uri) ?? '',
+        documentVersion: documentVersion ?? 0,
       });
     case 'codeLens':
       return new DispatchCodeLens({

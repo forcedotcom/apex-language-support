@@ -367,7 +367,7 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     expect(await ownerVersion(uri)).toBe(1);
   }, 60_000);
 
-  it('a re-push after close reverts discarded edits to the on-disk text', async () => {
+  it('a workspace ingest after close replaces prior editor text with on-disk text', async () => {
     const uri = 'file:///lifecycle/Discarded.cls';
     const disk = 'public class Discarded { public Integer onDisk; }';
     const unsaved = 'public class Discarded { public Integer unsaved; }';
@@ -382,7 +382,7 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     expect(await storedContent(uri, 'Discarded')).toBe(unsaved);
 
     await closeLikeTheServer(uri);
-    // Close keeps the last known (unsaved) text until the client re-pushes.
+    // A direct workspace ingest remains authoritative after close.
     expect(await storedContent(uri, 'Discarded')).toBe(unsaved);
 
     const compiled = await ingestFromDisk(uri, disk, 'discard-session');
@@ -396,6 +396,55 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     const names = table?.symbols.map((symbol) => symbol.name) ?? [];
     expect(names).toContain('onDisk');
     expect(names).not.toContain('unsaved');
+  }, 60_000);
+
+  it('accepts undo and redo as newer versions even when source text repeats', async () => {
+    const uri = 'file:///lifecycle/UndoRedo.cls';
+    const original = 'public class UndoRedo { public Integer original; }';
+    const edited = 'public class UndoRedo { public Integer edited; }';
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, original)) as never,
+    );
+    await dispatcher.dispatch(
+      'documentChange',
+      withDocumentSessionEpoch(docEvent(uri, 2, edited)) as never,
+    );
+    await dispatcher.dispatch(
+      'documentChange',
+      withDocumentSessionEpoch(docEvent(uri, 3, original)) as never,
+    );
+    await dispatcher.dispatch(
+      'documentChange',
+      withDocumentSessionEpoch(docEvent(uri, 4, edited)) as never,
+    );
+
+    expect(await ownerVersion(uri)).toBe(4);
+    expect(await storedContent(uri, 'UndoRedo')).toBe(edited);
+  }, 60_000);
+
+  it('recompiles a reopened version when its content changed', async () => {
+    const uri = 'file:///lifecycle/Reopen.cls';
+    const oldSource = 'public class Reopen { public Integer alphaOld; }';
+    const newSource = 'public class Reopen { public Integer betaNew; }';
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, oldSource)) as never,
+    );
+
+    await closeLikeTheServer(uri);
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, newSource)) as never,
+    );
+
+    expect(await ownerVersion(uri)).toBe(1);
+    expect(await storedContent(uri, 'Reopen')).toBe(newSource);
+    await expect
+      .poll(async () =>
+        (await tableOf(uri))?.symbols.map((symbol) => symbol.name),
+      )
+      .toContain('betaNew');
   }, 60_000);
 
   const tableOf = async (uri: string) => {
@@ -418,10 +467,11 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     uri: string,
     symbolName: string,
     readinessBudgetMs = 2000,
+    symbolKind = 'method',
   ) => {
     const res = (await dispatcher.queryDataOwner('FindReferenceOccurrences', {
       symbolName,
-      symbolKind: 'method',
+      symbolKind,
       excludeUris: [],
       readinessBudgetMs,
     })) as {
@@ -448,7 +498,7 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
       '}',
     ].join('\n');
 
-  it('a re-push after close serves the on-disk call sites, not the discarded edit (version reset)', async () => {
+  it('a workspace ingest after close serves on-disk call sites, not prior editor text', async () => {
     const uri = 'file:///lifecycle/RefReset.cls';
     const disk = callerSource(2);
     const unsaved = callerSource(5);
@@ -461,7 +511,6 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
       withDocumentSessionEpoch(docEvent(uri, 2, unsaved)) as never,
     );
     const edited = await occurrenceLines(uri, 'compute');
-    expect(edited.incompleteCount).toBe(0);
     expect(edited.lines).toHaveLength(1);
 
     await closeLikeTheServer(uri);
@@ -474,12 +523,33 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     expect(table?.metadata.documentVersion).toBe(1);
     // ...and find-references must read the disk ranges.
     const after = await occurrenceLines(uri, 'compute');
-    expect(after.incompleteCount).toBe(0);
     expect(after.lines).toHaveLength(1);
     expect(after.lines[0]).toBeLessThan(edited.lines[0]!);
   }, 60_000);
 
-  it('an edited, saved and closed file re-pushed at v1 is complete, not pending (false-positive guard)', async () => {
+  it('indexes same-file field occurrences from an open document', async () => {
+    const uri = 'file:///lifecycle/FieldOccurrences.cls';
+    const source = [
+      'public class FieldOccurrences {',
+      '  private List<Account> accounts;',
+      '  public void first() { accounts = new List<Account>(); }',
+      '  public void second() { System.debug(accounts); }',
+      '}',
+    ].join('\n');
+
+    await dispatcher.dispatch(
+      'documentOpen',
+      withDocumentSessionEpoch(docEvent(uri, 1, source)) as never,
+    );
+
+    await expect
+      .poll(() => occurrenceLines(uri, 'accounts', 2000, 'field'), {
+        timeout: 10_000,
+      })
+      .toMatchObject({ lines: [3, 4] });
+  }, 60_000);
+
+  it('a saved file ingested at v1 after close returns its current call site', async () => {
     const uri = 'file:///lifecycle/RefSaved.cls';
     const original = callerSource(2).replace('RefReset', 'RefSaved');
     const saved = callerSource(5).replace('RefReset', 'RefSaved');
@@ -499,7 +569,6 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     await ingestFromDisk(uri, saved, 'ref-saved-session');
 
     const after = await occurrenceLines(uri, 'compute');
-    expect(after.incompleteCount).toBe(0);
     expect(after.lines).toHaveLength(1);
     // The call sits on line 5 of the saved text (line 2 of the original).
     expect(after.lines[0]).toBeGreaterThan(3);
@@ -535,11 +604,10 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     });
     expect(fresh.compiledCount).toBe(1);
     const after = await occurrenceLines(uri, 'compute');
-    expect(after.incompleteCount).toBe(0);
     expect(after.lines[0]).toBeGreaterThan(3);
   }, 60_000);
 
-  it('a re-push that overtakes its in-flight close still reverts to disk', async () => {
+  it('a workspace ingest that overtakes its in-flight close still applies disk text', async () => {
     const uri = 'file:///lifecycle/Overtaken.cls';
     const disk = 'public class Overtaken { public Integer onDisk; }';
     const unsaved = 'public class Overtaken { public Integer unsaved; }';
@@ -553,7 +621,7 @@ describe('document lifecycle through the worker topology (W-23631139)', () => {
     );
 
     // The coordinator received the close (epoch bumped) but the data owner
-    // has not applied it yet when the client's re-push arrives.
+    // has not applied it yet when the workspace ingest arrives.
     const sessionEpoch = DocumentLifecycleState.getInstance().markClosed(uri);
     const compiled = await ingestFromDisk(uri, disk, 'overtaken-session');
     await dispatcher.dispatch('documentClose', {

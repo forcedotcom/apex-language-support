@@ -64,13 +64,13 @@ export class ApexFoldingRangeProvider {
         return [];
       }
 
-      // Check cache first
       const parseCache = getDocumentStateCache();
+      const documentText = document.getText();
       const cached = parseCache.getFoldingRangeResult(
         documentUri,
         document.version,
+        documentText,
       );
-
       if (cached) {
         logger.debug(
           () =>
@@ -82,7 +82,7 @@ export class ApexFoldingRangeProvider {
       // Create and use the folding range listener
       const listener = new ApexFoldingRangeListener();
       const settingsManager = ApexSettingsManager.getInstance();
-      const fileSize = document.getText().length;
+      const fileSize = documentText.length;
       const options = settingsManager.getCompilationOptions(
         'foldingRanges',
         fileSize,
@@ -92,7 +92,7 @@ export class ApexFoldingRangeProvider {
       const result = yield* Effect.try({
         try: () =>
           self.compilerService.compile(
-            document.getText(),
+            documentText,
             documentUri,
             listener,
             options,
@@ -144,7 +144,8 @@ export class ApexFoldingRangeProvider {
       parseCache.merge(documentUri, {
         foldingRanges: allRanges,
         documentVersion: document.version,
-        documentLength: document.getText().length,
+        documentLength: documentText.length,
+        foldingContent: documentText,
       });
 
       // Convert to LSP folding ranges

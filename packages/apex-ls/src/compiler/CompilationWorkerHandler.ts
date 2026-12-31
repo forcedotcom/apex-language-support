@@ -6,7 +6,7 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import { Effect } from 'effect';
+import { Cause, Effect } from 'effect';
 import {
   CompileApexFile,
   type CompileApexFileFailure,
@@ -14,6 +14,7 @@ import {
   InitializeCompilationWorker,
   type SerializedCompilationSymbolTable,
 } from '@salesforce/apex-lsp-shared';
+import { withExtractedTraceContext } from '@salesforce/apex-lsp-shared/observability/workerTracing';
 import {
   CompilerService,
   FullSymbolCollectorListener,
@@ -61,23 +62,30 @@ export function createCompilationWorkerHandlers(
       }),
 
     CompileApexFile: (request: CompileApexFile) =>
-      Effect.try({
-        try: (): CompileApexFileSuccess => {
+      withExtractedTraceContext(
+        request,
+        Effect.gen(function* () {
           const compileStartedAt = now();
           const table = new SymbolTable();
           const listener =
             request.detailLevel === 'full'
               ? new FullSymbolCollectorListener(table)
               : new VisibilitySymbolListener(request.detailLevel, table);
-          const compilation = compilerService.compile(
-            request.content,
-            request.uri,
-            listener,
-            {
+          const compilation = yield* Effect.sync(() =>
+            compilerService.compile(request.content, request.uri, listener, {
               collectReferences: request.collectReferences,
               resolveReferences: request.collectReferences,
               includeComments: false,
-            },
+            }),
+          ).pipe(
+            Effect.withSpan('compiler.compile', {
+              attributes: {
+                'document.uri': request.uri,
+                'document.version': request.version,
+                'compiler.detail_level': request.detailLevel,
+                'compiler.collect_references': request.collectReferences,
+              },
+            }),
           );
           const compileMs = now() - compileStartedAt;
 
@@ -96,45 +104,52 @@ export function createCompilationWorkerHandlers(
           });
 
           const serializeStartedAt = now();
-          const wireTable: SerializedCompilationSymbolTable = {
-            symbols: symbolTable.getAllSymbols(),
-            references: symbolTable.getAllReferences(),
-            hierarchicalReferences: symbolTable.getAllHierarchicalReferences(),
-            occurrenceReferences: symbolTable.getOccurrenceReferences(),
-            metadata: symbolTable.getMetadata(),
-            fileUri: symbolTable.getFileUri(),
-          };
+          const wireTable = yield* Effect.sync(
+            (): SerializedCompilationSymbolTable => ({
+              symbols: symbolTable.getAllSymbols(),
+              references: symbolTable.getAllReferences(),
+              hierarchicalReferences:
+                symbolTable.getAllHierarchicalReferences(),
+              occurrenceReferences: symbolTable.getOccurrenceReferences(),
+              metadata: symbolTable.getMetadata(),
+              fileUri: symbolTable.getFileUri(),
+            }),
+          ).pipe(
+            Effect.withSpan('compiler.serializeSymbols', {
+              attributes: {
+                'document.uri': request.uri,
+                'document.version': request.version,
+              },
+            }),
+          );
 
-          // Force the same pure-data boundary that postMessage will apply and
-          // measure its payload independently from compilation.
-          const serialized = JSON.stringify(wireTable);
-          const clonedTable = JSON.parse(
-            serialized,
-          ) as SerializedCompilationSymbolTable;
           const serializeMs = now() - serializeStartedAt;
 
-          return {
+          const result = {
             uri: request.uri,
             version: request.version,
             detailLevel: request.detailLevel,
-            symbolTable: clonedTable,
+            symbolTable: wireTable,
             parserDiagnostics: compilation.errors,
             warnings: compilation.warnings,
             metrics: {
               compileMs,
               serializeMs,
-              symbolCount: clonedTable.symbols.length,
-              referenceCount: clonedTable.references.length,
-              payloadSizeBytes: new TextEncoder().encode(serialized).byteLength,
+              symbolCount: wireTable.symbols.length,
+              referenceCount: wireTable.references.length,
             },
           };
-        },
-        catch: (error): CompileApexFileFailure => ({
-          _tag: 'CompileApexFileError',
-          uri: request.uri,
-          message: error instanceof Error ? error.message : String(error),
+          return result;
         }),
-      }),
+      ).pipe(
+        Effect.catchCause((cause) =>
+          Effect.fail({
+            _tag: 'CompileApexFileError',
+            uri: request.uri,
+            message: String(Cause.squash(cause)),
+          } satisfies CompileApexFileFailure),
+        ),
+      ),
   };
 }
 

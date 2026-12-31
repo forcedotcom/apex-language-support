@@ -72,6 +72,7 @@ export {
   runSyncWithSpan,
   runWithCapturedContext,
   captureActiveTraceContext,
+  withExtractedTraceContext,
   withTracing,
   LSP_SPAN_NAMES,
   type LspSpanAttributes,
@@ -86,7 +87,6 @@ export {
   type CommandPerformanceEvent,
   type TelemetryEvent,
 } from './observability';
-
 // Experimental protocol: Missing Artifact Resolution
 export type RequestKind =
   | 'definition'
@@ -562,6 +562,7 @@ export {
   DispatchImplementation,
   DispatchDocumentSymbol,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchCodeLens,
   DispatchDiagnostic,
   DispatchCrossFileEnrichment,
@@ -690,38 +691,6 @@ export interface QueueStateChangedParams {
  * Empty object — no payload.
  */
 export type WorkspaceIngestionCompleteParams = Record<string, never>;
-
-/**
- * Server-owned semantic lifecycle stage for an open Apex document.
- *
- * `parser-current` deliberately does not imply that semantic prerequisites
- * have completed. Clients must render it independently of workspace readiness.
- */
-export type DocumentSemanticLifecycleStage =
-  | 'compiling'
-  | 'parser-current'
-  | 'semantic-pending'
-  | 'semantically-current'
-  | 'blocked'
-  | 'stale';
-
-/** Parser-owned prerequisites that can prevent complete semantic analysis. */
-export type DocumentSemanticPrerequisite =
-  | 'symbol-table'
-  | 'symbol-enrichment'
-  | 'cross-file-resolution'
-  | 'artifact-loading'
-  | 'workspace-loading';
-
-/** Parameters for `apex/documentSemanticState` (server → client). */
-export interface DocumentSemanticStateParams {
-  readonly uri: string;
-  readonly documentVersion: number;
-  readonly lifecycleStage: DocumentSemanticLifecycleStage;
-  readonly detailLevel: 'public-api' | 'protected' | 'private' | 'full';
-  readonly currentness: 'current' | 'stale';
-  readonly unresolvedPrerequisites: readonly DocumentSemanticPrerequisite[];
-}
 
 // QueueState/GraphData protocol types — shared contract for apex/queueState
 // and apex/graphData custom LSP requests. Structurally model the canonical

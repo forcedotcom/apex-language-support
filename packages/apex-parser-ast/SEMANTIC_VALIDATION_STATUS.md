@@ -139,6 +139,35 @@ The script does not separate "Outside of Org" codes; the per-code statuses in th
 
 ### Validator Descriptions (24 Error Codes Plan)
 
+#### DuplicateSymbolValidator (TIER 1)
+
+Validates case-insensitive duplicate fields and variables in the same Apex
+scope, reporting `DUPLICATE_FIELD` or `DUPLICATE_VARIABLE` as appropriate. Each
+validation invocation builds temporary indexes from the parser-owned symbol
+table: symbols by ID, containing method or constructor by symbol ID, and
+case-insensitive variable groups keyed by the containing method or fallback
+parent scope identity and name. The containing-method index memoizes parent
+traversals, and none of these indexes survive the invocation.
+
+When validator tracing is active, its aggregate `diagnostic.duplicate_symbol.*`
+span attributes report `symbol_count`, `field_count`, `variable_count`,
+`index_ms`, `field_validation_ms`, and `variable_validation_ms`. The duration
+attributes measure aggregate phases rather than individual symbols or lookup
+operations.
+
+#### ForwardReferenceValidator (TIER 1)
+
+Validates that parser-owned variable and parameter references resolve to a
+declaration that precedes the reference. When validator tracing is active, its
+aggregate `diagnostic.forward_reference.*` span attributes report
+`reference_count`, `resolved_variable_reference_count`,
+`resolved_symbol_lookup_ms`, and `comparison_ms`. The counts and durations
+describe one validation invocation only; they do not emit per-reference
+attributes or retain lookup state. Resolved declarations are retrieved by their
+symbol ID through the parser-owned `SymbolTable.getSymbolById` identity lookup
+rather than a linear scan of all symbols. This O(1) implementation detail does
+not change forward-reference semantics or infer state from raw source text.
+
 #### TypeResolutionValidator (TIER 2)
 
 Validates type references in declarations, parameters, return types, constructor calls, casts, instanceof, and generic type arguments:
@@ -147,6 +176,84 @@ Validates type references in declarations, parameters, return types, constructor
 - **INVALID_CLASS**: Type resolves to interface or enum where a class is required (e.g., `new MyInterface()`)
 
 Contexts checked: TYPE_DECLARATION, PARAMETER_TYPE, RETURN_TYPE, CONSTRUCTOR_CALL, CAST_TYPE_REFERENCE, INSTANCEOF_TYPE_REFERENCE, GENERIC_PARAMETER_TYPE.
+
+Type lookup follows Apex's case-insensitive naming rules. Each validation
+invocation indexes same-file types and caches resolved (including unresolved)
+names by normalized name, avoiding repeated symbol-manager lookups without
+sharing resolution state between validation runs. The cache is cleared after
+artifact loading so the second validation pass observes newly available types.
+
+#### TypeVisibilityValidator (TIER 2)
+
+Validates visibility of parser-owned type references in declarations, method
+parameters, and method return types. It also reports
+`NOT_VISIBLE_MAX_VERSION` when a resolved type's `@Deprecated(removed=X)`
+annotation excludes the configured API version.
+
+When validator tracing is active, bounded aggregate
+`diagnostic.type_visibility.*` span attributes report
+`type_declaration_count`, `parameter_type_count`, `return_type_count`, and
+`resolved_type_count`, plus aggregate `type_resolution_ms`,
+`visibility_check_ms`, and `version_check_ms`. The duration attributes measure
+validation phases for one invocation; the attributes do not include type names
+or other symbol identity.
+
+#### MethodResolutionValidator (TIER 2)
+
+Validates method existence, visibility, overload ambiguity, parameter
+compatibility, and return-type compatibility for parser-owned method-call
+references. Each validation invocation keeps invocation-local caches only:
+
+- hierarchy candidates by target type identity and normalized method name;
+- visibility results by method symbol and static-call context.
+- target-type resolution promises by normalized base type, current namespace,
+  and static-call context. Both resolved and unresolved manager-derived results
+  are retained for the invocation.
+
+The visibility and target-type caches retain in-flight promises, so repeated
+calls in the same invocation share their declaring-type/access checks and type
+resolution work. None of these caches are shared across validator invocations,
+ensuring later validation observes the current symbol-manager graph. When
+validator tracing is active,
+`diagnostic.method_resolution.target_type_cache_hits` and
+`diagnostic.method_resolution.target_type_cache_misses` report target-type
+cache use for that invocation.
+
+For qualified receiver lookup, the validator reuses SymbolTable's shared,
+parser-owned lexical indexes: block scopes plus case-insensitive variable-like
+candidates (variables, parameters, fields, and properties). `SymbolTable.lookup`
+remains the first, authoritative lexical lookup; the read-only
+`getVariableLikeSymbolsByName` candidates are used only when that lookup has no
+result. The SymbolTable lazily builds these indexes from its current
+`symbolArray` and invalidates them when symbols are added. The validator retains
+only request-local memoization of containing scopes by full source position.
+Neither layer inspects raw source text or persists inferred semantic state.
+
+For method-parameter compatibility, `MethodResolutionValidator` supplies
+`SymbolTable.getTypeSymbolsByName` to the shared `isAssignable` helper through
+the optional `AssignabilityOptions.typeSymbolsByName` provider. Source and
+target subtype checks therefore use parser-owned, same-table type candidates
+instead of rescanning `allSymbols`. Callers that do not provide the optional
+provider retain the existing `allSymbols` lookup fallback. The helper does not
+cache lookup results beyond the active call.
+
+#### VariableResolutionValidator (TIER 2)
+
+Validates parser-owned variable and field references, including chained-member
+access and field lookup through a type hierarchy. When member resolution is
+needed, one validation invocation builds a read-only combined symbol snapshot
+from the current table and one `getAllSymbolsForCompletion()` fetch. Field and
+chained-member hierarchy lookups reuse that snapshot; it is not retained after
+validation. The snapshot contains parser-derived symbols only and does not infer
+semantic state from raw source text.
+
+For position-based variable, parameter, and field references,
+`findVariableInScope` first delegates to
+`SymbolTable.resolveVariableAtPosition`. That parser-owned lexical lookup
+respects the reference position and scope hierarchy. Existing method-parameter
+fallbacks remain only for parser layouts that retain parameters on a method but
+do not add parameter symbols to the enclosing scope; they do not inspect raw
+source text or synthesize semantic state.
 
 #### StaticContextValidator (TIER 2)
 
@@ -158,6 +265,17 @@ Validates static vs non-static context for method/field access and super/this:
 - **INVALID_NON_STATIC_VARIABLE_CONTEXT**: Instance field accessed from static context
 - **INVALID_SUPER_STATIC_CONTEXT**: `super` used in static method or static block
 - **INVALID_THIS_STATIC_CONTEXT**: `this` used in static method or static block
+
+Each validation invocation derives static method/block ranges once from the
+current parser-owned symbol table and indexes variable-like references by source
+line once. Method and field checks reuse those invocation-local structures
+instead of repeatedly scanning the complete symbol or reference collections.
+For a chained field receiver that cannot be resolved lexically,
+`SymbolTable.getVariableLikeSymbolsByName` supplies same-table,
+case-insensitive variable, parameter, field, and property candidates as a
+parser-owned fallback. These structures are discarded when validation completes;
+the validator neither infers semantics from raw source text nor retains
+cross-invocation state.
 
 #### InnerTypeValidator (TIER 1)
 
@@ -177,10 +295,31 @@ Validates `new TypeName()` name conflicts for inner types:
 - **NEW_NAME_CONFLICT_LOCAL**: Inner type name cannot match local variable or parameter in scope
 - **NEW_NAME_MEMBER_CONFLICT**: Inner type name cannot match field, property, or method of the type
 
+For each validation invocation, same-file constructor type lookup first uses
+`SymbolTable.getTypeSymbolsByName`; unresolved names continue through the
+cross-file `SymbolManager`. The validator derives temporary indexes from the
+current parser table for symbol ID, inner types by parent and normalized name,
+class blocks by parent, members by parent and normalized name, and local
+declarations by exact name. These indexes are discarded after the invocation;
+the validator does not infer semantic state from raw source or retain
+cross-invocation state.
+
+#### MethodCallValidator (TIER 2)
+
+Validates constructability and method-call restrictions using parser-owned
+symbols. For methods on another file's type, it queries
+`ApexSymbolManager.findMethodsInType`; the manager routes that type to its
+current parser table, whose `getMethodsForTypeByName` lookup includes methods
+declared directly on the type and in its class blocks. The validator may then
+use its current SymbolTable as a same-table fallback.
+
+Cross-file index freshness is manager-owned. The validator keeps no
+external-file method cache and does not infer methods from raw source text.
+
 #### Extended Validators (24 Error Codes Plan)
 
 - **UnknownAnnotationValidator**: INVALID_UNRESOLVED_ANNOTATION (custom annotation not found at THOROUGH tier)
-- **MethodCallValidator**: TYPE_NOT_CONSTRUCTABLE (enum, interface, primitive), SOBJECT_NOT_CONSTRUCTABLE (generic SObject)
+- **MethodCallValidator**: TYPE_NOT_CONSTRUCTABLE (enum, interface, primitive), SOBJECT_NOT_CONSTRUCTABLE (generic SObject). When validator tracing is active, aggregate `diagnostic.method_call.*` attributes report `new_expression_count`, `method_call_count`, `parse_ms`, `parse_tree_walk_ms`, `constructability_ms`, `constructability_type_lookup_ms`, `method_validation_ms`, `containing_class_lookup_ms`, `receiver_lookup_ms`, `target_class_lookup_ms`, `method_hierarchy_lookup_ms`, `method_policy_ms`, `protected_constructor_ms`, `protected_constructor_class_lookup_ms`, and `protected_constructor_policy_ms`. These measurements aggregate one validation invocation only; they do not emit per-expression or per-call attributes, or retain state.
 - **VariableResolutionValidator**: INVALID_FIELD_TYPE_LOAD, INVALID_FIELD_TYPE_STORE (void type fields)
 - **TypeVisibilityValidator**: NOT_VISIBLE_MAX_VERSION (wired: uses `@Deprecated(removed=X)` on type; reports when apiVersion >= removed). NOT_VISIBLE_MIN_VERSION (requires package metadata for "added since" - not available from @Deprecated)
 

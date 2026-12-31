@@ -69,11 +69,11 @@ export const ForwardReferenceValidator: Validator = {
       const errors: ValidationErrorInfo[] = [];
       const warnings: ValidationWarningInfo[] = [];
 
-      // Get all symbols from the table
-      const allSymbols = symbolTable.getAllSymbols();
-
       // Get all references from the symbol table
       const allReferences = symbolTable.getAllReferences();
+      let resolvedSymbolLookupMs = 0;
+      let comparisonMs = 0;
+      let resolvedVariableReferenceCount = 0;
 
       // Check each reference to ensure it comes after the declaration
       for (const reference of allReferences) {
@@ -82,11 +82,23 @@ export const ForwardReferenceValidator: Validator = {
           continue;
         }
 
+        // Forward references are variable *uses*. Other parser-classified
+        // references may happen to resolve to a variable during later
+        // enrichment, but cannot be treated as a lexical variable use. In
+        // particular, a TYPE_DECLARATION reference is parser-proven to be a
+        // type token and must not become a forward reference because it shares
+        // a case-insensitive name with its declared variable.
+        if (reference.context !== ReferenceContext.VARIABLE_USAGE) {
+          continue;
+        }
+
         // Find the declaration for this reference
         // We need to look in the reference's scope and parent scopes
+        const resolvedSymbolLookupStart = performance.now();
         const refSymbol = reference.resolvedSymbolId
-          ? allSymbols.find((s) => s.id === reference.resolvedSymbolId)
+          ? symbolTable.getSymbolById(reference.resolvedSymbolId)
           : null;
+        resolvedSymbolLookupMs += performance.now() - resolvedSymbolLookupStart;
 
         if (!refSymbol) {
           continue; // Can't validate if we don't know what symbol this references
@@ -99,8 +111,10 @@ export const ForwardReferenceValidator: Validator = {
         ) {
           continue;
         }
+        resolvedVariableReferenceCount++;
 
         // Get the declaration line for this variable (use identifierRange for precise location)
+        const comparisonStart = performance.now();
         const declarationLine = refSymbol.location.identifierRange.startLine;
 
         // Get the reference line (use identifierRange for precise location)
@@ -133,12 +147,22 @@ export const ForwardReferenceValidator: Validator = {
             });
           }
         }
+        comparisonMs += performance.now() - comparisonStart;
       }
 
       yield* Effect.logDebug(
         `ForwardReferenceValidator: checked ${allReferences.length} references, ` +
           `found ${errors.length} violations`,
       );
+      yield* Effect.annotateCurrentSpan({
+        'diagnostic.forward_reference.reference_count': allReferences.length,
+        'diagnostic.forward_reference.resolved_variable_reference_count':
+          resolvedVariableReferenceCount,
+        'diagnostic.forward_reference.resolved_symbol_lookup_ms': Math.round(
+          resolvedSymbolLookupMs,
+        ),
+        'diagnostic.forward_reference.comparison_ms': Math.round(comparisonMs),
+      });
 
       return {
         isValid: errors.length === 0,

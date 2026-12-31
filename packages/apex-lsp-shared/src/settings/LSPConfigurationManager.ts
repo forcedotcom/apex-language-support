@@ -249,7 +249,7 @@ export class LSPConfigurationManager {
    * @returns The current language server settings
    */
   public getSettings(): ApexLanguageServerSettings {
-    return JSON.parse(JSON.stringify(this.settingsManager.getSettings()));
+    return structuredClone(this.settingsManager.getSettings());
   }
 
   /**
@@ -383,6 +383,23 @@ export class LSPConfigurationManager {
           );
           if (changed) {
             this.capabilitiesManager.setMode(envSettings.serverMode);
+            hasChanges = true;
+          }
+        }
+
+        if (envSettings.symbolStateRecorderDetail !== undefined) {
+          const currentDetail =
+            this.settingsManager.getSettings().apex.environment
+              .symbolStateRecorderDetail;
+          if (currentDetail !== envSettings.symbolStateRecorderDetail) {
+            this.settingsManager.updateSettings({
+              apex: {
+                environment: {
+                  symbolStateRecorderDetail:
+                    envSettings.symbolStateRecorderDetail,
+                },
+              },
+            } as Partial<ApexLanguageServerSettings>);
             hasChanges = true;
           }
         }

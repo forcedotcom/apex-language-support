@@ -53,8 +53,6 @@ import {
   updateApexServerStatusReady,
   updateApexServerStatusStarting,
   updateApexServerStatusStopped,
-  updateApexDocumentSemanticStatus,
-  clearApexDocumentSemanticStatusState,
 } from './status-bar';
 import {
   detectEnvironment,
@@ -75,6 +73,11 @@ import {
 } from './workspaceFileSync';
 import { watchDefaultOrgChange } from './services/default-org-change-watcher';
 import { getOrgSObjectDocumentStore } from './services/org-sobject-document-store';
+import { createApexLibManager } from '@salesforce/apex-lsp-compliant-services';
+import {
+  VSCodeEditorContextAdapter,
+  VSCodeLanguageClientAdapter,
+} from './apexlib/vscode-adapters';
 
 export { detectEnvironment };
 
@@ -86,17 +89,6 @@ export interface ClientState {
   readonly apexLibResources?: readonly vscode.Disposable[];
   readonly workspaceLoadScope?: Scope.Closeable;
 }
-
-/** Whether the initialized server supports active-file semantic status updates. */
-export const isDocumentSemanticStateSupported = (): boolean => {
-  const experimental =
-    clientState?.rawClient.initializeResult?.capabilities.experimental;
-  return (
-    experimental != null &&
-    typeof experimental === 'object' &&
-    experimental.documentSemanticStateProvider?.enabled === true
-  );
-};
 
 interface StartedClientState extends ClientState {
   readonly serverMode: ServerMode;
@@ -201,6 +193,21 @@ const createEnhancedInitializationOptions = async (
   serverMode: ServerMode,
 ): Promise<ApexLanguageServerSettings> => {
   const settings = getWorkspaceSettings();
+  const recorderDetailSetting = vscode.workspace
+    .getConfiguration('apex')
+    .inspect<'off' | 'summary' | 'full'>(
+      'environment.symbolStateRecorderDetail',
+    );
+  const explicitlyConfiguredRecorderDetail =
+    recorderDetailSetting?.workspaceFolderLanguageValue ??
+    recorderDetailSetting?.workspaceLanguageValue ??
+    recorderDetailSetting?.globalLanguageValue ??
+    recorderDetailSetting?.workspaceFolderValue ??
+    recorderDetailSetting?.workspaceValue ??
+    recorderDetailSetting?.globalValue;
+  const symbolStateRecorderDetail =
+    explicitlyConfiguredRecorderDetail ??
+    (serverMode === 'development' ? 'summary' : 'off');
   return {
     apex: {
       ...settings.apex,
@@ -220,6 +227,7 @@ const createEnhancedInitializationOptions = async (
               ).toString()
             : undefined,
         spanCollectorUrl: getSpanCollectorUrl(),
+        symbolStateRecorderDetail,
       },
       resources: {
         ...settings.apex.resources,
@@ -404,19 +412,12 @@ const registerCoreHandlers = async (
     clearIngestionTimeout();
     updateApexServerStatusReady();
   });
-  core.onDocumentSemanticState((state) => {
-    updateApexDocumentSemanticStatus(state);
-  });
 };
 
 export const initializeApexLib = async (
   core: ApexClientCore,
   context: vscode.ExtensionContext,
 ): Promise<readonly vscode.Disposable[]> => {
-  const { createApexLibManager } =
-    await import('@salesforce/apex-lsp-compliant-services');
-  const { VSCodeEditorContextAdapter, VSCodeLanguageClientAdapter } =
-    await import('./apexlib/vscode-adapters');
   const editorContext = new VSCodeEditorContextAdapter(context);
   try {
     await createApexLibManager(
@@ -571,7 +572,6 @@ export const createAndStartClient = async (
   codeLensCallbacks?: CodeLensCallbackRegistry<vscode.CodeLens>,
 ): Promise<void> => {
   if (clientState) return;
-  clearApexDocumentSemanticStatusState();
   setStartingFlag(true);
   updateApexServerStatusStarting();
   try {
@@ -586,6 +586,9 @@ export const createAndStartClient = async (
           candidateState.core,
           candidateState.rawClient,
           candidateState.serverMode,
+          environment === 'desktop'
+            ? () => restartLanguageServer(context, codeLensCallbacks)
+            : undefined,
         ),
       initializeApexLib: () => initializeApexLib(candidateState.core, context),
       sendConfiguration: () =>

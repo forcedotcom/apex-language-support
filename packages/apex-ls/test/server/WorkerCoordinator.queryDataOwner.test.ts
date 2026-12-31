@@ -15,7 +15,9 @@ import {
   DataOwnerQuerySymbolByName,
   DrainDeferredReferences,
   DispatchDiagnostic,
+  DispatchDocumentSymbol,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchHover,
   DispatchImplementation,
   WorkspaceBatchCompileOnDataOwner,
@@ -88,6 +90,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       logger,
       () => 'public class LiveBuffer {}',
       () => 7,
+      () => 7,
     );
 
     await dispatcher.dispatch('hover', {
@@ -97,7 +100,49 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
 
     expect(pooled).toHaveLength(1);
     expect(pooled[0]).toBeInstanceOf(DispatchHover);
-    expect((pooled[0] as { documentVersion?: number }).documentVersion).toBe(7);
+  });
+
+  it('coalesces canonical detail promotion for one live snapshot', async () => {
+    const logger = createSpyLogger();
+    let resolveCompile: (() => void) | undefined;
+    const compileStarted = new Promise<void>((resolve) => {
+      resolveCompile = resolve;
+    });
+    const { topology, sent } = makeFakeTopology((message) => {
+      if (message instanceof CompileDocument) {
+        return compileStarted.then(() => ({ compiledCount: 1, elapsedMs: 1 }));
+      }
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      () => 'public class LiveBuffer {}',
+      () => 7,
+    );
+
+    const detail = {
+      uri: 'file:///workspace/LiveBuffer.cls',
+      content: 'public class LiveBuffer {}',
+      documentVersion: 7,
+      requiredDetailLevel: 'full' as const,
+    };
+    const first = dispatcher.queryDataOwner('EnsureSymbolDetail', detail);
+    const second = dispatcher.queryDataOwner('EnsureSymbolDetail', detail);
+    resolveCompile?.();
+    await Promise.all([first, second]);
+
+    const compiles = sent.filter(
+      (message) => message instanceof CompileDocument,
+    ) as CompileDocument[];
+    expect(compiles).toHaveLength(1);
+    expect(compiles[0]).toMatchObject({
+      uri: detail.uri,
+      content: detail.content,
+      version: detail.documentVersion,
+      detailLevel: 'full',
+      priority: 'high',
+    });
   });
 
   it.each([
@@ -110,6 +155,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       topology,
       logger,
       () => 'public class LiveBuffer {}',
+      () => 7,
     );
 
     await dispatcher.dispatch(type, {
@@ -131,6 +177,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       topology,
       logger,
       () => 'public class LiveBuffer {}',
+      () => 7,
     );
     const semanticTokenLegend = {
       tokenTypes: ['class'],
@@ -150,6 +197,168 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
     expect(
       (pooled[0] as { semanticTokenLegend?: unknown }).semanticTokenLegend,
     ).toEqual(semanticTokenLegend);
+    expect((pooled[0] as { documentVersion?: number }).documentVersion).toBe(7);
+  });
+
+  it('carries live content and version for document-symbol dispatch', async () => {
+    const logger = createSpyLogger();
+    const { topology, pooled } = makeFakeTopology();
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      () => 'public class LiveBuffer {}',
+      () => 7,
+    );
+
+    await dispatcher.dispatch('documentSymbol', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+    });
+
+    expect(pooled).toHaveLength(1);
+    expect(pooled[0]).toBeInstanceOf(DispatchDocumentSymbol);
+    expect((pooled[0] as { content?: string }).content).toBe(
+      'public class LiveBuffer {}',
+    );
+    expect((pooled[0] as { documentVersion?: number }).documentVersion).toBe(7);
+  });
+
+  it('carries live content for parser-only folding-range dispatch', async () => {
+    const logger = createSpyLogger();
+    const { topology, pooled } = makeFakeTopology();
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      () => 'public class LiveBuffer {}',
+      () => 7,
+    );
+
+    await dispatcher.dispatch('foldingRange', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+    });
+
+    expect(pooled).toHaveLength(1);
+    expect(pooled[0]).toBeInstanceOf(DispatchFoldingRange);
+    expect((pooled[0] as { content?: string }).content).toBe(
+      'public class LiveBuffer {}',
+    );
+    expect((pooled[0] as { documentVersion?: number }).documentVersion).toBe(7);
+  });
+
+  it('coalesces parser-only requests for the same live document version', async () => {
+    const logger = createSpyLogger();
+    const { topology, pooled } = makeFakeTopology();
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      () => 'public class LiveBuffer {}',
+      () => 7,
+    );
+    const legend = {
+      tokenTypes: ['class'],
+      tokenModifiers: ['declaration'],
+    };
+
+    await Promise.all([
+      dispatcher.dispatch('documentSymbol', {
+        textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      }),
+      dispatcher.dispatch('documentSymbol', {
+        textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      }),
+      dispatcher.dispatch('semanticTokens', {
+        textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+        semanticTokenLegend: legend,
+      }),
+      dispatcher.dispatch('semanticTokens', {
+        textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+        semanticTokenLegend: legend,
+      }),
+      dispatcher.dispatch('foldingRange', {
+        textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      }),
+      dispatcher.dispatch('foldingRange', {
+        textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      }),
+    ]);
+
+    expect(
+      pooled.filter((message) => message instanceof DispatchDocumentSymbol),
+    ).toHaveLength(1);
+    expect(
+      pooled.filter((message) => message instanceof DispatchSemanticTokens),
+    ).toHaveLength(1);
+    expect(
+      pooled.filter((message) => message instanceof DispatchFoldingRange),
+    ).toHaveLength(1);
+
+    await dispatcher.dispatch('documentSymbol', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+    });
+    expect(
+      pooled.filter((message) => message instanceof DispatchDocumentSymbol),
+    ).toHaveLength(1);
+  });
+
+  it('does not share semantic-token results across legends or document versions', async () => {
+    const logger = createSpyLogger();
+    const { topology, pooled } = makeFakeTopology();
+    let version = 7;
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      () => 'public class LiveBuffer {}',
+      () => version,
+    );
+
+    await dispatcher.dispatch('semanticTokens', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      semanticTokenLegend: { tokenTypes: ['class'], tokenModifiers: [] },
+    });
+    await dispatcher.dispatch('semanticTokens', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      semanticTokenLegend: { tokenTypes: ['method'], tokenModifiers: [] },
+    });
+    version = 8;
+    await dispatcher.dispatch('semanticTokens', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+      semanticTokenLegend: { tokenTypes: ['class'], tokenModifiers: [] },
+    });
+
+    expect(
+      pooled.filter((message) => message instanceof DispatchSemanticTokens),
+    ).toHaveLength(3);
+  });
+
+  it('invalidates parser-only result cache on a document change', async () => {
+    const logger = createSpyLogger();
+    const { topology, pooled } = makeFakeTopology(() => ({ accepted: true }));
+    const dispatcher = makeWorkerDispatcher(
+      topology,
+      logger,
+      () => 'public class LiveBuffer {}',
+      () => 7,
+    );
+
+    await dispatcher.dispatch('foldingRange', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+    });
+    await dispatcher.dispatch('documentChange', {
+      document: {
+        uri: 'file:///workspace/LiveBuffer.cls',
+        languageId: 'apex',
+        version: 8,
+        getText: () => 'public class LiveBuffer { void changed() {} }',
+      },
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls', version: 8 },
+      text: 'public class LiveBuffer { void changed() {} }',
+    });
+    await dispatcher.dispatch('foldingRange', {
+      textDocument: { uri: 'file:///workspace/LiveBuffer.cls' },
+    });
+
+    expect(
+      pooled.filter((message) => message instanceof DispatchFoldingRange),
+    ).toHaveLength(2);
   });
 
   it('forwards ResolveDependentUris with uri + symbolName as a typed schema instance', async () => {
@@ -203,7 +412,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
   it('invalidates diagnostics after accepted symbol write-back, but not rejected write-back', async () => {
     const logger = createSpyLogger();
     const invalidate = vi.fn();
-    const { topology } = makeFakeTopology((message) =>
+    const { topology, sent } = makeFakeTopology((message) =>
       message instanceof UpdateSymbolSubset
         ? { accepted: true, merged: 1, versionMismatch: false }
         : { entries: {} },
@@ -221,7 +430,11 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       documentVersion: 4,
       enrichedSymbolTable: {},
       enrichedDetailLevel: 'full',
+      semanticEnrichment: true,
       sourceWorkerId: 'test-worker',
+    });
+    expect(sent[0]).toMatchObject({
+      semanticEnrichment: true,
     });
     expect(invalidate).toHaveBeenCalledWith({
       uri: 'file:///workspace/Consumer.cls',
@@ -268,7 +481,7 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       invalidate,
     );
 
-    await dispatcher.dispatch('documentOpen', {
+    const result = await dispatcher.dispatch('documentOpen', {
       document: {
         uri: 'apex-org-artifact:/apex-class/remoteservice.cls',
         languageId: 'apex',
@@ -277,11 +490,231 @@ describe('WorkerCoordinator.queryDataOwner — switch coverage', () => {
       },
     });
 
-    expect(invalidate).toHaveBeenCalledWith({
-      uri: 'apex://workspace-semantic-graph',
-      documentVersion: -1,
-      reason: 'artifact-installation',
+    expect(result).toEqual({ accepted: true });
+    await vi.waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({
+        uri: 'apex://workspace-semantic-graph',
+        documentVersion: -1,
+        reason: 'artifact-installation',
+      }),
+    );
+  });
+
+  it('acknowledges lifecycle storage without waiting for the background compile', async () => {
+    const logger = createSpyLogger();
+    let releaseCompile:
+      ((result: { compiledCount: number }) => void) | undefined;
+    const compilePending = new Promise<{ compiledCount: number }>((resolve) => {
+      releaseCompile = resolve;
     });
+    const { topology, sent } = makeFakeTopology((message) => {
+      if (message instanceof DispatchDocumentOpen) return { accepted: true };
+      if (message instanceof CompileDocument) return compilePending;
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(topology, logger);
+
+    await expect(
+      dispatcher.dispatch('documentOpen', {
+        document: {
+          uri: 'file:///workspace/HugeService.cls',
+          languageId: 'apex',
+          version: 1,
+          getText: () => 'public class HugeService {}',
+        },
+      }),
+    ).resolves.toEqual({ accepted: true });
+
+    expect(
+      sent.filter((message) => message instanceof DispatchDocumentOpen),
+    ).toHaveLength(1);
+    expect(
+      sent.filter((message) => message instanceof CompileDocument),
+    ).toHaveLength(1);
+    releaseCompile?.({ compiledCount: 1 });
+  });
+
+  it('coalesces the didOpen/didChange compile during the editor startup request wave', async () => {
+    const logger = createSpyLogger();
+    let releaseCompile:
+      ((result: { compiledCount: number }) => void) | undefined;
+    const compilePending = new Promise<{ compiledCount: number }>((resolve) => {
+      releaseCompile = resolve;
+    });
+    const { topology, sent } = makeFakeTopology((message) => {
+      if (
+        message instanceof DispatchDocumentOpen ||
+        (message as { _tag?: string })._tag === 'DispatchDocumentChange'
+      ) {
+        return { accepted: true };
+      }
+      if (message instanceof CompileDocument) return compilePending;
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(topology, logger);
+    const document = {
+      uri: 'file:///workspace/HugeService.cls',
+      languageId: 'apex',
+      version: 1,
+      getText: () => 'public class HugeService {}',
+    };
+
+    await Promise.all([
+      dispatcher.dispatch('documentOpen', { document }),
+      dispatcher.dispatch('documentChange', {
+        document,
+        textDocument: { uri: document.uri, version: document.version },
+        text: document.getText(),
+      }),
+      // Mirror VS Code's immediate post-open peppering. These requests must be
+      // independently dispatched while the lifecycle compilation is pending;
+      // they must not cause another compile of this exact source/version.
+      dispatcher.dispatch('documentSymbol', {
+        textDocument: { uri: document.uri },
+      }),
+      dispatcher.dispatch('semanticTokens', {
+        textDocument: { uri: document.uri },
+        semanticTokenLegend: { tokenTypes: ['class'], tokenModifiers: [] },
+      }),
+      dispatcher.dispatch('foldingRange', {
+        textDocument: { uri: document.uri },
+      }),
+      dispatcher.dispatch('codeLens', {
+        textDocument: { uri: document.uri },
+      }),
+      dispatcher.dispatch('codeAction', {
+        textDocument: { uri: document.uri },
+        range: {
+          start: { line: 0, character: 0 },
+          end: { line: 0, character: 0 },
+        },
+        context: { diagnostics: [] },
+      }),
+      dispatcher.dispatch('diagnostics', {
+        textDocument: { uri: document.uri },
+      }),
+    ]);
+
+    expect(
+      sent.filter(
+        (message) =>
+          message instanceof DispatchDocumentOpen ||
+          (message as { _tag?: string })._tag === 'DispatchDocumentChange',
+      ),
+    ).toHaveLength(2);
+    expect(
+      sent.filter((message) => message instanceof CompileDocument),
+    ).toHaveLength(1);
+    expect(
+      sent.find((message) => message instanceof CompileDocument),
+    ).toMatchObject({ trigger: 'didOpen' });
+
+    releaseCompile?.({ compiledCount: 1 });
+  });
+
+  it('does not coalesce same-version lifecycle compiles with different content', async () => {
+    const logger = createSpyLogger();
+    const { topology, sent } = makeFakeTopology((message) => {
+      if (
+        message instanceof DispatchDocumentOpen ||
+        (message as { _tag?: string })._tag === 'DispatchDocumentChange'
+      ) {
+        return { accepted: true };
+      }
+      if (message instanceof CompileDocument) {
+        return new Promise(() => {});
+      }
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(topology, logger);
+    const uri = 'file:///workspace/HugeService.cls';
+
+    await Promise.all([
+      dispatcher.dispatch('documentOpen', {
+        document: {
+          uri,
+          languageId: 'apex',
+          version: 1,
+          getText: () => 'public class HugeService {}',
+        },
+      }),
+      dispatcher.dispatch('documentChange', {
+        document: {
+          uri,
+          languageId: 'apex',
+          version: 1,
+          getText: () => 'public class HugeService { void changed() {} }',
+        },
+      }),
+    ]);
+
+    expect(
+      sent.filter((message) => message instanceof CompileDocument),
+    ).toHaveLength(2);
+  });
+
+  it('coalesces same-version lifecycle compiles with identical content', async () => {
+    const logger = createSpyLogger();
+    const { topology, sent } = makeFakeTopology((message) => {
+      if (message instanceof DispatchDocumentOpen) return { accepted: true };
+      if ((message as { _tag?: string })._tag === 'DispatchDocumentChange') {
+        return { accepted: true };
+      }
+      if (message instanceof CompileDocument) return new Promise(() => {});
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(topology, logger);
+    const document = {
+      uri: 'file:///workspace/HugeService.cls',
+      languageId: 'apex',
+      version: 1,
+      getText: () => 'public class HugeService {}',
+    };
+
+    await Promise.all([
+      dispatcher.dispatch('documentOpen', { document }),
+      dispatcher.dispatch('documentChange', { document }),
+    ]);
+
+    expect(
+      sent.filter((message) => message instanceof CompileDocument),
+    ).toHaveLength(1);
+  });
+
+  it('allows a later identical lifecycle event to retry after a compile failure', async () => {
+    const logger = {
+      ...createSpyLogger(),
+      warn: vi.fn(),
+    } as LoggerInterface;
+    let compileAttempts = 0;
+    const { topology, sent } = makeFakeTopology((message) => {
+      if (message instanceof DispatchDocumentOpen) return { accepted: true };
+      if (message instanceof CompileDocument) {
+        compileAttempts++;
+        if (compileAttempts === 1) {
+          return Promise.reject(new Error('compiler unavailable'));
+        }
+        return { compiledCount: 1 };
+      }
+      return { entries: {} };
+    });
+    const dispatcher = makeWorkerDispatcher(topology, logger);
+    const event = {
+      document: {
+        uri: 'file:///workspace/HugeService.cls',
+        languageId: 'apex',
+        version: 1,
+        getText: () => 'public class HugeService {}',
+      },
+    };
+
+    await dispatcher.dispatch('documentOpen', event);
+    await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledTimes(1));
+    await dispatcher.dispatch('documentOpen', event);
+    await vi.waitFor(() => expect(compileAttempts).toBe(2));
+    expect(
+      sent.filter((message) => message instanceof CompileDocument),
+    ).toHaveLength(2);
   });
 
   it('invalidates the workspace after deferred references drain or shared sObject installation', async () => {

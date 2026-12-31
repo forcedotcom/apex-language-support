@@ -71,7 +71,6 @@ import {
   type WorkspaceLoadReason,
   type LspSpanAttributes,
   type GraphDataParams,
-  type DocumentSemanticStateParams,
   APEX_DEBUGGER_COMMANDS,
   APEX_LANGUAGE_SERVER_COMMANDS,
   getEvictableUriScheme,
@@ -91,6 +90,7 @@ import {
   ApexStorageManager,
   ApexStorage,
   dispatchProcessOnResolve,
+  standardLibraryPathFromApexLibUri,
   BackgroundProcessingInitializationService,
   initializeLSPQueueManager,
   LSPQueueManager,
@@ -185,6 +185,7 @@ export class LCSAdapter {
     };
   };
   private workerPlatformWebUrl: string | undefined;
+  private runtimePlatform: 'desktop' | 'web' = 'desktop';
   private clientCapabilities?: ClientCapabilities;
   private readonly dynamicNavigationRegistrations = new Map<
     string,
@@ -507,17 +508,18 @@ export class LCSAdapter {
           `Processing textDocument/didOpen for: ${open.document.uri} ` +
           `(version: ${open.document.version}, language: ${open.document.languageId})`,
       );
-      // Wrap dispatch in span - dispatchProcessOnOpenDocument now returns a promise
-      this.publishDocumentSemanticState({
-        uri: open.document.uri,
-        documentVersion: open.document.version,
-        lifecycleStage: 'compiling',
-        detailLevel: 'public-api',
-        currentness: 'current',
-        unresolvedPrerequisites: [],
-      });
-      runWithSpan(LSP_SPAN_NAMES.DOCUMENT_OPEN, () =>
-        dispatchProcessOnOpenDocument(open),
+      runWithSpan(
+        LSP_SPAN_NAMES.DOCUMENT_OPEN,
+        () => dispatchProcessOnOpenDocument(open),
+        {
+          'document.uri': open.document.uri,
+          'document.version': open.document.version,
+          'document.session_epoch':
+            DocumentLifecycleState.getInstance().currentSessionEpoch(
+              open.document.uri,
+            ),
+          'document.lifecycle_event': 'didOpen',
+        },
       ).catch(() => {
         // Fire-and-forget: swallow errors to avoid unhandled rejection
       });
@@ -526,25 +528,36 @@ export class LCSAdapter {
     this.documents.onDidChangeContent((change) => {
       // Fire-and-forget: LSP notification, no response expected
       this.logger.debug(() => `Document changed: ${change.document.uri}`);
-      // Wrap dispatch in span - dispatchProcessOnChangeDocument now returns a promise
-      this.publishDocumentSemanticState({
-        uri: change.document.uri,
-        documentVersion: change.document.version,
-        lifecycleStage: 'compiling',
-        detailLevel: 'public-api',
-        currentness: 'current',
-        unresolvedPrerequisites: [],
-      });
-      runWithSpan(LSP_SPAN_NAMES.DOCUMENT_CHANGE, () =>
-        dispatchProcessOnChangeDocument(change),
+      runWithSpan(
+        LSP_SPAN_NAMES.DOCUMENT_CHANGE,
+        () => dispatchProcessOnChangeDocument(change),
+        {
+          'document.uri': change.document.uri,
+          'document.version': change.document.version,
+          'document.session_epoch':
+            DocumentLifecycleState.getInstance().currentSessionEpoch(
+              change.document.uri,
+            ),
+          'document.lifecycle_event': 'didChange',
+        },
       ).catch(() => {
         // Fire-and-forget: swallow errors to avoid unhandled rejection
       });
     });
 
     this.documents.onDidSave((save) => {
-      runWithSpan(LSP_SPAN_NAMES.DOCUMENT_SAVE, () =>
-        dispatchProcessOnSaveDocument(save),
+      runWithSpan(
+        LSP_SPAN_NAMES.DOCUMENT_SAVE,
+        () => dispatchProcessOnSaveDocument(save),
+        {
+          'document.uri': save.document.uri,
+          'document.version': save.document.version,
+          'document.session_epoch':
+            DocumentLifecycleState.getInstance().currentSessionEpoch(
+              save.document.uri,
+            ),
+          'document.lifecycle_event': 'didSave',
+        },
       ).catch(() => {
         // Fire-and-forget: swallow errors to avoid unhandled rejection
       });
@@ -553,30 +566,29 @@ export class LCSAdapter {
     this.documents.onDidClose((close) => {
       getDiagnosticRefreshService().markDocumentClosed(close.document.uri);
       // Fire-and-forget: LSP notification, no response expected
-      runWithSpan(LSP_SPAN_NAMES.DOCUMENT_CLOSE, () =>
-        dispatchProcessOnCloseDocument(close),
+      runWithSpan(
+        LSP_SPAN_NAMES.DOCUMENT_CLOSE,
+        () => dispatchProcessOnCloseDocument(close),
+        {
+          'document.uri': close.document.uri,
+          'document.version': close.document.version,
+          'document.session_epoch':
+            DocumentLifecycleState.getInstance().currentSessionEpoch(
+              close.document.uri,
+            ),
+          'document.lifecycle_event': 'didClose',
+        },
       ).catch(() => {
         // Fire-and-forget: swallow errors to avoid unhandled rejection
       });
     });
   }
 
-  private publishDocumentSemanticState(
-    params: DocumentSemanticStateParams,
-  ): void {
-    const configuration = LSPConfigurationManager.getInstance();
-    if (
-      configuration.shouldSuppressDefaultAllow('documentSemanticStateProvider')
-    ) {
-      return;
-    }
-    this.connection.sendNotification('apex/documentSemanticState', params);
-  }
-
   private async runWithSpanAndRecord<T>(
     spanName: string,
     fn: () => Promise<T>,
     attributes?: LspSpanAttributes,
+    resultAttributes?: (result: T) => LspSpanAttributes,
   ): Promise<T> {
     const start = performance.now();
     let success = true;
@@ -587,7 +599,7 @@ export class LCSAdapter {
     // so we skip the metric entirely for cancellation.
     let cancelled = false;
     try {
-      return await runWithSpan(spanName, fn, attributes);
+      return await runWithSpan(spanName, fn, attributes, resultAttributes);
     } catch (e) {
       if (e instanceof RequestCancelledError) {
         cancelled = true;
@@ -1104,7 +1116,22 @@ export class LCSAdapter {
           getDiagnosticRefreshService().markDiagnosticRequested(uri);
           const existing = this.inFlightDiagnosticsByUri.get(uri);
           if (existing) {
-            return await existing;
+            return await this.runWithSpanAndRecord(
+              LSP_SPAN_NAMES.DIAGNOSTICS,
+              () => existing,
+              {
+                'lsp.method': 'textDocument/diagnostic',
+                'document.uri': uri,
+                'diagnostic.in_flight': 'joined',
+              },
+              (report) => ({
+                'diagnostic.report_kind': report.kind,
+                'diagnostic.item_count':
+                  report.kind === DocumentDiagnosticReportKind.Full
+                    ? report.items.length
+                    : undefined,
+              }),
+            );
           }
           const processingPromise =
             (async (): Promise<DocumentDiagnosticReport> => {
@@ -1130,7 +1157,11 @@ export class LCSAdapter {
                   {
                     'lsp.method': 'textDocument/diagnostic',
                     'document.uri': uri,
+                    'diagnostic.in_flight': 'started',
                   },
+                  (diagnostics) => ({
+                    'diagnostic.item_count': diagnostics.length,
+                  }),
                 );
                 return {
                   kind: DocumentDiagnosticReportKind.Full,
@@ -1280,6 +1311,20 @@ export class LCSAdapter {
         );
         try {
           const resourceLoaderProxy = this.resourceLoaderProxy;
+          const resourcePath = standardLibraryPathFromApexLibUri(params.uri);
+          // A virtual standard-library document is a coordinator request, so
+          // read it directly from the resource-loader worker. This avoids
+          // routing the content-provider request through generic dispatch
+          // machinery before an editor can render the target.
+          if (resourcePath) {
+            const content = resourceLoaderProxy
+              ? await resourceLoaderProxy.getFile(resourcePath)
+              : await ResourceLoader.getInstance().getFile(resourcePath);
+            if (content === undefined) {
+              throw new Error(`Document not found: ${params.uri}`);
+            }
+            return { content };
+          }
           return await this.runWithSpanAndRecord(
             LSP_SPAN_NAMES.RESOLVE_APEXLIB,
             () =>
@@ -1533,20 +1578,19 @@ export class LCSAdapter {
       this.logger.debug(
         '✅ apex/queueState handler registered (development mode)',
       );
-
-      // Register apex/graphData handler (development mode only)
-      this.connection.onRequest(
-        'apex/graphData',
-        async (params: GraphDataParams) => await this.processGraphData(params),
-      );
-      this.logger.debug(
-        '✅ apex/graphData handler registered (development mode)',
-      );
     } else {
       this.logger.debug(
-        '⚠️ Development mode endpoints not registered (production mode)',
+        '⚠️ apex/queueState handler not registered (production mode)',
       );
     }
+
+    // The extension exposes the Symbol Graph command in every server mode, so
+    // its backing request must remain available outside development mode.
+    this.connection.onRequest(
+      'apex/graphData',
+      async (params: GraphDataParams) => await this.processGraphData(params),
+    );
+    this.logger.debug('✅ apex/graphData handler registered');
 
     // Register profiling handlers (only in desktop/Node.js environment)
     this.registerProfilingHandlers();
@@ -1825,7 +1869,9 @@ export class LCSAdapter {
     // Set initial settings from client (includes serverMode from initializationOptions)
     configManager.setInitialSettings(params.initializationOptions);
 
-    // Extract telemetry metadata passed by the client
+    // Capture client runtime metadata. The browser server installs a `process`
+    // shim, so worker topology selection must use this client-declared platform
+    // rather than infer it from ambient globals.
     const envSettings = (params.initializationOptions as any)?.apex
       ?.environment;
     this.clientExtensionVersion =
@@ -1834,6 +1880,8 @@ export class LCSAdapter {
     this.clientWorkspaceFileCount = envSettings?.workspaceFileCount ?? 0;
     this.clientApexFileCount = envSettings?.apexFileCount ?? 0;
     this.workerPlatformWebUrl = envSettings?.workerPlatformWebUrl;
+    this.runtimePlatform =
+      envSettings?.runtimePlatform === 'web' ? 'web' : 'desktop';
 
     const serverModeAfter = configManager.getCapabilitiesManager().getMode();
 
@@ -2876,8 +2924,7 @@ export class LCSAdapter {
    * by the cold-read gate, long after the server is ready.)
    */
   private async startWorkerTopologyIfEnabled(): Promise<void> {
-    const isNodeJs =
-      typeof process !== 'undefined' && process.versions?.node != null;
+    const isNodeJs = this.runtimePlatform !== 'web';
 
     if (isNodeJs) {
       try {
@@ -2893,7 +2940,7 @@ export class LCSAdapter {
     const workersEnabled = isNodeJs
       ? process?.env?.APEX_WORKER_EXPERIMENT !== undefined ||
         workerSettings.experimental?.workers?.enabled === true
-      : workerSettings.experimental?.workers?.enabled === true;
+      : workerSettings.experimental?.workers?.enabled !== false;
 
     if (!workersEnabled) {
       return;
@@ -2919,13 +2966,11 @@ export class LCSAdapter {
         coordinatorModule,
         mediatorModule,
         resourceLoaderModule,
-        execArgvModule,
         workerUrlModule,
       ] = yield* Effect.all([
         Effect.promise(() => import('./WorkerCoordinator')),
         Effect.promise(() => import('./CoordinatorAssistanceMediator')),
         Effect.promise(() => import('./ResourceLoaderProxy')),
-        Effect.promise(() => import('./WorkerExecArgvBuilder')),
         Effect.promise(() => import('./WebWorkerUrlResolver')),
       ]);
 
@@ -2942,7 +2987,6 @@ export class LCSAdapter {
       } = coordinatorModule;
       const { CoordinatorAssistanceMediator } = mediatorModule;
       const { ResourceLoaderProxy } = resourceLoaderModule;
-      const { buildWorkerExecArgv } = execArgvModule;
       const { resolveWebWorkerUrl } = workerUrlModule;
 
       const { Scope } = yield* Effect.promise(() => import('effect'));
@@ -2971,8 +3015,11 @@ export class LCSAdapter {
       const serverMode = LSPConfigurationManager.getInstance()
         .getCapabilitiesManager()
         .getMode();
+      const symbolStateRecorderDetail =
+        apexSettings.environment?.symbolStateRecorderDetail ?? 'off';
 
       const mainLogLevel = apexSettings.logLevel ?? 'error';
+      const configuredHeapSizeGb = apexSettings.environment?.jsHeapSizeGB;
 
       // Span collector URL for worker tracing (desktop only, if provided by extension)
       // Fallback to environment variable for testing scenarios
@@ -3015,20 +3062,23 @@ export class LCSAdapter {
         logger: adapter.logger,
         logLevel: mainLogLevel,
         serverMode,
+        symbolStateRecorderDetail,
         spanCollectorUrl,
         dataOwnerConcurrency,
         compilationConcurrency,
         compilationPoolSize,
       };
 
-      const isNodeJs =
-        typeof process !== 'undefined' && process.versions?.node != null;
+      const isNodeJs = adapter.runtimePlatform !== 'web';
 
       let topology: any = null;
 
       const scope = Effect.runSync(Scope.make());
 
       if (isNodeJs) {
+        const { buildWorkerExecArgv } = yield* Effect.promise(
+          () => import('./WorkerExecArgvBuilder'),
+        );
         const path = yield* Effect.promise(() => import('path'));
         const fs = yield* Effect.promise(() => import('fs'));
 
@@ -3055,6 +3105,10 @@ export class LCSAdapter {
           const { execArgv, maxOldGenerationSizeMb } = buildWorkerExecArgv({
             role,
           });
+          const compilerHeapLimitMb =
+            role === 'dataOwner'
+              ? buildWorkerExecArgv({ role: 'compiler' }).maxOldGenerationSizeMb
+              : undefined;
           return makeNodeWorkerLayer(workerScript, {
             name: `apex-worker-${role}`,
             execArgv,
@@ -3068,6 +3122,11 @@ export class LCSAdapter {
               role,
               compilationPoolSize,
               compilationConcurrency,
+              spanCollectorUrl,
+              symbolStateRecorderDetail,
+              requestedHeapSizeGb: configuredHeapSizeGb,
+              resourceHeapLimitMb: maxOldGenerationSizeMb,
+              compilerHeapLimitMb,
             },
           });
         };
@@ -3086,8 +3145,8 @@ export class LCSAdapter {
         // fall back to the coordinator-local path, and references — an empty
         // stub there — returns nothing). When href is unusable as a base, use
         // the client-injected absolute worker URL, then a file:// placeholder.
-        // The browser layer factory re-wraps fetched scripts in SAME-ORIGIN
-        // blob regardless, so the sub-worker always shares the parent's origin.
+        // The browser layer factory rebases this extension asset path onto the
+        // coordinator's virtual same-origin URL before constructing workers.
         // Logic lives in `resolveWebWorkerUrl` (pure, unit-tested for the
         // blob-URL regression).
         const workerUrl = resolveWebWorkerUrl({
@@ -3101,6 +3160,8 @@ export class LCSAdapter {
           makeBrowserWorkerLayerFactory(workerUrl, {
             compilationPoolSize,
             compilationConcurrency,
+            logLevel: mainLogLevel,
+            symbolStateRecorderDetail,
             logger: adapter.logger,
           }),
         );
@@ -3122,9 +3183,8 @@ export class LCSAdapter {
       adapter.workerDispatcher = dispatcher;
 
       setBatchIngestionDispatcher(dispatcher.createBatchIngestionDispatcher());
-      // Stamp ingested entries with this coordinator's session epoch so the
-      // data owner can let a post-close re-push through while still protecting
-      // open editor buffers from disk text (W-23631139).
+      // Stamp workspace ingestion with this coordinator's session epoch so the
+      // data owner can protect open editor buffers from on-disk text.
       setBatchSessionEpochResolver((uri) =>
         DocumentLifecycleState.getInstance().currentSessionEpoch(uri),
       );
@@ -3161,8 +3221,6 @@ export class LCSAdapter {
               originUri,
             });
           },
-          publishDocumentSemanticState: (params) =>
-            adapter.publishDocumentSemanticState(params),
         }),
         adapter.logger,
         async (method, params) => dispatcher.queryDataOwner(method, params),

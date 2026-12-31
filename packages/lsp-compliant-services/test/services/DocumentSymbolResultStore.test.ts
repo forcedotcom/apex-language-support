@@ -15,29 +15,36 @@ describe('DocumentSymbolResultStore', () => {
     store = new DocumentSymbolResultStore(50, 60000);
   });
 
-  it('returns hit for same uri and version', () => {
+  it('returns hit for same uri, version, and content', () => {
     const uri = 'file:///same.cls';
     const version = 7;
     const symbols = [{ name: 'MyClass' }] as any;
 
-    store.set(uri, version, symbols);
+    store.set(uri, version, 'public class MyClass {}', symbols);
 
-    expect(store.get(uri, version)).toEqual(symbols);
+    expect(store.get(uri, version, 'public class MyClass {}')).toEqual(symbols);
   });
 
   it('returns miss for same uri with different version', () => {
     const uri = 'file:///stale.cls';
-    store.set(uri, 3, [{ name: 'Old' }] as any);
+    store.set(uri, 3, 'public class Old {}', [{ name: 'Old' }] as any);
 
-    expect(store.get(uri, 4)).toBeUndefined();
+    expect(store.get(uri, 4, 'public class Old {}')).toBeUndefined();
+  });
+
+  it('returns miss when a reopened version has different content', () => {
+    const uri = 'file:///reopened.cls';
+    store.set(uri, 1, 'public class Old {}', [{ name: 'Old' }] as any);
+
+    expect(store.get(uri, 1, 'public class New {}')).toBeUndefined();
   });
 
   it('invalidates by uri', () => {
     const uri = 'file:///invalidate.cls';
-    store.set(uri, 2, [{ name: 'X' }] as any);
+    store.set(uri, 2, 'public class X {}', [{ name: 'X' }] as any);
 
     store.invalidate(uri);
 
-    expect(store.get(uri, 2)).toBeUndefined();
+    expect(store.get(uri, 2, 'public class X {}')).toBeUndefined();
   });
 });

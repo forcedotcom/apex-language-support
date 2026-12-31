@@ -9,7 +9,7 @@ This package provides shared utilities for the Apex Language Server ecosystem, i
 - **Memory-Efficient Enums**: Type-safe, bidirectional enum replacement with Zod validation
 - **Capabilities Management**: Platform-agnostic server capabilities with mode-based optimization
 - **Settings Management**: Configuration management for language server settings
-- **Custom LSP Protocol**: Extensions for artifact resolution, workspace loading, and active-document semantic state
+- **Custom LSP Protocol**: Extensions for artifact resolution and workspace loading
 - **Type Safety**: Full TypeScript support with proper typing across all utilities
 
 ## Installation
@@ -331,6 +331,7 @@ const settings = ApexSettingsManager.getInstance();
 // Update settings (partial; merged into the current settings)
 settings.updateSettings({
   apex: {
+    environment: { symbolStateRecorderDetail: 'summary' },
     commentCollection: { enableCommentCollection: true },
     performance: { documentChangeDebounceMs: 300 },
   },
@@ -340,6 +341,12 @@ settings.updateSettings({
 const summary = generateStartupSummary(settings.getSettings(), 'development');
 console.log(summary);
 ```
+
+`environment.symbolStateRecorderDetail` controls semantic-state diagnostic
+recording: `off` disables it, `summary` retains cheap transition facts, and
+`full` also retains compact whole-table forensic state. It defaults to `off`;
+the VS Code extension uses `summary` by default when it starts a development
+server. Choose `full` only for a short, targeted capture.
 
 ### Client Capabilities Management
 
@@ -474,42 +481,6 @@ const completion: WorkspaceLoadCompleteParams = {
   success: true,
 };
 ```
-
-#### Active-Document Semantic State
-
-The server sends `apex/documentSemanticState` for an open Apex document when
-its parser-owned semantic lifecycle changes. Clients advertise
-`experimental.documentSemanticStateProvider: { enabled: true }` during
-initialization. They must consume this notification only when the server's
-initialize result confirms
-`capabilities.experimental.documentSemanticStateProvider.enabled === true`.
-
-Opening or editing a document starts a `compiling` transition for its current
-version. Saving without changing the version does not start another compile or
-emit `compiling`; clients retain the last reported state until a later server
-notification.
-
-This notification describes the current document version, not overall workspace
-ingestion readiness. Render the reported state directly; do not derive semantic
-state from document text or treat `parser-current` as semantically complete.
-
-```typescript
-import type { DocumentSemanticStateParams } from '@salesforce/apex-lsp-shared';
-
-const state: DocumentSemanticStateParams = {
-  uri: 'file:///workspace/Example.cls',
-  documentVersion: 12,
-  lifecycleStage: 'parser-current',
-  detailLevel: 'private',
-  currentness: 'current',
-  unresolvedPrerequisites: ['symbol-enrichment'],
-};
-```
-
-`lifecycleStage` is one of `compiling`, `parser-current`, `semantic-pending`,
-`semantically-current`, `blocked`, or `stale`. The payload also includes the
-available `detailLevel`, whether the state is `current` or `stale`, and the
-parser-owned prerequisites that remain unresolved.
 
 ## Examples
 

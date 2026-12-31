@@ -27,6 +27,17 @@ import { provideCoordinatorTracing } from '@salesforce/apex-lsp-shared/observabi
 import { context as otelContext } from '@opentelemetry/api';
 import { extractTraceContext } from './traceContextInjection';
 
+const singleFileWorkspaceAttributes = (
+  entries: readonly BatchEntry[],
+): Record<string, string | number | undefined> => {
+  if (entries.length !== 1) return {};
+  const [entry] = entries;
+  return {
+    'workspace.file_uri': entry.uri,
+    'workspace.file_version': entry.version,
+  };
+};
+
 /**
  * Storage for workspace batches during transfer phase
  * Batches are stored here until all batches are received, then processed together
@@ -693,6 +704,7 @@ function processViaDataOwner(
                   'workspace.chunk_total': totalChunks,
                   'workspace.file_count': chunk.length,
                   'workspace.content_chars': contentChars,
+                  ...singleFileWorkspaceAttributes(chunk),
                 },
               },
             )(
@@ -755,6 +767,7 @@ function processViaDataOwner(
                     'workspace.chunk_total': totalChunks,
                     'workspace.file_count': chunk.length,
                     'workspace.content_chars': contentChars,
+                    ...singleFileWorkspaceAttributes(chunk),
                   },
                 },
               )(

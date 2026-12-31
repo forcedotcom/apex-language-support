@@ -100,7 +100,11 @@ import {
   isAssignInsideSObjectConstructor,
 } from './ApexReferenceCollectorListener';
 import { Namespaces, Namespace } from '../../namespace/NamespaceUtils';
-import { TypeInfo, createPrimitiveType } from '../../types/typeInfo';
+import {
+  TypeInfo,
+  createPrimitiveType,
+  withTypeInfoNamespaceAccessor,
+} from '../../types/typeInfo';
 import {
   createTypeInfo,
   createCollectionTypeInfo,
@@ -285,6 +289,78 @@ export class ApexSymbolCollectorListener
   private readonly soqlFromReferenceKeys = new Set<string>();
 
   private readonly detailLevel: SymbolCollectionLevel;
+  private readonly localVariableMetrics = {
+    callbackMs: 0,
+    callbackCount: 0,
+    parentContextMs: 0,
+    typeInfoMs: 0,
+    statementDuplicateCheckMs: 0,
+    scopeDuplicateCheckMs: 0,
+    symbolCreationMs: 0,
+    symbolCreationValidationMs: 0,
+    symbolCreationConstructionMs: 0,
+    symbolCreationInitializerInferenceMs: 0,
+    initializerInferenceDirectTypeMs: 0,
+    initializerInferenceFallbackReferenceScanMs: 0,
+    initializerInferenceFallbackReferenceSnapshotMs: 0,
+    initializerInferenceFallbackChainFilterMs: 0,
+    initializerInferenceFallbackChainOverlapMs: 0,
+    initializerInferenceReferenceLinkMs: 0,
+    initializerInferenceReferenceLinkLookupMs: 0,
+    initializerInferenceReferenceLinkSelectionMs: 0,
+    symbolCreationTableInsertionMs: 0,
+    symbolCreationDeclarationReferenceMs: 0,
+    annotationResetMs: 0,
+  };
+  private readonly expressionListMetrics = {
+    callbackMs: 0,
+    callbackCount: 0,
+    callClassificationMs: 0,
+    callClassificationCount: 0,
+    activeChainFinalizationMs: 0,
+    activeChainFinalizationCount: 0,
+  };
+  private readonly chainFinalizationMetrics = {
+    callbackMs: 0,
+    callbackCount: 0,
+    thisChainMs: 0,
+    thisChainCount: 0,
+    baseLocationMs: 0,
+    rightToLeftAnalysisMs: 0,
+    finalReferenceConstructionMs: 0,
+    finalReferenceInsertionMs: 0,
+    methodParameterAttachmentMs: 0,
+    baseReferenceConstructionAndInsertionMs: 0,
+    rightToLeftNodeCount: 0,
+    rightToLeftNodeCopyMs: 0,
+    rightToLeftContextNarrowingMs: 0,
+    rightToLeftStandardLibraryCheckMs: 0,
+    rightToLeftStandardLibraryCheckCount: 0,
+    rightToLeftVariableScopeCheckMs: 0,
+    rightToLeftVariableScopeCheckCount: 0,
+  };
+  private readonly typeRefMetrics = {
+    callbackMs: 0,
+    callbackCount: 0,
+    typeNameAndLocationExtractionMs: 0,
+    contextClassificationMs: 0,
+    genericArgumentClassificationMs: 0,
+    typeDeclarationClassificationMs: 0,
+    methodReturnTypeClassificationMs: 0,
+    referenceContextDeterminationMs: 0,
+    referenceContextAncestorTraversalMs: 0,
+    referenceContextMethodResolutionMs: 0,
+    referenceContextTypeResolutionMs: 0,
+    referenceContextFallbackMethodResolutionMs: 0,
+    referenceContextFallbackTypeResolutionMs: 0,
+    currentMethodDirectLookupMs: 0,
+    currentMethodScopeFallbackLookupMs: 0,
+    classExtendsClassificationMs: 0,
+    preciseLocationConstructionMs: 0,
+    referenceConstructionMs: 0,
+    localVariableAssociationMs: 0,
+    referenceInsertionMs: 0,
+  };
 
   /**
    * Creates a new instance of the ApexSymbolCollectorListener.
@@ -302,6 +378,28 @@ export class ApexSymbolCollectorListener
     this.detailLevel = detailLevel;
     // Note: SymbolTable constructor already creates a 'file' scope as root
     // No need to call enterScope('file') again
+  }
+
+  /** Aggregate local-variable processing costs for one collector invocation. */
+  getLocalVariableMetrics(): Readonly<typeof this.localVariableMetrics> {
+    return this.localVariableMetrics;
+  }
+
+  /** Aggregate expression-list processing costs for one collector invocation. */
+  getExpressionListMetrics(): Readonly<typeof this.expressionListMetrics> {
+    return this.expressionListMetrics;
+  }
+
+  /** Aggregate chain-finalization costs for one collector invocation. */
+  getChainFinalizationMetrics(): Readonly<
+    typeof this.chainFinalizationMetrics
+  > {
+    return this.chainFinalizationMetrics;
+  }
+
+  /** Aggregate type-reference processing costs for one collector invocation. */
+  getTypeRefMetrics(): Readonly<typeof this.typeRefMetrics> {
+    return this.typeRefMetrics;
   }
 
   visitErrorNode(node: ApexErrorNode): void {
@@ -745,10 +843,12 @@ export class ApexSymbolCollectorListener
       if (isBlockSymbol(owner)) {
         if (owner.scopeType === 'class') {
           // Block's parentId points to the class/interface/enum/trigger symbol
-          const typeSymbol = this.symbolTable
-            .getAllSymbols()
-            .find((s) => s.id === owner.parentId && inTypeSymbolGroup(s));
-          if (typeSymbol) return typeSymbol as TypeSymbol;
+          const typeSymbol = owner.parentId
+            ? this.symbolTable.getSymbolById(owner.parentId)
+            : undefined;
+          if (typeSymbol && inTypeSymbolGroup(typeSymbol)) {
+            return typeSymbol as TypeSymbol;
+          }
         }
       }
     }
@@ -765,15 +865,16 @@ export class ApexSymbolCollectorListener
       if (isBlockSymbol(owner)) {
         if (owner.scopeType === 'method') {
           // Block's parentId points to the method/constructor symbol
-          const methodSymbol = this.symbolTable
-            .getAllSymbols()
-            .find(
-              (s) =>
-                s.id === owner.parentId &&
-                (s.kind === SymbolKind.Method ||
-                  s.kind === SymbolKind.Constructor),
-            );
-          if (methodSymbol) return methodSymbol as MethodSymbol;
+          const methodSymbol = owner.parentId
+            ? this.symbolTable.getSymbolById(owner.parentId)
+            : undefined;
+          if (
+            methodSymbol &&
+            (methodSymbol.kind === SymbolKind.Method ||
+              methodSymbol.kind === SymbolKind.Constructor)
+          ) {
+            return methodSymbol as MethodSymbol;
+          }
         }
       }
     }
@@ -1102,8 +1203,7 @@ export class ApexSymbolCollectorListener
 
       // Move to parent
       if (current.parentId) {
-        const allSymbols = this.symbolTable.getAllSymbols();
-        current = allSymbols.find((s) => s.id === current!.parentId) || null;
+        current = this.symbolTable.getSymbolById(current.parentId) ?? null;
       } else {
         current = null;
       }
@@ -1155,18 +1255,11 @@ export class ApexSymbolCollectorListener
 
     // Check if block symbol already exists (from StructureListener)
     // Match by location: fileUri, scopeType, startLine, startColumn
-    const existingBlock = this.symbolTable
-      .getAllSymbols()
-      .find(
-        (s) =>
-          isBlockSymbol(s) &&
-          s.scopeType === scopeType &&
-          s.fileUri === fileUri &&
-          s.location?.symbolRange &&
-          s.location.symbolRange.startLine === location.symbolRange.startLine &&
-          s.location.symbolRange.startColumn ===
-            location.symbolRange.startColumn,
-      ) as ScopeSymbol | undefined;
+    const existingBlock = this.symbolTable.getBlockByScopeTypeAndStart(
+      fileUri,
+      scopeType,
+      location,
+    );
 
     if (existingBlock) {
       // Update parentId to semantic hierarchy (StructureListener uses stack-based)
@@ -2655,8 +2748,11 @@ export class ApexSymbolCollectorListener
    * and fields (from FieldDeclarationContext).
    */
   enterVariableDeclarator(ctx: VariableDeclaratorContext): void {
+    const callbackStartedAt = performance.now();
+    let isLocalVariable = false;
     try {
       // Find the parent context (either LocalVariableDeclarationContext or FieldDeclarationContext)
+      const parentContextStartedAt = performance.now();
       let parent = ctx.parentCtx;
       let localVarDeclContext: LocalVariableDeclarationContext | null = null;
       let fieldDeclContext: FieldDeclarationContext | null = null;
@@ -2674,8 +2770,12 @@ export class ApexSymbolCollectorListener
       }
 
       // Determine if this is a local variable or a field
-      const isLocalVariable = !!localVarDeclContext;
+      isLocalVariable = !!localVarDeclContext;
       const isField = !!fieldDeclContext;
+      if (isLocalVariable) {
+        this.localVariableMetrics.parentContextMs +=
+          performance.now() - parentContextStartedAt;
+      }
 
       if (!isLocalVariable && !isField) {
         // This shouldn't happen, but if it does, skip processing
@@ -2730,6 +2830,7 @@ export class ApexSymbolCollectorListener
       }
 
       let varType: TypeInfo;
+      const typeInfoStartedAt = performance.now();
       if (typeRef) {
         varType = this.createTypeInfoFromTypeRef(typeRef, parentContext);
         if (
@@ -2744,6 +2845,10 @@ export class ApexSymbolCollectorListener
         } else {
           return;
         }
+      }
+      if (isLocalVariable) {
+        this.localVariableMetrics.typeInfoMs +=
+          performance.now() - typeInfoStartedAt;
       }
 
       const name = ctx.id()?.getText();
@@ -2765,6 +2870,7 @@ export class ApexSymbolCollectorListener
       }
 
       if (variableDeclarators) {
+        const statementDuplicateCheckStartedAt = performance.now();
         const declarators = variableDeclarators.variableDeclarator_list();
         const statementVariableNames = new Set<string>();
 
@@ -2785,20 +2891,35 @@ export class ApexSymbolCollectorListener
           this.addError(localizeTyped(code, name), ctx);
           return; // Skip processing this duplicate variable
         }
+        if (isLocalVariable) {
+          this.localVariableMetrics.statementDuplicateCheckMs +=
+            performance.now() - statementDuplicateCheckStartedAt;
+        }
       }
 
       // Check for duplicate variable declaration in the current scope (from previous statements)
       // Note: Only check for variables, not parameters. Parameter shadowing is handled by VariableShadowingValidator.
       // This prevents duplicate error reporting (listener + validator) for the same shadowing issue.
+      const scopeDuplicateCheckStartedAt = performance.now();
       const existingSymbol = this.symbolTable.findSymbolInCurrentScope(
         name,
         this.getCurrentScopeSymbol(),
       );
       if (existingSymbol && existingSymbol.kind === SymbolKind.Variable) {
+        if (this.isSameVariableDeclaration(existingSymbol, ctx)) {
+          // A prior layered pass may already have captured this exact parser
+          // declaration. Preserve that parser-owned symbol rather than treating
+          // a re-walk of the same declaration as a source duplicate.
+          return;
+        }
         // Only report if it's a true duplicate variable (not a parameter shadowing case)
         const code = ErrorCodes.DUPLICATE_VARIABLE;
         this.addError(localizeTyped(code, name), ctx);
         return; // Skip processing this duplicate variable
+      }
+      if (isLocalVariable) {
+        this.localVariableMetrics.scopeDuplicateCheckMs +=
+          performance.now() - scopeDuplicateCheckStartedAt;
       }
 
       // For fields, check if we should collect based on detail level
@@ -2817,19 +2938,35 @@ export class ApexSymbolCollectorListener
       // Process the variable declarator (this will create the symbol)
       // The assignment expression (if present) will be automatically captured
       // by the parser's tree walk through enterExpression, enterMethodCall, etc.
+      const symbolCreationStartedAt = performance.now();
       this.processVariableDeclarator(
         ctx,
         varType,
         modifiers,
         isField ? SymbolKind.Field : SymbolKind.Variable,
       );
+      if (isLocalVariable) {
+        this.localVariableMetrics.symbolCreationMs +=
+          performance.now() - symbolCreationStartedAt;
+      }
 
       // Reset annotations after processing the variable declarator
       // This ensures annotations don't leak to the next symbol declaration
+      const annotationResetStartedAt = performance.now();
       this.resetAnnotations();
+      if (isLocalVariable) {
+        this.localVariableMetrics.annotationResetMs +=
+          performance.now() - annotationResetStartedAt;
+      }
     } catch (e) {
       const errorMessage = e instanceof Error ? e.message : String(e);
       this.addError(`Error in variable declarator: ${errorMessage}`, ctx);
+    } finally {
+      if (isLocalVariable) {
+        this.localVariableMetrics.callbackMs +=
+          performance.now() - callbackStartedAt;
+        this.localVariableMetrics.callbackCount++;
+      }
     }
   }
 
@@ -3742,22 +3879,16 @@ export class ApexSymbolCollectorListener
    * Capture type references in variable declarations
    */
   enterTypeRef(ctx: TypeRefContext): void {
+    const callbackStartedAt = performance.now();
+    this.typeRefMetrics.callbackCount++;
     try {
+      const typeNameAndLocationExtractionStartedAt = performance.now();
       const typeNames = ctx.typeName_list();
       if (!typeNames || typeNames.length === 0) return;
 
       // Get the first typeName (there should only be one in most cases)
       const typeName = typeNames[0];
       if (!typeName) return;
-
-      // Check if this is a generic argument (inside a TypeList)
-      const isGenericArg = this.isGenericArgument(ctx);
-
-      // Determine if this is a type declaration (variable/field declaration) or parameter
-      const isTypeDeclaration = this.isTypeDeclarationContext(ctx);
-
-      // Check if this is a method return type context
-      const isMethodReturnType = this.isMethodReturnTypeContext(ctx);
 
       // For qualified type names (e.g., System.URL), we need to combine all type names
       let fullTypeName: string;
@@ -3812,15 +3943,42 @@ export class ApexSymbolCollectorListener
           }
         }
       }
+      this.typeRefMetrics.typeNameAndLocationExtractionMs +=
+        performance.now() - typeNameAndLocationExtractionStartedAt;
 
       if (fullTypeName && baseLocation) {
+        const contextClassificationStartedAt = performance.now();
+        const genericArgumentClassificationStartedAt = performance.now();
+        const isGenericArg = this.isGenericArgument(ctx);
+        this.typeRefMetrics.genericArgumentClassificationMs +=
+          performance.now() - genericArgumentClassificationStartedAt;
+        const typeDeclarationClassificationStartedAt = performance.now();
+        const isTypeDeclaration = this.isTypeDeclarationContext(ctx);
+        this.typeRefMetrics.typeDeclarationClassificationMs +=
+          performance.now() - typeDeclarationClassificationStartedAt;
+        const methodReturnTypeClassificationStartedAt = performance.now();
+        const isMethodReturnType = this.isMethodReturnTypeContext(ctx);
+        this.typeRefMetrics.methodReturnTypeClassificationMs +=
+          performance.now() - methodReturnTypeClassificationStartedAt;
+        const referenceContextDeterminationStartedAt = performance.now();
         const parentContext = this.determineTypeReferenceContext(ctx);
+        this.typeRefMetrics.referenceContextDeterminationMs +=
+          performance.now() - referenceContextDeterminationStartedAt;
+        const classExtendsClassificationStartedAt = performance.now();
+        const isClassExtendsTypeRef = this.isClassExtendsTypeRef(ctx);
+        this.typeRefMetrics.classExtendsClassificationMs +=
+          performance.now() - classExtendsClassificationStartedAt;
+        this.typeRefMetrics.contextClassificationMs +=
+          performance.now() - contextClassificationStartedAt;
 
         // Extract precise locations for dotted type names
+        const preciseLocationConstructionStartedAt = performance.now();
         const preciseLocations =
           typeNames.length > 1
             ? this.getPreciseLocationsForDottedType(typeNames)
             : undefined;
+        this.typeRefMetrics.preciseLocationConstructionMs +=
+          performance.now() - preciseLocationConstructionStartedAt;
 
         // Create the appropriate type reference based on context
         let baseReference: SymbolReference;
@@ -3830,32 +3988,41 @@ export class ApexSymbolCollectorListener
           return;
         } else if (isMethodReturnType) {
           // Use the new createReturnTypeReference method for method return types
+          const referenceConstructionStartedAt = performance.now();
           baseReference = SymbolReferenceFactory.createReturnTypeReference(
             fullTypeName,
             baseLocation,
             parentContext,
             preciseLocations,
           );
-        } else if (this.isClassExtendsTypeRef(ctx)) {
+          this.typeRefMetrics.referenceConstructionMs +=
+            performance.now() - referenceConstructionStartedAt;
+        } else if (isClassExtendsTypeRef) {
           // A class's `extends` superclass is a single typeRef directly under
           // ClassDeclarationContext (the `implements` list and interface
           // `extends` list go through enterTypeList instead). Tag it INHERITANCE
           // so the resolver emits a subclass → superclass edge that
           // findReferencesTo(superclass) returns — enabling go-to-implementation
           // to find subclasses in unopened files.
+          const referenceConstructionStartedAt = performance.now();
           baseReference = SymbolReferenceFactory.createInheritanceReference(
             fullTypeName,
             baseLocation,
             parentContext,
             preciseLocations,
           );
+          this.typeRefMetrics.referenceConstructionMs +=
+            performance.now() - referenceConstructionStartedAt;
         } else if (isTypeDeclaration) {
+          const referenceConstructionStartedAt = performance.now();
           baseReference = SymbolReferenceFactory.createTypeDeclarationReference(
             fullTypeName,
             baseLocation,
             parentContext,
             preciseLocations,
           );
+          this.typeRefMetrics.referenceConstructionMs +=
+            performance.now() - referenceConstructionStartedAt;
 
           // If this TypeRef is a child of a localVariableDeclaration, store the reference
           // keyed by the parent localVariableDeclaration context
@@ -3865,19 +4032,28 @@ export class ApexSymbolCollectorListener
             parent &&
             parent.constructor.name === 'LocalVariableDeclarationContext'
           ) {
+            const localVariableAssociationStartedAt = performance.now();
             this.localVarDeclToTypeRefMap.set(parent, baseReference);
+            this.typeRefMetrics.localVariableAssociationMs +=
+              performance.now() - localVariableAssociationStartedAt;
           }
         } else {
           // For other cases, use PARAMETER_TYPE
+          const referenceConstructionStartedAt = performance.now();
           baseReference = SymbolReferenceFactory.createParameterTypeReference(
             fullTypeName,
             baseLocation,
             parentContext,
             preciseLocations,
           );
+          this.typeRefMetrics.referenceConstructionMs +=
+            performance.now() - referenceConstructionStartedAt;
         }
 
+        const referenceInsertionStartedAt = performance.now();
         this.symbolTable.addTypeReference(baseReference);
+        this.typeRefMetrics.referenceInsertionMs +=
+          performance.now() - referenceInsertionStartedAt;
       }
 
       // Generic type arguments are now handled by enterTypeArguments method
@@ -3886,6 +4062,8 @@ export class ApexSymbolCollectorListener
       this.logger.warn(
         () => `Error capturing type declaration reference: ${error}`,
       );
+    } finally {
+      this.typeRefMetrics.callbackMs += performance.now() - callbackStartedAt;
     }
   }
 
@@ -5386,19 +5564,29 @@ export class ApexSymbolCollectorListener
    * ExpressionListContext but are not method/constructor calls.
    */
   enterExpressionList(ctx: ExpressionListContext): void {
+    const callbackStartedAt = performance.now();
     // If we're entering a method/constructor call's parameter list and there's an active chain scope,
     // we need to finalize it before processing parameters. This ensures that chains in parameters
     // (like URL.getOrgDomainUrl().toExternalForm()) start fresh and don't get merged with the
     // parent method call's chain (like request.setHeader).
-    if (
-      this.isInMethodOrConstructorCall(ctx) &&
-      this.chainExpressionScope?.isActive
-    ) {
+    const callClassificationStartedAt = performance.now();
+    const isMethodOrConstructorCall = this.isInMethodOrConstructorCall(ctx);
+    this.expressionListMetrics.callClassificationMs +=
+      performance.now() - callClassificationStartedAt;
+    this.expressionListMetrics.callClassificationCount++;
+    if (isMethodOrConstructorCall && this.chainExpressionScope?.isActive) {
       // Finalize the current chain scope (e.g., request.setHeader)
+      const activeChainFinalizationStartedAt = performance.now();
       this.finalizeChainScope(this.chainExpressionScope);
+      this.expressionListMetrics.activeChainFinalizationMs +=
+        performance.now() - activeChainFinalizationStartedAt;
+      this.expressionListMetrics.activeChainFinalizationCount++;
       // Clear the scope so parameters start with a clean slate
       this.chainExpressionScope = null;
     }
+    this.expressionListMetrics.callbackMs +=
+      performance.now() - callbackStartedAt;
+    this.expressionListMetrics.callbackCount++;
   }
 
   /**
@@ -5567,12 +5755,17 @@ export class ApexSymbolCollectorListener
       }
 
       // Validate identifier
+      const validationStartedAt = performance.now();
       const validationResult = IdentifierValidator.validateIdentifier(
         name,
         kind,
         false, // Variables are never top-level
         this.createValidationScope(),
       );
+      if (kind === SymbolKind.Variable) {
+        this.localVariableMetrics.symbolCreationValidationMs +=
+          performance.now() - validationStartedAt;
+      }
 
       if (!validationResult.isValid) {
         validationResult.errors.forEach((error) => {
@@ -5582,6 +5775,7 @@ export class ApexSymbolCollectorListener
         });
       }
 
+      const constructionStartedAt = performance.now();
       const variableSymbol = this.createVariableSymbol(
         ctx,
         modifiers,
@@ -5589,20 +5783,38 @@ export class ApexSymbolCollectorListener
         kind,
         type,
       );
+      if (kind === SymbolKind.Variable) {
+        this.localVariableMetrics.symbolCreationConstructionMs +=
+          performance.now() - constructionStartedAt;
+      }
 
       // Extract initializer type and value if present
+      const initializerInferenceStartedAt = performance.now();
       const expression = ctx.expression();
       if (expression) {
-        const initializerType = this.extractInitializerType(expression);
+        const initializerType = this.extractInitializerType(
+          expression,
+          kind === SymbolKind.Variable,
+        );
         if (initializerType) {
           variableSymbol.initializerType = initializerType;
         }
       }
+      if (kind === SymbolKind.Variable) {
+        this.localVariableMetrics.symbolCreationInitializerInferenceMs +=
+          performance.now() - initializerInferenceStartedAt;
+      }
 
       variableSymbol._detailLevel = this.detailLevel;
+      const tableInsertionStartedAt = performance.now();
       this.symbolTable.addSymbol(variableSymbol, this.getCurrentScopeSymbol());
+      if (kind === SymbolKind.Variable) {
+        this.localVariableMetrics.symbolCreationTableInsertionMs +=
+          performance.now() - tableInsertionStartedAt;
+      }
 
       // Create VARIABLE_DECLARATION reference for the variable/field declaration
+      const declarationReferenceStartedAt = performance.now();
       const identifierLocation = this.getIdentifierLocation(ctx);
       const parentContext = this.getCurrentScopeSymbol()?.name;
       const variableDeclarationRef =
@@ -5612,10 +5824,26 @@ export class ApexSymbolCollectorListener
           parentContext,
         );
       this.symbolTable.addTypeReference(variableDeclarationRef);
+      if (kind === SymbolKind.Variable) {
+        this.localVariableMetrics.symbolCreationDeclarationReferenceMs +=
+          performance.now() - declarationReferenceStartedAt;
+      }
     } catch (e) {
       const errorMessage = e instanceof Error ? e.message : String(e);
       this.addError(`Error in variable: ${errorMessage}`, ctx);
     }
+  }
+
+  /** Whether an existing local came from this exact parser declaration. */
+  private isSameVariableDeclaration(
+    symbol: ApexSymbol,
+    ctx: VariableDeclaratorContext,
+  ): boolean {
+    const range = symbol.location.symbolRange;
+    return (
+      range.startLine === ctx.start.line &&
+      range.startColumn === ctx.start.column
+    );
   }
 
   /**
@@ -5623,8 +5851,12 @@ export class ApexSymbolCollectorListener
    * @param ctx The expression context from VariableDeclaratorContext
    * @returns TypeInfo if type can be determined, null otherwise
    */
-  private extractInitializerType(ctx: ParserRuleContext): TypeInfo | null {
+  private extractInitializerType(
+    ctx: ParserRuleContext,
+    collectMetrics = false,
+  ): TypeInfo | null {
     try {
+      const directTypeStartedAt = performance.now();
       const location = this.getLocation(ctx);
       let typeInfo: TypeInfo | null = null;
       let expectedContext: ReferenceContext | null = null;
@@ -5662,26 +5894,36 @@ export class ApexSymbolCollectorListener
         );
         expectedContext = ReferenceContext.METHOD_CALL;
       }
+      if (collectMetrics) {
+        this.localVariableMetrics.initializerInferenceDirectTypeMs +=
+          performance.now() - directTypeStartedAt;
+      }
 
       // For other expression types, we can't determine the type during parsing
       // Mark as needing resolution for TIER 2 validation
       // BUT: Still try to link to a SymbolReference if one exists in the symbol table
       if (!typeInfo) {
-        const fallbackTypeInfo: TypeInfo = {
-          name: 'Object',
-          isArray: false,
-          isCollection: false,
-          isPrimitive: false,
-          originalTypeString: 'Object',
-          needsNamespaceResolution: true,
-          getNamespace: () => null,
-        };
-
-        const allRefs = this.symbolTable.getAllReferences();
-        let methodOrFieldRef: SymbolReference | undefined;
-        const chainedRefsByPosition = allRefs.filter((ref) =>
-          isChainedSymbolReference(ref),
+        const fallbackReferenceScanStartedAt = performance.now();
+        const fallbackTypeInfo: TypeInfo = withTypeInfoNamespaceAccessor(
+          {
+            name: 'Object',
+            isArray: false,
+            isCollection: false,
+            isPrimitive: false,
+            originalTypeString: 'Object',
+            needsNamespaceResolution: true,
+          },
+          () => null,
         );
+
+        const chainedReferenceLookupStartedAt = performance.now();
+        const chainedRefsByPosition = this.symbolTable.getChainedReferences();
+        if (collectMetrics) {
+          this.localVariableMetrics.initializerInferenceFallbackReferenceSnapshotMs +=
+            performance.now() - chainedReferenceLookupStartedAt;
+        }
+        let methodOrFieldRef: SymbolReference | undefined;
+        const chainOverlapStartedAt = performance.now();
         for (const ref of chainedRefsByPosition) {
           // Check if this chained reference overlaps with the expression
           const refStartLine = ref.location.identifierRange.startLine;
@@ -5718,6 +5960,14 @@ export class ApexSymbolCollectorListener
             }
           }
         }
+        if (collectMetrics) {
+          this.localVariableMetrics.initializerInferenceFallbackChainOverlapMs +=
+            performance.now() - chainOverlapStartedAt;
+        }
+        if (collectMetrics) {
+          this.localVariableMetrics.initializerInferenceFallbackReferenceScanMs +=
+            performance.now() - fallbackReferenceScanStartedAt;
+        }
 
         if (methodOrFieldRef) {
           // Link to this reference
@@ -5735,11 +5985,17 @@ export class ApexSymbolCollectorListener
       // Primitives and built-ins don't need references, EXCEPT for LITERAL context
       if (expectedContext && expectedContext === ReferenceContext.LITERAL) {
         // Always link literals to their SymbolReference
+        const referenceLinkStartedAt = performance.now();
         this.linkInitializerTypeToReference(
           typeInfo,
           location,
           expectedContext,
+          collectMetrics,
         );
+        if (collectMetrics) {
+          this.localVariableMetrics.initializerInferenceReferenceLinkMs +=
+            performance.now() - referenceLinkStartedAt;
+        }
       } else if (
         expectedContext &&
         !typeInfo.isPrimitive &&
@@ -5747,11 +6003,17 @@ export class ApexSymbolCollectorListener
         typeInfo.name !== 'null'
       ) {
         // For non-literals, skip primitives/built-ins
+        const referenceLinkStartedAt = performance.now();
         this.linkInitializerTypeToReference(
           typeInfo,
           location,
           expectedContext,
+          collectMetrics,
         );
+        if (collectMetrics) {
+          this.localVariableMetrics.initializerInferenceReferenceLinkMs +=
+            performance.now() - referenceLinkStartedAt;
+        }
       }
 
       return typeInfo;
@@ -5772,30 +6034,30 @@ export class ApexSymbolCollectorListener
     typeInfo: TypeInfo,
     location: SymbolLocation,
     expectedContext: ReferenceContext,
+    collectMetrics = false,
   ): void {
     try {
       // Find existing reference at this location
       // References are created by captureConstructorCallReference() or ApexReferenceCollectorListener
-      const refs = this.symbolTable.getReferencesAtPosition({
-        line: location.identifierRange.startLine,
-        character: location.identifierRange.startColumn,
-      });
-
-      if (refs.length === 0) {
-        // Reference might not exist yet (shouldn't happen for constructor calls)
-        // Log debug but continue - reference may be created later
-        this.logger.debug(
-          () =>
-            'No reference found for initializer expression at ' +
-            `${location.identifierRange.startLine}:${location.identifierRange.startColumn}`,
-        );
-        return;
+      const referenceLookupStartedAt = performance.now();
+      const refs = this.symbolTable.getReferencesStartingAtPosition(
+        location.identifierRange.startLine,
+        location.identifierRange.startColumn,
+      );
+      if (collectMetrics) {
+        this.localVariableMetrics.initializerInferenceReferenceLinkLookupMs +=
+          performance.now() - referenceLookupStartedAt;
       }
 
       // Position and parser-assigned reference context are the provenance for
       // this link. Type/display strings are deliberately not reparsed to guess
       // a reference name.
+      const referenceSelectionStartedAt = performance.now();
       const matchingRef = refs.find((ref) => ref.context === expectedContext);
+      if (collectMetrics) {
+        this.localVariableMetrics.initializerInferenceReferenceLinkSelectionMs +=
+          performance.now() - referenceSelectionStartedAt;
+      }
 
       if (matchingRef) {
         // Generate the reference ID using same format as declared types
@@ -5809,6 +6071,24 @@ export class ApexSymbolCollectorListener
             `[linkInitializerTypeToReference] Linked type "${typeInfo.name}" to reference ID: ${refId}`,
         );
       } else {
+        // Exact identifier starts are the normal parser-owned path. Retain the
+        // established range query as a compatibility fallback for references
+        // whose outer parser range contains the expression start.
+        const fallbackRefs = this.symbolTable.getReferencesAtPosition({
+          line: location.identifierRange.startLine,
+          character: location.identifierRange.startColumn,
+        });
+        const fallbackMatch = fallbackRefs.find(
+          (ref) => ref.context === expectedContext,
+        );
+        if (fallbackMatch) {
+          const refId =
+            `${this.currentFilePath}:${fallbackMatch.location.identifierRange.startLine}:` +
+            `${fallbackMatch.location.identifierRange.startColumn}:${fallbackMatch.name}:` +
+            `${ReferenceContext[fallbackMatch.context]}`;
+          typeInfo.typeReferenceId = refId;
+          return;
+        }
         this.logger.info(
           () =>
             `[linkInitializerTypeToReference-FAIL] No matching reference for type "${typeInfo.name}" ` +
@@ -5959,15 +6239,17 @@ export class ApexSymbolCollectorListener
       return typeInfo;
     }
     if (ctx.NULL()) {
-      return {
-        name: 'null',
-        isArray: false,
-        isCollection: false,
-        isPrimitive: true,
-        isBuiltIn: true,
-        originalTypeString: 'null',
-        getNamespace: () => null,
-      };
+      return withTypeInfoNamespaceAccessor(
+        {
+          name: 'null',
+          isArray: false,
+          isCollection: false,
+          isPrimitive: true,
+          isBuiltIn: true,
+          originalTypeString: 'null',
+        },
+        () => null,
+      );
     }
 
     return createTypeInfo('Object');
@@ -5999,15 +6281,17 @@ export class ApexSymbolCollectorListener
     }
 
     // Variable not found - mark as needing resolution
-    return {
-      name: 'Object',
-      isArray: false,
-      isCollection: false,
-      isPrimitive: false,
-      originalTypeString: varName,
-      needsNamespaceResolution: true,
-      getNamespace: () => null,
-    };
+    return withTypeInfoNamespaceAccessor(
+      {
+        name: 'Object',
+        isArray: false,
+        isCollection: false,
+        isPrimitive: false,
+        originalTypeString: varName,
+        needsNamespaceResolution: true,
+      },
+      () => null,
+    );
   }
 
   /**
@@ -6049,15 +6333,17 @@ export class ApexSymbolCollectorListener
     }
 
     // Method not found - mark as needing resolution
-    return {
-      name: 'Object',
-      isArray: false,
-      isCollection: false,
-      isPrimitive: false,
-      originalTypeString: methodName,
-      needsNamespaceResolution: true,
-      getNamespace: () => null,
-    };
+    return withTypeInfoNamespaceAccessor(
+      {
+        name: 'Object',
+        isArray: false,
+        isCollection: false,
+        isPrimitive: false,
+        originalTypeString: methodName,
+        needsNamespaceResolution: true,
+      },
+      () => null,
+    );
   }
 
   /**
@@ -6415,10 +6701,10 @@ export class ApexSymbolCollectorListener
     // If parent is a block, find the class symbol it belongs to
     if (isBlockSymbol(parent) && parent.scopeType === 'class') {
       // Block's parentId points to the class symbol
-      const classSymbol = this.symbolTable
-        .getAllSymbols()
-        .find((s) => s.id === parent.parentId && inTypeSymbolGroup(s));
-      return classSymbol !== null && classSymbol !== undefined;
+      const classSymbol = parent.parentId
+        ? this.symbolTable.getSymbolById(parent.parentId)
+        : undefined;
+      return classSymbol !== undefined && inTypeSymbolGroup(classSymbol);
     }
 
     // If parent is directly a class symbol
@@ -6752,41 +7038,55 @@ export class ApexSymbolCollectorListener
    * Get the name of the current method being processed
    * Traverses the scope hierarchy to find the parent method symbol
    */
-  private getCurrentMethodName(): string | undefined {
+  private getCurrentMethodName(
+    metrics?: Pick<
+      typeof this.typeRefMetrics,
+      'currentMethodDirectLookupMs' | 'currentMethodScopeFallbackLookupMs'
+    >,
+  ): string | undefined {
     // First, try to get the current method symbol directly
+    const directLookupStartedAt = performance.now();
     const currentMethod = this.getCurrentMethod();
+    if (metrics) {
+      metrics.currentMethodDirectLookupMs +=
+        performance.now() - directLookupStartedAt;
+    }
     if (currentMethod) {
       return currentMethod.name;
     }
 
     // Fallback: traverse the scope hierarchy to find a method symbol
     let currentScope: ScopeSymbol | null = this.getCurrentScopeSymbol();
-
-    while (currentScope) {
-      // Check if this scope's parentId points to a method symbol
-      if (currentScope.parentId) {
-        const parent = this.symbolTable
-          .getAllSymbols()
-          .find((s) => s.id === currentScope!.parentId);
-        if (
-          parent &&
-          (parent.kind === SymbolKind.Method ||
-            parent.kind === SymbolKind.Constructor)
-        ) {
-          return parent.name;
-        }
-        // If parent is a block, continue traversing
-        if (parent && parent.kind === SymbolKind.Block) {
-          currentScope = parent as ScopeSymbol;
+    const scopeFallbackLookupStartedAt = performance.now();
+    try {
+      while (currentScope) {
+        // Check if this scope's parentId points to a method symbol
+        if (currentScope.parentId) {
+          const parent = this.symbolTable.getSymbolById(currentScope.parentId);
+          if (
+            parent &&
+            (parent.kind === SymbolKind.Method ||
+              parent.kind === SymbolKind.Constructor)
+          ) {
+            return parent.name;
+          }
+          // If parent is a block, continue traversing
+          if (parent && parent.kind === SymbolKind.Block) {
+            currentScope = parent as ScopeSymbol;
+          } else {
+            currentScope = null;
+          }
         } else {
           currentScope = null;
         }
-      } else {
-        currentScope = null;
+      }
+      return undefined;
+    } finally {
+      if (metrics) {
+        metrics.currentMethodScopeFallbackLookupMs +=
+          performance.now() - scopeFallbackLookupStartedAt;
       }
     }
-
-    return undefined;
   }
 
   /**
@@ -6921,24 +7221,13 @@ export class ApexSymbolCollectorListener
     expectedContextType?: ReferenceContext,
   ): boolean {
     if (!context) return false;
-
-    // Get all references from the symbol table and check for exact location matches
-    const allReferences = this.symbolTable.getAllReferences();
-
-    return allReferences.some(
-      (ref) =>
-        ref.name === typeName &&
+    return this.symbolTable.hasReferenceAtIdentifierRange(
+      typeName,
+      location.identifierRange,
+      (reference) =>
         (expectedContextType === undefined ||
-          ref.context === expectedContextType) &&
-        ref.parentContext === context &&
-        ref.location.identifierRange.startLine ===
-          location.identifierRange.startLine &&
-        ref.location.identifierRange.startColumn ===
-          location.identifierRange.startColumn &&
-        ref.location.identifierRange.endLine ===
-          location.identifierRange.endLine &&
-        ref.location.identifierRange.endColumn ===
-          location.identifierRange.endColumn,
+          reference.context === expectedContextType) &&
+        reference.parentContext === context,
     );
   }
 
@@ -6954,14 +7243,27 @@ export class ApexSymbolCollectorListener
     let current = ctx.parentCtx;
 
     while (current) {
+      const ancestorTraversalStartedAt = performance.now();
       // Check for method-related contexts
-      if (isMethodRelatedContext(current)) {
-        return this.getCurrentMethodName();
-      }
+      const isMethodRelated = isMethodRelatedContext(current);
 
       // Check for field/property contexts
-      if (isFieldOrPropertyContext(current)) {
-        return this.getCurrentType()?.name;
+      const isFieldOrProperty = isFieldOrPropertyContext(current);
+      this.typeRefMetrics.referenceContextAncestorTraversalMs +=
+        performance.now() - ancestorTraversalStartedAt;
+      if (isMethodRelated) {
+        const methodResolutionStartedAt = performance.now();
+        const methodName = this.getCurrentMethodName(this.typeRefMetrics);
+        this.typeRefMetrics.referenceContextMethodResolutionMs +=
+          performance.now() - methodResolutionStartedAt;
+        return methodName;
+      }
+      if (isFieldOrProperty) {
+        const typeResolutionStartedAt = performance.now();
+        const typeName = this.getCurrentType()?.name;
+        this.typeRefMetrics.referenceContextTypeResolutionMs +=
+          performance.now() - typeResolutionStartedAt;
+        return typeName;
       }
 
       // Move up to parent
@@ -6969,7 +7271,16 @@ export class ApexSymbolCollectorListener
     }
 
     // Fallback to current method or type context
-    return this.getCurrentMethodName() || this.getCurrentType()?.name;
+    const fallbackMethodResolutionStartedAt = performance.now();
+    const methodName = this.getCurrentMethodName(this.typeRefMetrics);
+    this.typeRefMetrics.referenceContextFallbackMethodResolutionMs +=
+      performance.now() - fallbackMethodResolutionStartedAt;
+    if (methodName) return methodName;
+    const fallbackTypeResolutionStartedAt = performance.now();
+    const typeName = this.getCurrentType()?.name;
+    this.typeRefMetrics.referenceContextFallbackTypeResolutionMs +=
+      performance.now() - fallbackTypeResolutionStartedAt;
+    return typeName;
   }
 
   /**
@@ -7082,9 +7393,10 @@ export class ApexSymbolCollectorListener
     if (!currentScope) {
       return false;
     }
-    return this.symbolTable
-      .getSymbolsInScope(currentScope.id)
-      .some((symbol: ApexSymbol) => symbol.name === variableName);
+    return this.symbolTable.hasExactSymbolInScope(
+      currentScope.id,
+      variableName,
+    );
   }
 
   /**
@@ -7939,19 +8251,25 @@ export class ApexSymbolCollectorListener
       const nextNode = i < chainNodes.length - 1 ? analyzedNodes[0] : null;
 
       // Apply narrowing rules based on the next node
+      const contextNarrowingStartedAt = performance.now();
       const narrowedContext = this.narrowContextBasedOnNextNode(
         currentNode,
         nextNode,
-        i === 0, // isBaseNode
       );
+      this.chainFinalizationMetrics.rightToLeftContextNarrowingMs +=
+        performance.now() - contextNarrowingStartedAt;
 
       // Create new node with narrowed context
+      const nodeCopyStartedAt = performance.now();
       const narrowedNode: SymbolReference = {
         ...currentNode,
         context: narrowedContext,
       };
 
       analyzedNodes.unshift(narrowedNode);
+      this.chainFinalizationMetrics.rightToLeftNodeCopyMs +=
+        performance.now() - nodeCopyStartedAt;
+      this.chainFinalizationMetrics.rightToLeftNodeCount++;
     }
 
     return analyzedNodes;
@@ -7963,63 +8281,36 @@ export class ApexSymbolCollectorListener
   private narrowContextBasedOnNextNode(
     currentNode: SymbolReference,
     nextNode: SymbolReference | null,
-    isBaseNode: boolean,
   ): ReferenceContext {
-    // If this is the rightmost node (method call), it's already well-defined
-    if (nextNode === null) {
-      return currentNode.context; // Keep existing context
-    }
+    // If this is the rightmost node (method call), it's already well-defined.
+    if (nextNode === null) return currentNode.context;
 
-    // Special case: If current node is a standard library class name, treat it as CLASS_REFERENCE
-    if (this.isStandardLibraryClassName(currentNode.name)) {
-      return ReferenceContext.CLASS_REFERENCE;
-    }
+    // Special case: If current node is a standard library class name, treat it as CLASS_REFERENCE.
+    const standardLibraryCheckStartedAt = performance.now();
+    const isStandardLibraryClass = this.isStandardLibraryClassName(
+      currentNode.name,
+    );
+    this.chainFinalizationMetrics.rightToLeftStandardLibraryCheckMs +=
+      performance.now() - standardLibraryCheckStartedAt;
+    this.chainFinalizationMetrics.rightToLeftStandardLibraryCheckCount++;
+    if (isStandardLibraryClass) return ReferenceContext.CLASS_REFERENCE;
 
-    // Special case: If current node is a variable in scope, treat it as CLASS_REFERENCE
-    // This handles cases like "acc.Name" where "acc" is a variable
-    if (this.isVariableInScope(currentNode.name)) {
-      return ReferenceContext.CLASS_REFERENCE;
-    }
+    // Special case: If current node is a variable in scope, treat it as CLASS_REFERENCE.
+    // This handles cases like "acc.Name" where "acc" is a variable.
+    const variableScopeCheckStartedAt = performance.now();
+    const isVariable = this.isVariableInScope(currentNode.name);
+    this.chainFinalizationMetrics.rightToLeftVariableScopeCheckMs +=
+      performance.now() - variableScopeCheckStartedAt;
+    this.chainFinalizationMetrics.rightToLeftVariableScopeCheckCount++;
+    if (isVariable) return ReferenceContext.CLASS_REFERENCE;
 
-    // If current node is already a METHOD_CALL, preserve it
-    // This is needed because the right-to-left analysis might try to narrow it
+    // If current node is already a METHOD_CALL, preserve it.
     if (currentNode.context === ReferenceContext.METHOD_CALL) {
       return ReferenceContext.METHOD_CALL;
     }
 
-    // Apply narrowing rules based on the next node's context
-    switch (nextNode.context) {
-      case ReferenceContext.METHOD_CALL:
-        // If next node is a method call, current node must be:
-        // - Class (for static methods)
-        // - Instance (for instance methods)
-        // - Namespace (for namespace.method calls)
-        if (isBaseNode) {
-          // Base node could be class, namespace, or instance
-          return ReferenceContext.CHAIN_STEP; // Mark as ambiguous
-        } else {
-          // Non-base nodes are more likely to be classes or namespaces
-          return ReferenceContext.CHAIN_STEP;
-        }
-
-      case ReferenceContext.FIELD_ACCESS:
-        // If next node is field access, current node must be:
-        // - Class (for static fields)
-        // - Instance (for instance fields)
-        if (isBaseNode) {
-          return ReferenceContext.CHAIN_STEP;
-        } else {
-          return ReferenceContext.CHAIN_STEP;
-        }
-
-      case ReferenceContext.CHAIN_STEP:
-        // If next node is also ambiguous, current node remains ambiguous
-        return ReferenceContext.CHAIN_STEP;
-
-      default:
-        // For other contexts, use chain step as default
-        return ReferenceContext.CHAIN_STEP;
-    }
+    // All remaining next-node contexts are represented as an ambiguous chain step.
+    return ReferenceContext.CHAIN_STEP;
   }
 
   /**
@@ -8045,22 +8336,32 @@ export class ApexSymbolCollectorListener
   private finalizeChainScope(chainScope: ChainScope): void {
     if (!chainScope.isActive) return;
 
+    const callbackStartedAt = performance.now();
+    this.chainFinalizationMetrics.callbackCount++;
     try {
       const { baseExpression, chainNodes, startLocation } = chainScope;
 
       // Special handling for 'this' keyword
       if (baseExpression === 'this') {
+        const thisChainStartedAt = performance.now();
         this.handleThisChain(chainNodes);
+        this.chainFinalizationMetrics.thisChainMs +=
+          performance.now() - thisChainStartedAt;
+        this.chainFinalizationMetrics.thisChainCount++;
         return;
       }
 
       // Create precise location for the base expression
+      const baseLocationStartedAt = performance.now();
       const baseExpressionLocation = this.createPreciseBaseLocation(
         baseExpression,
         startLocation,
       );
+      this.chainFinalizationMetrics.baseLocationMs +=
+        performance.now() - baseLocationStartedAt;
 
       // Apply right-to-left analysis
+      const rightToLeftAnalysisStartedAt = performance.now();
       const analyzedChainNodes = this.analyzeChainWithRightToLeftNarrowing(
         [
           {
@@ -8076,8 +8377,11 @@ export class ApexSymbolCollectorListener
         baseExpression,
         startLocation,
       );
+      this.chainFinalizationMetrics.rightToLeftAnalysisMs +=
+        performance.now() - rightToLeftAnalysisStartedAt;
 
       // Create chained expression
+      const finalReferenceConstructionStartedAt = performance.now();
       const fullExpression = `${baseExpression}.${chainNodes.map((s) => s.name).join('.')}`;
       const finalLocation =
         chainNodes.length > 0
@@ -8116,26 +8420,40 @@ export class ApexSymbolCollectorListener
           argumentTypes: finalNode.argumentTypes,
         },
       );
+      this.chainFinalizationMetrics.finalReferenceConstructionMs +=
+        performance.now() - finalReferenceConstructionStartedAt;
 
+      const finalReferenceInsertionStartedAt = performance.now();
       this.symbolTable.addTypeReference(finalRef);
       this.attachPendingIncompleteCallOperator(finalRef);
+      this.chainFinalizationMetrics.finalReferenceInsertionMs +=
+        performance.now() - finalReferenceInsertionStartedAt;
 
       // If this chained expression is used as a method parameter, add it to the parameter list
       // This ensures chained expressions in method parameters are properly tracked
+      const methodParameterAttachmentStartedAt = performance.now();
       if (this.methodCallStack.size > 0) {
         this.addToCurrentMethodParameters(finalRef);
       }
+      this.chainFinalizationMetrics.methodParameterAttachmentMs +=
+        performance.now() - methodParameterAttachmentStartedAt;
 
       // Also capture the base expression as a TypeReference for hover resolution
       // This is needed for qualified references like System.debug where the base (System) needs to be resolvable
+      const baseReferenceConstructionAndInsertionStartedAt = performance.now();
       const baseRef = SymbolReferenceFactory.createVariableUsageReference(
         baseExpression,
         baseExpressionLocation,
         this.getCurrentMethodName(),
       );
       this.symbolTable.addTypeReference(baseRef);
+      this.chainFinalizationMetrics.baseReferenceConstructionAndInsertionMs +=
+        performance.now() - baseReferenceConstructionAndInsertionStartedAt;
     } catch (error) {
       this.logger.warn(() => `Error finalizing chain scope: ${error}`);
+    } finally {
+      this.chainFinalizationMetrics.callbackMs +=
+        performance.now() - callbackStartedAt;
     }
   }
 

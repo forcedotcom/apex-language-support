@@ -97,6 +97,17 @@ describe('sObject symbol substrate', () => {
     );
   });
 
+  it('creates structured-cloneable reference DTOs', () => {
+    const reference = new EnhancedSymbolReference(
+      'Account',
+      {} as SymbolLocation,
+      ReferenceContext.CLASS_REFERENCE,
+    );
+
+    expect(() => structuredClone(reference)).not.toThrow();
+    expect(structuredClone(reference)).not.toHaveProperty('_logger');
+  });
+
   it('preserves definition targets through symbol-table rehydration', () => {
     const table = SymbolTable.fromSerializedData({
       symbols: [sobject],
@@ -106,6 +117,48 @@ describe('sObject symbol substrate', () => {
     expect(table.getAllSymbols()[0].definitionTarget).toEqual({
       uri: 'sf-org-data:/Account',
     });
+  });
+
+  it('rehydrates non-enumerable TypeInfo accessors after structured clone', () => {
+    const returnType = {
+      name: 'String',
+      isArray: false,
+      isCollection: false,
+      isPrimitive: true,
+      originalTypeString: 'String',
+    };
+    const parameterType = {
+      name: 'List',
+      isArray: false,
+      isCollection: true,
+      isPrimitive: false,
+      originalTypeString: 'List<String>',
+    };
+    const wire = structuredClone({
+      symbols: [
+        {
+          ...sobject,
+          id: 'method-id',
+          kind: SymbolKind.Method,
+          returnType,
+          parameters: [
+            {
+              ...sobject,
+              id: 'parameter-id',
+              kind: SymbolKind.Parameter,
+              type: parameterType,
+            },
+          ],
+        },
+      ],
+      fileUri: sobject.fileUri,
+    });
+
+    const [method] = SymbolTable.fromSerializedData(wire).getAllSymbols();
+    expect((method as MethodSymbol).returnType.getNamespace()).toBeNull();
+    expect(
+      (method as MethodSymbol).parameters[0].type.getNamespace(),
+    ).toBeNull();
   });
 });
 
@@ -784,6 +837,104 @@ describe('SymbolTable', () => {
     table = new SymbolTable();
   });
 
+  it('indexes variable-like symbols by case-insensitive Apex name', () => {
+    const field = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'field-id',
+      name: 'Counter',
+      kind: SymbolKind.Field,
+      type: { name: 'Integer' },
+    } as VariableSymbol;
+    const property = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'property-id',
+      name: 'Counter',
+      kind: SymbolKind.Property,
+      type: { name: 'Integer' },
+    } as VariableSymbol;
+
+    table.addSymbol(field);
+    expect(table.getVariableLikeSymbolsByName('counter')).toEqual([field]);
+
+    table.addSymbol(property);
+    expect(table.getVariableLikeSymbolsByName('COUNTER')).toEqual([
+      field,
+      property,
+    ]);
+  });
+
+  it('indexes same-table types by case-insensitive Apex name', () => {
+    const type = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'type-id',
+      name: 'VisibleType',
+      kind: SymbolKind.Class,
+    } as TypeSymbol;
+
+    table.addSymbol(type);
+
+    expect(table.getTypeSymbolsByName('VISIBLETYPE')).toEqual([type]);
+  });
+
+  it('finds symbols in a scope using Apex case-insensitive names', () => {
+    const field = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'scoped-field-id',
+      name: 'Counter',
+      kind: SymbolKind.Field,
+      type: { name: 'Integer' },
+    } as VariableSymbol;
+
+    table.addSymbol(field);
+
+    expect(table.findSymbolInScope(null, 'counter')).toBe(field);
+  });
+
+  it('finds methods declared by a type through its class block', () => {
+    const type = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'owner-type-id',
+      name: 'Owner',
+      kind: SymbolKind.Class,
+      key: {
+        ...MOCK_SYMBOL_PROPS.key,
+        unifiedId: 'owner-type-id',
+      },
+    } as TypeSymbol;
+    const classBlock = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'owner-class-block-id',
+      name: 'Owner',
+      kind: SymbolKind.Block,
+      scopeType: 'class',
+      parentId: null,
+      key: {
+        ...MOCK_SYMBOL_PROPS.key,
+        unifiedId: 'owner-class-block-id',
+      },
+    } as ScopeSymbol;
+    const method = {
+      ...MOCK_SYMBOL_PROPS,
+      id: 'owner-method-id',
+      name: 'DoWork',
+      kind: SymbolKind.Method,
+      parentId: null,
+      parameters: [],
+      key: {
+        ...MOCK_SYMBOL_PROPS.key,
+        unifiedId: 'owner-method-id',
+      },
+    } as MethodSymbol;
+
+    table.addSymbol(type);
+    classBlock.parentId = type.id;
+    table.addSymbol(classBlock);
+    method.parentId = classBlock.id;
+    table.addSymbol(method);
+
+    expect(table.getMethodsForTypeByName(type.id, 'dowork')).toEqual([method]);
+  });
+
   it('should initialize with a root scope', () => {
     // File scope is created when enterScope is called with 'file' type
     // For now, create it explicitly for this test
@@ -881,6 +1032,28 @@ describe('SymbolTable', () => {
     expect(foundFileScope2?.name).toBe('file');
   });
 
+  it('finds structural blocks by their parser start position', () => {
+    const location: SymbolLocation = {
+      symbolRange: { startLine: 3, startColumn: 2, endLine: 8, endColumn: 3 },
+      identifierRange: {
+        startLine: 3,
+        startColumn: 2,
+        endLine: 3,
+        endColumn: 4,
+      },
+    };
+    const block = table.enterScope(
+      'body',
+      'block',
+      location,
+      'file:///Test.cls',
+    );
+
+    expect(
+      table.getBlockByScopeTypeAndStart('file:///Test.cls', 'block', location),
+    ).toBe(block);
+  });
+
   it('should add and find a symbol in the current scope', () => {
     // Create file scope first
     const fileLocation: SymbolLocation = {
@@ -905,6 +1078,73 @@ describe('SymbolTable', () => {
 
     const found = table.findSymbolInCurrentScope('myVar', fileScope ?? null);
     expect(found).toBe(symbol);
+  });
+
+  it('finds current-scope symbols incrementally after later additions', () => {
+    const location: SymbolLocation = {
+      symbolRange: { startLine: 1, startColumn: 0, endLine: 1, endColumn: 0 },
+      identifierRange: {
+        startLine: 1,
+        startColumn: 0,
+        endLine: 1,
+        endColumn: 0,
+      },
+    };
+    const scope = table.enterScope('method', 'method', location);
+    const first = {
+      name: 'firstValue',
+      kind: SymbolKind.Variable,
+      ...MOCK_SYMBOL_PROPS,
+      id: 'first-value-id',
+      parentId: scope?.id ?? null,
+    } as ApexSymbol;
+    const second = {
+      name: 'secondValue',
+      kind: SymbolKind.Variable,
+      ...MOCK_SYMBOL_PROPS,
+      id: 'second-value-id',
+      parentId: scope?.id ?? null,
+    } as ApexSymbol;
+
+    table.addSymbol(first, scope ?? null);
+    expect(table.findSymbolInCurrentScope('FIRSTVALUE', scope ?? null)).toBe(
+      first,
+    );
+
+    table.addSymbol(second, scope ?? null);
+    expect(table.findSymbolInCurrentScope('secondvalue', scope ?? null)).toBe(
+      second,
+    );
+  });
+
+  it('finds exact-case scoped declarations without widening the lookup', () => {
+    const location: SymbolLocation = {
+      symbolRange: { startLine: 1, startColumn: 0, endLine: 1, endColumn: 0 },
+      identifierRange: {
+        startLine: 1,
+        startColumn: 0,
+        endLine: 1,
+        endColumn: 0,
+      },
+    };
+    const scope = table.enterScope('method', 'method', location);
+    table.addSymbol(
+      {
+        name: 'exactName',
+        kind: SymbolKind.Variable,
+        ...MOCK_SYMBOL_PROPS,
+        id: 'exact-name-id',
+        parentId: scope?.id ?? null,
+      } as ApexSymbol,
+      scope ?? null,
+    );
+
+    expect(table.hasExactSymbolInScope(scope?.id ?? null, 'exactName')).toBe(
+      true,
+    );
+    expect(table.hasExactSymbolInScope(scope?.id ?? null, 'EXACTNAME')).toBe(
+      false,
+    );
   });
 
   it('should look up a symbol from the current scope to parent scopes', () => {

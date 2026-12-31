@@ -8,9 +8,9 @@
 
 import type { Mock } from 'vitest';
 import { vi } from 'vitest';
+import { ApexLibManagerImpl } from '../../src/apexlib/manager';
 import { ApexLibProtocolHandler } from '../../src/apexlib/protocol-handler';
 import { getLogger } from '@salesforce/apex-lsp-shared';
-import { ResourceLoader } from '@salesforce/apex-lsp-parser-ast';
 
 // Mock the logger
 const mockLogger = {
@@ -28,15 +28,6 @@ vi.mock('@salesforce/apex-lsp-shared', async () => {
     getLogger: vi.fn(),
   };
 });
-
-// Mock the parser package's ResourceLoader
-vi.mock('@salesforce/apex-lsp-parser-ast', () => ({
-  ResourceLoader: {
-    getInstance: vi.fn().mockReturnValue({
-      getFile: vi.fn(),
-    }),
-  },
-}));
 
 describe('ApexLibProtocolHandler', () => {
   let mockClient: any;
@@ -61,18 +52,18 @@ describe('ApexLibProtocolHandler', () => {
   });
 
   describe('provideTextDocumentContent', () => {
-    it('should resolve content directly from ResourceLoader', async () => {
+    it('should resolve content through the language server', async () => {
       const uri = 'apexlib://resources/StandardApexLibrary/System/System.cls';
       const expectedContent = 'global class System { }';
 
-      // Mock ResourceLoader to return content
-      (ResourceLoader.getInstance as Mock).mockReturnValue({
-        getFile: vi.fn().mockResolvedValue(expectedContent),
-      });
+      mockClient.sendRequest.mockResolvedValue({ content: expectedContent });
 
       const result = await handler.provideTextDocumentContent(uri);
 
       expect(result).toBe(expectedContent);
+      expect(mockClient.sendRequest).toHaveBeenCalledWith('apexlib/resolve', {
+        uri,
+      });
       expect(mockClient.sendNotification).toHaveBeenCalledWith(
         'textDocument/didOpen',
         expect.objectContaining({
@@ -86,34 +77,8 @@ describe('ApexLibProtocolHandler', () => {
       expect(mockLogger.debug).toHaveBeenCalledWith(expect.any(Function));
     });
 
-    it('should fallback to LSP resolve when ResourceLoader returns null', async () => {
-      const uri = 'apexlib://resources/StandardApexLibrary/System/System.cls';
-      const expectedContent = 'global class System { }';
-
-      // Mock ResourceLoader to return null
-      (ResourceLoader.getInstance as Mock).mockReturnValue({
-        getFile: vi.fn().mockResolvedValue(null),
-      });
-
-      // Mock LSP resolve request
-      mockClient.sendRequest.mockResolvedValue({ content: expectedContent });
-
-      const result = await handler.provideTextDocumentContent(uri);
-
-      expect(result).toBe(expectedContent);
-      expect(mockClient.sendRequest).toHaveBeenCalledWith('apexlib/resolve', {
-        uri,
-      });
-      expect(mockLogger.debug).toHaveBeenCalledWith(expect.any(Function));
-    });
-
     it('should handle LSP resolve errors gracefully', async () => {
       const uri = 'apexlib://resources/StandardApexLibrary/System/System.cls';
-
-      // Mock ResourceLoader to return null
-      (ResourceLoader.getInstance as Mock).mockReturnValue({
-        getFile: vi.fn().mockResolvedValue(null),
-      });
 
       // Mock LSP resolve request to throw error
       mockClient.sendRequest.mockRejectedValue(new Error('LSP resolve failed'));
@@ -134,8 +99,8 @@ describe('ApexLibProtocolHandler', () => {
         'apexlib://resources/StandardApexLibrary/System/Debug.cls',
       ];
 
-      (ResourceLoader.getInstance as Mock).mockReturnValue({
-        getFile: vi.fn().mockResolvedValue('global class TestClass { }'),
+      mockClient.sendRequest.mockResolvedValue({
+        content: 'global class TestClass { }',
       });
 
       for (const uri of standardApexUris) {
@@ -153,5 +118,28 @@ describe('ApexLibProtocolHandler', () => {
         );
       }
     });
+  });
+});
+
+describe('ApexLibManagerImpl', () => {
+  it('registers the virtual-document provider', async () => {
+    const manager = new ApexLibManagerImpl(
+      { sendRequest: vi.fn(), sendNotification: vi.fn() },
+      {
+        customScheme: 'apexlib',
+        languageId: 'apex',
+        fileExtension: 'cls',
+        documentSelectors: [],
+      },
+    );
+    const editorContext = {
+      registerTextDocumentContentProvider: vi.fn(),
+    };
+
+    await manager.initialize(editorContext);
+
+    expect(
+      editorContext.registerTextDocumentContentProvider,
+    ).toHaveBeenCalledWith('apexlib', manager.protocolHandler);
   });
 });

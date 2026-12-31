@@ -35,15 +35,47 @@ import {
   DispatchRename,
   DispatchDocumentSymbol,
   DispatchSemanticTokens,
+  DispatchFoldingRange,
   DispatchCodeLens,
   DispatchGenericLspRequest,
   DispatchCrossFileEnrichment,
+  UpdateSymbolSubset,
   WorkerAssistanceRequest,
   WIRE_PROTOCOL_VERSION,
   isAllowedTag,
 } from '../src/workerWireSchemas';
 
 describe('workerWireSchemas', () => {
+  describe('UpdateSymbolSubset', () => {
+    it('preserves structured-cloneable parser data through the worker RPC codec', () => {
+      const enrichedSymbolTable = {
+        symbols: [{ id: 'symbol-1', optionalParserValue: undefined }],
+      };
+      const request = new UpdateSymbolSubset({
+        uri: 'file:///MyClass.cls',
+        documentVersion: 1,
+        enrichedSymbolTable,
+        enrichedDetailLevel: 'full',
+        semanticEnrichment: true,
+        sourceWorkerId: 'request-1',
+      });
+
+      const codec = Schema.toCodecJson(UpdateSymbolSubset);
+      const encoded = Schema.encodeSync(codec)(request);
+      const decoded = Schema.decodeSync(codec)(encoded);
+
+      expect(decoded.enrichedSymbolTable).toEqual(enrichedSymbolTable);
+      expect(decoded.semanticEnrichment).toBe(true);
+      expect(
+        (
+          decoded.enrichedSymbolTable as {
+            symbols: Array<{ optionalParserValue?: undefined }>;
+          }
+        ).symbols[0].optionalParserValue,
+      ).toBeUndefined();
+    });
+  });
+
   describe('WorkerInit', () => {
     it('should encode and decode round-trip', () => {
       const init = new WorkerInit({
@@ -59,6 +91,7 @@ describe('workerWireSchemas', () => {
       expect(decoded._tag).toBe('WorkerInit');
       expect(decoded.role).toBe('dataOwner');
       expect(decoded.protocolVersion).toBe(WIRE_PROTOCOL_VERSION);
+      expect(decoded.symbolStateRecorderDetail).toBeUndefined();
     });
 
     it('should encode and decode optional serverMode', () => {
@@ -66,10 +99,12 @@ describe('workerWireSchemas', () => {
         role: 'lspRequest',
         protocolVersion: WIRE_PROTOCOL_VERSION,
         serverMode: 'development',
+        symbolStateRecorderDetail: 'summary',
       });
       const encoded = Schema.encodeSync(WorkerInit)(init);
       const decoded = Schema.decodeSync(WorkerInit)(encoded);
       expect(decoded.serverMode).toBe('development');
+      expect(decoded.symbolStateRecorderDetail).toBe('summary');
     });
 
     it('should reject invalid role', () => {
@@ -431,6 +466,7 @@ describe('workerWireSchemas', () => {
     it('should encode and decode round-trip', () => {
       const req = new DispatchDocumentSymbol({
         textDocument: { uri: 'file:///MyClass.cls' },
+        documentVersion: 7,
       });
       const encoded = Schema.encodeSync(DispatchDocumentSymbol)(req);
       const decoded = Schema.decodeSync(DispatchDocumentSymbol)(encoded);
@@ -443,6 +479,7 @@ describe('workerWireSchemas', () => {
       const req = new DispatchSemanticTokens({
         textDocument: { uri: 'file:///MyClass.cls' },
         content: 'public class MyClass {}',
+        documentVersion: 7,
         semanticTokenLegend: {
           tokenTypes: ['class'],
           tokenModifiers: ['declaration'],
@@ -456,6 +493,21 @@ describe('workerWireSchemas', () => {
         tokenTypes: ['class'],
         tokenModifiers: ['declaration'],
       });
+    });
+  });
+
+  describe('DispatchFoldingRange', () => {
+    it('should round-trip the current document buffer', () => {
+      const req = new DispatchFoldingRange({
+        textDocument: { uri: 'file:///MyClass.cls' },
+        content: 'public class MyClass {}',
+        documentVersion: 7,
+      });
+      const encoded = Schema.encodeSync(DispatchFoldingRange)(req);
+      const decoded = Schema.decodeSync(DispatchFoldingRange)(encoded);
+      expect(decoded.textDocument.uri).toBe('file:///MyClass.cls');
+      expect(decoded.content).toBe('public class MyClass {}');
+      expect(decoded.documentVersion).toBe(7);
     });
   });
 
@@ -680,6 +732,7 @@ describe('workerWireSchemas', () => {
         'DispatchRename',
         'DispatchDocumentSymbol',
         'DispatchSemanticTokens',
+        'DispatchFoldingRange',
         'DispatchCodeLens',
         'DispatchDiagnostic',
         'DispatchCrossFileEnrichment',

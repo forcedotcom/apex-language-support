@@ -4,7 +4,7 @@
   "displayName": "Salesforce Apex Language Server (Typescript)",
   "description": "VSCode extension for Apex Language Server",
   "icon": "resources/ApexTsIcon.png",
-  "version": "0.13.26",
+  "version": "0.13.29",
   "publisher": "salesforce",
   "sideEffects": false,
   "license": "BSD-3-Clause",
@@ -249,6 +249,16 @@
           ],
           "default": "production",
           "description": "%configuration.apex-ls-ts.environment.serverMode.description%"
+        },
+        "apex.environment.symbolStateRecorderDetail": {
+          "type": "string",
+          "enum": [
+            "off",
+            "summary",
+            "full"
+          ],
+          "default": "off",
+          "description": "%configuration.apex-ls-ts.environment.symbolStateRecorderDetail.description%"
         },
         "apex.commentCollection.enableCommentCollection": {
           "type": "boolean",
@@ -853,7 +863,9 @@
         "../apex-language-server-extension-api:compile",
         "precompile",
         "../apex-lsp-client:compile",
-        "../apex-parser-ast:compile"
+        "../apex-parser-ast:compile",
+        "../lsp-compliant-services:compile",
+        "../apex-ls:compile"
       ],
       "output": [
         "out/**/*.js",

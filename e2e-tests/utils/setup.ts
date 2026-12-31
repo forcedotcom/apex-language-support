@@ -29,10 +29,15 @@ interface SetupOptions {
  * These settings ensure:
  * - Logging level is "error" to avoid performance impact from verbose logging
  * - Server mode is "development" for testing
+ * - Workspace loading is on demand so tests explicitly control when an
+ *   unloaded workspace is expected to be indexed
  */
 const workspaceSettings = (enableLspTraceExperiment = false) => ({
   'apex.logLevel': 'error',
   'apex.environment.serverMode': 'development',
+  'apex.loadWorkspace': {
+    enabled: false,
+  },
   ...((process.env.E2E_APEX_DIAGNOSTICS === '1' ||
     enableLspTraceExperiment) && {
     'apex.trace.server': 'messages',

@@ -211,7 +211,9 @@
       "files": [
         "scripts/test-eslint-rules.js",
         "eslint-rules/index.mjs",
-        "eslint-rules/parser-owned-semantics.test.mjs"
+        "eslint-rules/parser-owned-semantics.test.mjs",
+        "eslint-rules/worker-rpc-wire-contract.mjs",
+        "eslint.config.mjs"
       ],
       "output": [
         ".wireit/test-eslint-rules"

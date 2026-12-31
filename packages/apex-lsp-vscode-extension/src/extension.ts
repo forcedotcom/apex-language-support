@@ -19,7 +19,6 @@ import {
   createApexLanguageStatusActions,
   updateLogLevelStatusItems,
   createApexServerStatusItem,
-  createApexDocumentSemanticStatusItem,
   createProfilingToggleItem,
   registerProfilingToggleCommand,
   hideProfilingToggleItem,
@@ -43,7 +42,6 @@ import {
   restartLanguageServer,
   stopLanguageServer,
   getClient,
-  isDocumentSemanticStateSupported,
 } from './language-server';
 import type { CodeLensCallbackRegistry } from '@salesforce/apex-lsp-client';
 import {
@@ -253,9 +251,6 @@ async function activateExtension(
     throw new Error(
       'Language server client was not materialized during activation',
     );
-  }
-  if (isDocumentSemanticStateSupported()) {
-    createApexDocumentSemanticStatusItem(context);
   }
   logToOutputChannel('Language server started successfully', 'info');
 

@@ -287,6 +287,126 @@ describe('SymbolTable with Type References', () => {
     });
   });
 
+  describe('hasReferenceAtIdentifierRange', () => {
+    it('limits the predicate to references at the exact parser range', () => {
+      const sharedRange = {
+        symbolRange: {
+          startLine: 20,
+          startColumn: 4,
+          endLine: 20,
+          endColumn: 10,
+        },
+        identifierRange: {
+          startLine: 20,
+          startColumn: 4,
+          endLine: 20,
+          endColumn: 10,
+        },
+      };
+      const sameRange = SymbolReferenceFactory.createTypeDeclarationReference(
+        'Example',
+        sharedRange,
+        'owner',
+      );
+      const differentRange =
+        SymbolReferenceFactory.createTypeDeclarationReference(
+          'Example',
+          {
+            symbolRange: {
+              startLine: 21,
+              startColumn: 4,
+              endLine: 21,
+              endColumn: 10,
+            },
+            identifierRange: {
+              startLine: 21,
+              startColumn: 4,
+              endLine: 21,
+              endColumn: 10,
+            },
+          },
+          'owner',
+        );
+      symbolTable.addTypeReference(sameRange);
+      symbolTable.addTypeReference(differentRange);
+
+      expect(
+        symbolTable.hasReferenceAtIdentifierRange(
+          'Example',
+          sharedRange.identifierRange,
+          (reference) => reference.parentContext === 'owner',
+        ),
+      ).toBe(true);
+      expect(
+        symbolTable.hasReferenceAtIdentifierRange(
+          'Example',
+          sharedRange.identifierRange,
+          (reference) => reference.parentContext === 'different-owner',
+        ),
+      ).toBe(false);
+    });
+  });
+
+  describe('getReferencesStartingAtPosition', () => {
+    it('returns only references beginning at the exact identifier position', () => {
+      const reference = SymbolReferenceFactory.createTypeDeclarationReference(
+        'Example',
+        {
+          symbolRange: {
+            startLine: 30,
+            startColumn: 2,
+            endLine: 30,
+            endColumn: 9,
+          },
+          identifierRange: {
+            startLine: 30,
+            startColumn: 2,
+            endLine: 30,
+            endColumn: 9,
+          },
+        },
+      );
+      symbolTable.addTypeReference(reference);
+
+      expect(symbolTable.getReferencesStartingAtPosition(30, 2)).toEqual([
+        reference,
+      ]);
+      expect(symbolTable.getReferencesStartingAtPosition(30, 3)).toEqual([]);
+    });
+  });
+
+  describe('getChainedReferences', () => {
+    it('returns only finalized chained references in insertion order', () => {
+      const location = {
+        symbolRange: {
+          startLine: 40,
+          startColumn: 0,
+          endLine: 40,
+          endColumn: 10,
+        },
+        identifierRange: {
+          startLine: 40,
+          startColumn: 0,
+          endLine: 40,
+          endColumn: 10,
+        },
+      };
+      const standalone = SymbolReferenceFactory.createMethodCallReference(
+        'standalone',
+        location,
+      );
+      const chained = SymbolReferenceFactory.createMethodCallReference(
+        'chain',
+        location,
+      );
+      chained.chainNodes = [standalone];
+      symbolTable.addTypeReference(standalone);
+      symbolTable.addTypeReference(chained);
+
+      expect(symbolTable.getChainedReferences()).toEqual([chained]);
+    });
+  });
+
   describe('getReferencesByContext', () => {
     it('should filter references by context', () => {
       const methodCallRef = SymbolReferenceFactory.createMethodCallReference(

@@ -9,9 +9,7 @@
 /**
  * Default placeholder base used when neither the parent bundle origin nor a
  * client-injected worker URL is usable. It is a syntactically valid absolute
- * URL so `new URL(relative, base)` never throws; the browser layer factory
- * re-wraps the fetched script in a same-origin blob anyway, so the concrete
- * host here does not matter for correctness.
+ * URL so `new URL(relative, base)` never throws.
  */
 export const PLACEHOLDER_WORKER_BASE = 'file:///server.web.js';
 
@@ -26,7 +24,7 @@ export interface ResolveWebWorkerUrlInput {
   readonly locationHref?: unknown;
   /**
    * Absolute worker URL injected by the client (VS Code Web passes the
-   * extension-relative URI). Preferred fallback when `locationHref` is unusable.
+   * extension-relative URI). Preferred over the parent bundle's virtual URL.
    */
   readonly injectedWorkerUrl?: string;
   /** Worker script file name. Defaults to {@link WEB_WORKER_SCRIPT}. */
@@ -37,14 +35,10 @@ export interface ResolveWebWorkerUrlInput {
  * Resolve the absolute URL of the web worker entry script.
  *
  * Resolution order:
- *  1. `locationHref` as the base — same-origin, no CORS — but ONLY when it is a
- *     usable base. VS Code Web serves the server bundle from a `blob:` URL,
- *     which is NOT a valid base for `new URL(relative, base)` and would throw,
- *     aborting worker-topology init and silently dropping the whole pool
- *     (hover/definition fall back to the coordinator-local path; references —
- *     an empty stub there — return nothing). A `blob:` (or non-string/empty)
- *     href is therefore treated as unusable.
- *  2. The client-injected absolute worker URL.
+ *  1. The client-injected absolute worker URL. VS Code Web's parent server
+ *     bundle can be a virtual workbench URL, which does not resolve to the
+ *     extension asset even when it is syntactically usable.
+ *  2. `locationHref` as a fallback base, except `blob:`/empty/non-string URLs.
  *  3. A `file://` placeholder base — always a valid base, so this function
  *     never throws.
  *
@@ -56,6 +50,12 @@ export function resolveWebWorkerUrl(input: ResolveWebWorkerUrlInput): string {
   const fileName = input.fileName ?? WEB_WORKER_SCRIPT;
   const build = (base: string) => new URL(`./${fileName}`, base).href;
 
+  // The injected extension URI is the authoritative worker asset. The server
+  // bundle's location can be a VS Code Web virtual origin whose path resolves
+  // to the workbench instead of the extension asset, even when it is not a
+  // blob URL. Prefer the client-provided URI whenever it is available.
+  if (input.injectedWorkerUrl) return input.injectedWorkerUrl;
+
   const href = input.locationHref;
   if (
     typeof href === 'string' &&
@@ -65,7 +65,5 @@ export function resolveWebWorkerUrl(input: ResolveWebWorkerUrlInput): string {
     return build(href);
   }
 
-  // `||` (not `??`): an empty string is as unusable a base as undefined, so
-  // fall through to the placeholder in both cases.
-  return input.injectedWorkerUrl || build(PLACEHOLDER_WORKER_BASE);
+  return build(PLACEHOLDER_WORKER_BASE);
 }

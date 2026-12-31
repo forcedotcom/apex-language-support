@@ -1,13 +1,12 @@
 # Diagnostic Freshness and File Accuracy Assessment
 
-> **Status (2026-12-14):** Partially implemented. Done: queued-enrichment refresh (W-25023964, `PrerequisiteEnrichmentService.ts`), central invalidation for accepted `UpdateSymbolSubset` write-backs, deferred-reference drains and SObject installs (W-25023963, `WorkerCoordinator.ts` `sendTracedToDataOwner` → `DiagnosticRefreshService.invalidateSemanticDiagnostics`), `diagnosticState` freshness (W-25023968), graph analysis removed from Problems (W-25023967), and the `apex/documentSemanticState` active-file status (Recommendation 6, W-25023965). Not done: invalidation for interactive compile, non-SObject Apex artifact install and validation config changes (the `validation-configuration-change` reason is declared but never emitted). Recommendation 4 is partly covered by the `LSPQueueManager` cold-read gate. For open files it awaits `AwaitSymbolReadiness` at the latest version before pool dispatch, and falls back to the local handler when that fails.
+> **Status (2026-12-29):** Partially implemented. Done: queued-enrichment refresh (W-25023964, `PrerequisiteEnrichmentService.ts`), central invalidation for accepted `UpdateSymbolSubset` write-backs, deferred-reference drains and SObject installs (W-25023963, `WorkerCoordinator.ts` `sendTracedToDataOwner` → `DiagnosticRefreshService.invalidateSemanticDiagnostics`), `diagnosticState` freshness (W-25023968), and graph analysis removed from Problems (W-25023967). W-25499537 removed the non-actionable active-file semantic status; its UI and notification contract are no longer part of the design. Not done: invalidation for interactive compile, non-SObject Apex artifact install and validation config changes (the `validation-configuration-change` reason is declared but never emitted). Recommendation 4 is partly covered by the `LSPQueueManager` cold-read gate. For open files it awaits `AwaitSymbolReadiness` at the latest version before pool dispatch, and falls back to the local handler when that fails.
 
 ## Purpose
 
 Assess how the Apex VS Code extension can:
 
 - keep document diagnostics accurate and low-noise as language-server state changes;
-- communicate how accurate the language server's semantic understanding is for the active file.
 
 The language server intentionally loads and enriches workspace state lazily. That is compatible with accurate diagnostics, but only if a later graph mutation reliably invalidates the diagnostic result produced from the earlier, incomplete state.
 
@@ -68,7 +67,11 @@ Impact before the fix: queued prerequisite enrichment could update semantic stat
 
 ### 2. Initial diagnostics can intentionally be incomplete
 
-`DiagnosticProcessingService` returns cached parser diagnostics promptly, queues prerequisite enrichment, and documents that semantic diagnostics are expected on the subsequent refresh pull.
+`DiagnosticProcessingService` returns cached parser diagnostics promptly. It
+queues prerequisite enrichment only after it has retrieved a symbol table for
+the current document version; when the table is stale or absent, it records a
+pending symbol-table prerequisite and returns parser diagnostics without
+semantic validation. Semantic diagnostics are expected on a later refresh pull.
 
 - `packages/lsp-compliant-services/src/services/DiagnosticProcessingService.ts:320-344`
 - `packages/lsp-compliant-services/src/services/DiagnosticProcessingService.ts:544-563`
@@ -106,6 +109,13 @@ The cache stores parser diagnostics separately from thorough semantic diagnostic
 Semantic diagnostics are returned from cache only when both the document version and symbol-manager graph revision exactly match the recorded complete state. A newer document version clears cached parser and semantic diagnostics and their state, including when a metadata-only lifecycle merge does not carry a new diagnostic snapshot. Older document-state merges are rejected, and an older graph completion cannot overwrite a newer graph result.
 
 This preserves immediately useful parser diagnostics while preventing them from being represented as complete semantic results. It also prevents an unchanged source from reusing a result calculated from obsolete semantic state.
+
+A parser snapshot with syntax errors is explicitly syntax-incomplete. Although
+parser recovery can retain useful symbol information for editor features, pull
+diagnostics return only its parser diagnostics, record a `partial` state blocked
+on semantic prerequisites, and do not queue enrichment, cross-file resolution,
+or semantic validation. That uncertainty remains until an error-free reparse
+replaces the snapshot.
 
 ### 5. Readiness is deterministic in workers and local diagnostics await parser state by event
 
@@ -168,6 +178,8 @@ stateDiagram-v2
 - diagnostics were calculated against the relevant current semantic graph revision;
 - no known prerequisite that can affect this document remains outstanding;
 - when those conditions cannot be satisfied, the result is explicitly marked parser-only, partial, or blocked rather than represented as complete.
+- a syntax-incomplete parse is parser-only and cannot be promoted through
+  semantic enrichment or validation.
 
 This model must remain parser-owned. Source text may be transported to the parser and used for ranges, but no raw-text fallback may infer symbols, dependencies, or semantic diagnostic facts.
 
@@ -236,47 +248,9 @@ Completed: high-impact symbol messages are outside normal document diagnostics a
 
 Circular-dependency messages are also excluded from Problems. Reintroduce either signal only if it becomes an actionable parser- or symbol-backed language problem with a precise range.
 
-### 6. Report active-file semantic accuracy to the extension
-
-Completed in W-25023965: `apex/documentSemanticState` supplies server-owned
-active-document lifecycle updates to a separate extension language-status item.
-The item is created only after initialization confirms
-`capabilities.experimental.documentSemanticStateProvider.enabled === true`.
-It remains distinct from workspace ingestion readiness.
-
-Add a server-to-client notification, for example `apex/documentSemanticState`, for active or open Apex documents. It should report server-owned facts only:
-
-- URI and document version;
-- lifecycle stage;
-- current detail level;
-- currentness;
-- unresolved prerequisite count and category.
-
-Use a separate active-document language-status detail from the existing workspace ingestion state:
-
-| Server state                               | Suggested status                            |
-| ------------------------------------------ | ------------------------------------------- |
-| Compile pending for current source         | `Analyzing current version`                 |
-| Parser complete, semantic work outstanding | `Syntax checked; semantic analysis pending` |
-| Semantic graph current                     | `Semantically current`                      |
-| Dependency or artifact unavailable         | `Analysis incomplete: dependency loading`   |
-| Newer edit superseded work                 | `Analysis stale: newer edit pending`        |
-
-The UI must be observational. It must not infer semantic state from document text.
-Opening or editing the current version can report `compiling`; a save without a
-version change must not replace a settled status with `compiling`.
-
-For each URI, the extension retains the newest server-reported document version
-and ignores a later-arriving notification for an older version. This prevents a
-late lifecycle notification from regressing the active-file status from the
-current document's parser or semantic state to an obsolete one. For the same
-version, it also ignores a lower-progress lifecycle stage. It clears retained
-state when the document closes or the language server restarts, so a reopened
-document or a new server session can begin again at version 1.
-
 ## Test Plan
 
-Add end-to-end tests for the semantic state transition contract, not only unit tests for debounce behavior.
+Add end-to-end tests for diagnostic freshness and enrichment, not only unit tests for debounce behavior.
 
 W-25023966 adds integration coverage for parser-first diagnostics followed by
 an accepted-enrichment refresh and re-pull, rejects a version-N write-back after
@@ -284,9 +258,6 @@ a version-N+1 edit, and verifies refresh/re-pull behavior after shared SObject
 artifact installation, Apex org-artifact compilation, and deferred-reference
 draining. Accepted Apex org artifacts invalidate the workspace graph because
 their affected consumer documents cannot be narrowed at installation time.
-Extension unit coverage also verifies that an older
-`apex/documentSemanticState` notification cannot replace the status retained
-for a newer document version.
 
 1. Initialization captures the client refresh capability and configures diagnostic refresh only when the diagnostic provider is enabled.
 2. A document-open enrichment triggers one debounced refresh and returns the accurate semantic result on re-pull.
@@ -295,8 +266,7 @@ for a newer document version.
 5. A metadata-only version-N+1 document-state merge invalidates version-N parser diagnostics rather than relabeling them as current.
 6. Deferred-reference draining after workspace batch ingestion invalidates diagnostics for dependent files.
 7. Apex org-artifact compilation and SObject artifact installation invalidate relevant diagnostics.
-8. The active-editor status distinguishes workspace ingestion completion from semantic currentness for that document.
-9. Regression coverage proves graph-analysis findings do not appear in pull diagnostics or invoke dependency analysis.
+8. Regression coverage proves graph-analysis findings do not appear in pull diagnostics or invoke dependency analysis.
 
 ## Delivery Order
 
@@ -305,8 +275,7 @@ for a newer document version.
 3. Centralize semantic-mutation invalidation and refresh signaling.
 4. Completed: add explicit diagnostic freshness metadata to document state (W-25023968).
 5. Route diagnostic requests through deterministic readiness.
-6. Completed in W-25023965: add active-file semantic status in the extension.
-7. Completed: remove graph-analysis findings from pull diagnostics while retaining them on graph and dependency-analysis surfaces.
+6. Completed: remove graph-analysis findings from pull diagnostics while retaining them on graph and dependency-analysis surfaces.
 
 The first two items validate the dropped queued-enrichment Effect and the resulting single diagnostic re-pull. The remaining work makes diagnostics and file-accuracy reporting durable as lazy loading, artifact resolution, and cross-file analysis continue to evolve.
 
@@ -317,3 +286,35 @@ In the worker-enabled topology, diagnostic processing runs in a request-pool wor
 If the data owner rejects the write-back, the worker invalidates the completed prerequisite entry for that URI and document version. A later diagnostic pull can then rerun prerequisites and retry the authoritative commit; it does not request a refresh until a write-back is accepted.
 
 The follow-up runs on an independent worker runtime rather than the request Effect scope, which closes when the parser-owned diagnostic response is serialized. This ensures returning the initial response cannot interrupt enrichment, the accepted write-back, or the subsequent refresh signal.
+
+### Lifecycle tracing
+
+Tracing makes this asynchronous hand-off observable without changing the
+parser-owned response path. Lifecycle spans include the URI, document version,
+editor-session epoch, and the `didOpen`, `didChange`, `didSave`, or `didClose`
+event. Interactive compilation records its trigger and whether it compiled or
+skipped missing, superseded, or already-current work.
+
+Diagnostic spans mark whether a pull started or joined the in-flight work and
+record the report kind, item count, diagnostic lifecycle stage, and outstanding
+prerequisite count. The detached `diagnostic.prerequisiteEnrichment` span
+records the document URI, version, requested detail level, whether prerequisites
+changed, and whether a write-back was attempted and accepted. These attributes
+distinguish an intentionally parser-first response from a failed or rejected
+follow-up commit.
+
+Each detached prerequisite run also captures its active W3C Effect trace
+context. `DiagnosticProcessingService` passes it through
+`PrerequisiteOrchestrationService` to `LayerEnrichmentService`, which reapplies
+it when running its internal Effect through worker tracing. The resulting
+`layerEnrichment.*` spans are therefore children of
+`diagnostic.prerequisite.run`. Browser tracing hooks are intentionally no-ops;
+this propagation adds no browser tracing or exporter behavior.
+
+The worker tracer also creates child spans for each coordinated diagnostic
+phase: `prerequisiteOrchestration.inspectState`,
+`prerequisiteOrchestration.enrichFiles`,
+`prerequisiteOrchestration.resolveCrossFile`, and
+`prerequisiteOrchestration.stabilizeRevision`. They record only the URI,
+request type, revision-loop iteration, and, for enrichment, requested detail
+level.

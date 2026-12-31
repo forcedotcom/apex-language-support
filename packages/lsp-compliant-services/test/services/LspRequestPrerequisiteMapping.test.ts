@@ -60,7 +60,7 @@ describe('LSP request preparation policies', () => {
     ['completion', 'private', 'live-required', 'cursor-target', 'best-effort'],
     ['definition', 'full', 'live-required', 'cursor-target', 'strict'],
     ['signatureHelp', 'full', 'live-required', 'outbound-file', 'strict'],
-    ['codeAction', 'full', 'live-required', 'none', 'strict'],
+    ['codeAction', 'private', 'live-required', 'none', 'strict'],
     ['implementation', 'full', 'live-required', 'inbound-dependents', 'strict'],
     ['references', 'full', 'live-required', 'workspace', 'strict'],
   ] as const)(
@@ -85,5 +85,12 @@ describe('LSP request preparation policies', () => {
     );
     expect(completion.reuseUnchangedCursor).toBe(true);
     expect(completion.writeBack).toBe(true);
+  });
+
+  it('keeps code-action enrichment request-local', () => {
+    const codeAction = getLspRequestPreparationPolicy('codeAction');
+
+    expect(codeAction.enrichmentRequirement).toBe('private');
+    expect(codeAction.writeBack).toBe(false);
   });
 });

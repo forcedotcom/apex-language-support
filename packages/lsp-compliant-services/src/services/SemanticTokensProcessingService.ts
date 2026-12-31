@@ -46,7 +46,9 @@ export class SemanticTokensProcessingService {
       const result = this.compiler.compile(
         document.getText(),
         uri,
-        new FullSymbolCollectorListener(),
+        new FullSymbolCollectorListener(undefined, {
+          blockContentMode: 'references-only',
+        }),
         {
           includeComments: false,
           enableReferenceCorrection: false,

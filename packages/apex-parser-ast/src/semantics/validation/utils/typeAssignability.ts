@@ -35,6 +35,8 @@ export type AssignabilityContext =
 
 export interface AssignabilityOptions {
   allSymbols?: ApexSymbol[];
+  /** Parser-owned same-table type lookup; avoids rescanning allSymbols. */
+  typeSymbolsByName?: (name: string) => readonly ApexSymbol[];
 }
 
 /**
@@ -103,21 +105,20 @@ export function isAssignable(
 
   // Subtype check (superClass, interfaces)
   const allSymbols = options?.allSymbols ?? [];
-  const sourceSymbol = allSymbols.find(
-    (s) =>
-      (s.kind === SymbolKind.Class ||
-        s.kind === SymbolKind.Interface ||
-        s.kind === SymbolKind.Enum) &&
-      s.name.toLowerCase() === source,
-  ) as TypeSymbol | undefined;
-
-  const targetSymbol = allSymbols.find(
-    (s) =>
-      (s.kind === SymbolKind.Class ||
-        s.kind === SymbolKind.Interface ||
-        s.kind === SymbolKind.Enum) &&
-      s.name.toLowerCase() === target,
-  ) as TypeSymbol | undefined;
+  const findType = (name: string): TypeSymbol | undefined => {
+    const candidates = options?.typeSymbolsByName
+      ? options.typeSymbolsByName(name)
+      : allSymbols;
+    return candidates.find(
+      (symbol): symbol is TypeSymbol =>
+        (symbol.kind === SymbolKind.Class ||
+          symbol.kind === SymbolKind.Interface ||
+          symbol.kind === SymbolKind.Enum) &&
+        symbol.name.toLowerCase() === name,
+    );
+  };
+  const sourceSymbol = findType(source);
+  const targetSymbol = findType(target);
 
   if (sourceSymbol && targetSymbol) {
     if (sourceSymbol.superClass?.toLowerCase() === target) return true;

@@ -282,6 +282,63 @@ describe('CompilerService.compileLayered', () => {
     ).toBeDefined();
   });
 
+  it('does not report a duplicate local when full enrichment is repeated', () => {
+    const source = `public class TestClass {
+      void run() {
+        String localValue = 'value';
+      }
+    }`;
+    const initial = compilerService.compileLayered(source, 'TestClass.cls', [
+      'full',
+    ]);
+    const repeated = compilerService.compileLayered(
+      source,
+      'TestClass.cls',
+      ['full'],
+      initial.result as SymbolTable,
+    );
+
+    expect(initial.errors).toEqual([]);
+    expect(repeated.errors).toEqual([]);
+    expect(
+      repeated.result
+        ?.getAllSymbols()
+        .filter(
+          (symbol) =>
+            symbol.kind === SymbolKind.Variable && symbol.name === 'localValue',
+        ),
+    ).toHaveLength(1);
+  });
+
+  it('still reports a source-level duplicate local during repeated enrichment', () => {
+    const source = `public class TestClass {
+      void run() {
+        String localValue = 'value';
+        Integer localValue = 1;
+      }
+    }`;
+    const initial = compilerService.compileLayered(source, 'TestClass.cls', [
+      'full',
+    ]);
+    const repeated = compilerService.compileLayered(
+      source,
+      'TestClass.cls',
+      ['full'],
+      initial.result as SymbolTable,
+    );
+
+    expect(initial.errors).toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining('Duplicate variable'),
+      }),
+    );
+    expect(repeated.errors).toContainEqual(
+      expect.objectContaining({
+        message: expect.stringContaining('Duplicate variable'),
+      }),
+    );
+  });
+
   it('preserves overloads without duplicate errors during private and full enrichment', () => {
     const source = `public class TestClass {
       public void run(String value) { String localValue = value; }

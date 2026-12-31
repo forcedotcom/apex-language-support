@@ -51,6 +51,7 @@ const NODE_SERVER_EXTERNAL = [
   'node:stream',
   'node:events',
   'node:worker_threads', // Used by CompilationThreadPool
+  'node:v8',
   // node-dir uses fs/path internally, safe to bundle
   // Anything else used at runtime needs to be bundled or use Node built-ins
 ];
@@ -69,6 +70,7 @@ const WORKER_EXTERNAL: string[] = [
   // esbuild follows the dynamic import so we must mark them external.
   'node:worker_threads',
   'node:os',
+  'node:v8',
   '@effect/platform-node/NodeWorker',
   // NOTE: @effect/platform/WorkerError must NOT be external — it is a
   // dependency of @effect/platform-browser/BrowserWorker which runs in browser.
@@ -170,6 +172,8 @@ const builds: BuildOptions[] = [
     alias: {
       '@salesforce/apex-lsp-shared/observability/coordinatorEffectTracing':
         '@salesforce/apex-lsp-shared/observability/coordinatorEffectTracing.browser',
+      '@salesforce/apex-lsp-shared/observability/workerTracing':
+        '@salesforce/apex-lsp-shared/observability/workerTracing.browser',
     },
     conditions: ['browser', 'worker', 'import', 'module', 'default'],
     mainFields: ['browser', 'module', 'main'],
@@ -198,6 +202,8 @@ const builds: BuildOptions[] = [
     alias: {
       '@salesforce/apex-lsp-shared/observability/coordinatorEffectTracing':
         '@salesforce/apex-lsp-shared/observability/coordinatorEffectTracing.browser',
+      '@salesforce/apex-lsp-shared/observability/workerTracing':
+        '@salesforce/apex-lsp-shared/observability/workerTracing.browser',
     },
     conditions: ['browser', 'worker', 'import', 'module', 'default'],
     mainFields: ['browser', 'module', 'main'],

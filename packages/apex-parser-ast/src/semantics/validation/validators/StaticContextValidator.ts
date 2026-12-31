@@ -134,9 +134,8 @@ function findStaticContextRanges(
  */
 function isInStaticContext(
   callLine: number,
-  allSymbols: ApexSymbol[],
+  staticRanges: readonly { startLine: number; endLine: number }[],
 ): boolean {
-  const staticRanges = findStaticContextRanges(allSymbols);
   return staticRanges.some(
     (range) => callLine >= range.startLine && callLine <= range.endLine,
   );
@@ -227,9 +226,31 @@ export const StaticContextValidator: Validator = {
         return { isValid: true, errors, warnings };
       }
 
+      // These ranges and references are parser-owned facts for this immutable
+      // validation snapshot. Build the lookup structures once rather than
+      // rescanning symbols/references for every access.
+      const staticRanges = findStaticContextRanges(allSymbols);
+      const variableLikeReferencesByLine = new Map<number, SymbolReference[]>();
+      for (const reference of allReferences) {
+        if (
+          reference.context !== ReferenceContext.VARIABLE_USAGE &&
+          reference.context !== ReferenceContext.FIELD_ACCESS &&
+          reference.context !== ReferenceContext.CHAIN_STEP &&
+          reference.name?.toLowerCase() !== 'this'
+        ) {
+          continue;
+        }
+        const line =
+          reference.location?.identifierRange?.startLine ??
+          reference.location?.symbolRange?.startLine;
+        if (line === undefined) continue;
+        const references = variableLikeReferencesByLine.get(line) ?? [];
+        references.push(reference);
+        variableLikeReferencesByLine.set(line, references);
+      }
+
       // 1. Check super/this in static context (requires parse tree)
       if (options.sourceContent) {
-        const staticRanges = findStaticContextRanges(allSymbols);
         if (staticRanges.length > 0) {
           const fileUri = symbolTable.getFileUri() || 'unknown.cls';
 
@@ -297,18 +318,21 @@ export const StaticContextValidator: Validator = {
         }
         return false;
       });
-      const directFieldAccesses = allReferences.filter(
-        (r) => r.context === ReferenceContext.FIELD_ACCESS,
-      );
       const { fieldAccesses: chainFieldAccesses, chainRefByFieldRef } =
         extractFieldAccessesFromChains(allReferences);
+      const directFieldAccesses = allReferences.filter(
+        (reference) =>
+          reference.context === ReferenceContext.FIELD_ACCESS &&
+          !isStandaloneFieldAccessCoveredByChain(reference, chainFieldAccesses),
+      );
       const fieldAccesses = [...directFieldAccesses, ...chainFieldAccesses];
+      const methodValidationStart = performance.now();
 
       for (const ref of methodCalls) {
         const line = callLine(ref);
         if (!line) continue;
 
-        const isStaticContext = isInStaticContext(line, allSymbols);
+        const isStaticContext = isInStaticContext(line, staticRanges);
 
         // For chained references, check the first node to determine receiver type
         let receiverIsStatic = false;
@@ -398,14 +422,7 @@ export const StaticContextValidator: Validator = {
           // This indicates it's a qualified call like request.setEndpoint()
           let hasVariableBeforeMethod = false;
           if (!isQualifiedCall && line) {
-            const variableRefs = allReferences.filter(
-              (r) =>
-                (r.context === ReferenceContext.VARIABLE_USAGE ||
-                  r.context === ReferenceContext.FIELD_ACCESS ||
-                  r.name?.toLowerCase() === 'this' ||
-                  r.context === ReferenceContext.CHAIN_STEP) &&
-                callLine(r) === line,
-            );
+            const variableRefs = variableLikeReferencesByLine.get(line) ?? [];
             // Check if any variable ref is before this method call on the same line
             const methodCol =
               ref.location?.identifierRange?.startColumn ??
@@ -472,11 +489,14 @@ export const StaticContextValidator: Validator = {
         }
       }
 
+      const methodValidationMs = performance.now() - methodValidationStart;
+      const fieldValidationStart = performance.now();
+
       for (const ref of fieldAccesses) {
         const line = callLine(ref);
         if (!line) continue;
 
-        const isStaticContext = isInStaticContext(line, allSymbols);
+        const isStaticContext = isInStaticContext(line, staticRanges);
         const receiverIsStatic = isStaticReceiver(ref);
 
         // Skip when field is accessed on an instance (e.g. v1.b or property.Id)
@@ -517,13 +537,14 @@ export const StaticContextValidator: Validator = {
           if (receiverName) {
             const firstAsVar =
               symbolTable.lookup(receiverName, null) ??
-              allSymbols.find(
-                (s) =>
-                  s.name === receiverName &&
-                  (s.kind === SymbolKind.Variable ||
-                    s.kind === SymbolKind.Parameter ||
-                    s.kind === SymbolKind.Field),
-              );
+              symbolTable
+                .getVariableLikeSymbolsByName(receiverName)
+                .find(
+                  (symbol) =>
+                    symbol.kind === SymbolKind.Variable ||
+                    symbol.kind === SymbolKind.Parameter ||
+                    symbol.kind === SymbolKind.Field,
+                );
             hasInstanceReceiver =
               !!firstAsVar &&
               (firstAsVar.kind === SymbolKind.Variable ||
@@ -613,6 +634,16 @@ export const StaticContextValidator: Validator = {
         }
       }
 
+      yield* Effect.annotateCurrentSpan({
+        'diagnostic.static_context.method_call_count': methodCalls.length,
+        'diagnostic.static_context.method_validation_ms':
+          Math.round(methodValidationMs),
+        'diagnostic.static_context.field_access_count': fieldAccesses.length,
+        'diagnostic.static_context.field_validation_ms': Math.round(
+          performance.now() - fieldValidationStart,
+        ),
+      });
+
       return {
         isValid: errors.length === 0,
         errors,
@@ -638,4 +669,20 @@ function extractFieldAccessesFromChains(refs: SymbolReference[]): {
     }
   }
   return { fieldAccesses, chainRefByFieldRef };
+}
+
+/** Prefer parser-owned chains over a co-located compatibility leaf reference. */
+function isStandaloneFieldAccessCoveredByChain(
+  reference: SymbolReference,
+  chainFieldAccesses: readonly SymbolReference[],
+): boolean {
+  if (isChainedSymbolReference(reference)) return false;
+  return chainFieldAccesses.some(
+    (chainField) =>
+      chainField.name.toLowerCase() === reference.name.toLowerCase() &&
+      chainField.location.identifierRange.startLine ===
+        reference.location.identifierRange.startLine &&
+      chainField.location.identifierRange.startColumn ===
+        reference.location.identifierRange.startColumn,
+  );
 }

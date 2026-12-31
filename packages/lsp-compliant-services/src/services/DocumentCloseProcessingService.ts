@@ -77,8 +77,8 @@ export class DocumentCloseProcessingService implements IDocumentCloseProcessor {
       }
 
       // Drop the stored document only when it has no workspace backing (its
-      // sole copy was the editor buffer). Workspace documents keep their last
-      // known text until the client re-pushes on-disk content.
+      // sole copy was the editor buffer). VS Code restores discarded dirty
+      // edits through didChange before didClose, so workspace text is current.
       if (storage && !shouldRetainStoredDocumentOnClose(event.document.uri)) {
         try {
           await storage.deleteDocument(event.document.uri);

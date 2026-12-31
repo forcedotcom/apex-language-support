@@ -98,19 +98,23 @@ export class ApexSymbolProcessingManager {
    * @param documentVersion Optional document version for deduplication
    * @returns Task ID for tracking
    */
-  processSymbolTable(
+  async processSymbolTable(
     symbolTable: SymbolTable,
     fileUri: string,
     options: SymbolProcessingOptions = {},
     documentVersion?: number,
-  ): string {
+  ): Promise<string> {
     if (!this.isInitialized) {
       this.logger.warn(
         () =>
           'ApexSymbolProcessingManager not initialized, processing synchronously',
       );
       // Fallback to synchronous processing
-      this.symbolManager.addSymbolTable(symbolTable, fileUri, documentVersion);
+      await this.symbolManager.addSymbolTableAsync(
+        symbolTable,
+        fileUri,
+        documentVersion,
+      );
       return 'sync_fallback';
     }
 

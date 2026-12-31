@@ -17,6 +17,8 @@ import {
   DocumentSymbolParams,
   DocumentSymbol,
 } from 'vscode-languageserver-protocol';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import {
   enableConsoleLogging,
@@ -31,6 +33,15 @@ import {
 } from '../../src/documentSymbol/ApexDocumentSymbolProvider';
 
 import { ApexStorageInterface } from '../../src/storage/ApexStorageInterface';
+import { createMockLogger } from '../utils/mockLogger';
+
+const hugeServiceSource = readFileSync(
+  join(
+    __dirname,
+    '../../../apex-parser-ast/test/fixtures/performance/large-files/HugeService.cls',
+  ),
+  'utf8',
+);
 
 // Use real ApexSettingsManager instead of mock
 // The real settings manager provides comprehensive configuration that the parser needs
@@ -80,6 +91,52 @@ describe('DefaultApexDocumentSymbolProvider - Integration Tests', () => {
   });
 
   describe('Complex Apex Class Parsing - CommunitiesLandingController', () => {
+    it('matches the full-body declaration hierarchy for a large class', async () => {
+      const docUri = 'file:///HugeService.cls';
+      (storage.getDocument as Mock).mockResolvedValue(
+        TextDocument.create(docUri, 'apex', 1, hugeServiceSource),
+      );
+      const outlineWithoutBodyContent = (await Effect.runPromise(
+        symbolProvider.provideDocumentSymbols({
+          textDocument: { uri: docUri },
+        }),
+      )) as DocumentSymbol[] | null;
+      const {
+        CompilerService,
+        FullSymbolCollectorListener,
+        inTypeSymbolGroup,
+      } = await import('@salesforce/apex-lsp-parser-ast');
+      const fullResult = new CompilerService().compile(
+        hugeServiceSource,
+        docUri,
+        new FullSymbolCollectorListener(),
+        { includeComments: false },
+      );
+      const fullOutline = (await Effect.runPromise(
+        (symbolProvider as any)['provideDocumentSymbolsEffect'](
+          fullResult.result!.getFileScopeSymbols().filter(inTypeSymbolGroup),
+          fullResult.result!,
+          createMockLogger(),
+        ),
+      )) as DocumentSymbol[];
+
+      // The layered private collector intentionally has declaration-only field
+      // ranges, unlike the full collector's body-aware declarations. Outline
+      // consumers require the same type/member hierarchy, names, and kinds.
+      const declarationHierarchy = (
+        symbols: DocumentSymbol[] | null | undefined,
+      ) =>
+        symbols?.map(({ name, kind, children = [] }) => ({
+          name,
+          kind,
+          children: declarationHierarchy(children),
+        }));
+
+      expect(declarationHierarchy(outlineWithoutBodyContent)).toEqual(
+        declarationHierarchy(fullOutline),
+      );
+    }, 120_000);
+
     /**
      * This test validates the complete document symbol generation pipeline
      * using a realistic Apex class. It serves as a comprehensive regression test.

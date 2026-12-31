@@ -626,7 +626,7 @@ describe('WorkspaceBatchHandler', () => {
       setBatchIngestionDispatcher(
         vi.fn(
           () =>
-            new Promise((resolve) => {
+            new Promise<{ processedCount: number }>((resolve) => {
               release = () => resolve({ processedCount: 1 });
             }),
         ),

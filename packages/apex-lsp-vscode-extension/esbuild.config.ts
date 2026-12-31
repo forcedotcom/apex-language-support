@@ -53,6 +53,17 @@ const browserStubPlugin = {
         };
       },
     );
+    build.onResolve(
+      {
+        filter: /^@salesforce\/apex-lsp-shared\/observability\/workerTracing$/,
+      },
+      () => ({
+        path: join(
+          __dirname,
+          '../apex-lsp-shared/out/observability/workerTracing.browser.js',
+        ),
+      }),
+    );
   },
 };
 

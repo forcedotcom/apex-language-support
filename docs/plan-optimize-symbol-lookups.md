@@ -19,6 +19,13 @@ For a file with 1,000 symbols:
 
 These are straightforward `allSymbols.find((s) => s.id === someId)` patterns where `getSymbolById()` provides O(1) lookup.
 
+**Implemented exception — `VariableShadowingValidator`:** This validator now
+builds parser-table-derived, validator-local indexes once per validation pass:
+symbol ID, lower-cased name, fields by containing class and name, and cached
+containing method/class ownership. This removes its repeated full-table scans
+without expanding the shared `SymbolTable` API. Its cross-scope warning
+semantics are unchanged.
+
 **Pattern:**
 ```typescript
 // Before — O(n)

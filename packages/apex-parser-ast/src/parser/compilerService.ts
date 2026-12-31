@@ -33,7 +33,12 @@ import {
   CommentAssociation,
 } from './listeners/ApexCommentCollectorListener';
 import { CommentAssociator } from '../utils/CommentAssociator';
-import { SymbolKind, SymbolTable, type Range } from '../types/symbol';
+import {
+  SymbolKind,
+  SymbolTable,
+  type Range,
+  type SymbolTableMutationMetrics,
+} from '../types/symbol';
 import type { SymbolReference } from '../types/symbolReference';
 import { referenceKey } from '../symbols/ops/referenceIdentityKey';
 import { isBlockSymbol } from '../utils/symbolNarrowing';
@@ -85,7 +90,243 @@ export interface CompilationResult<T> {
    * stream the parser already built, so no second lex is needed.
    */
   tokens?: SourceToken[];
+  /** Aggregate parser/listener timings for a layered compilation invocation. */
+  layeredMetrics?: LayeredCompilationMetrics;
 }
+
+export interface LayeredCompilationMetrics {
+  parseTreeMs: number;
+  clearReferencesMs: number;
+  structureWalkMs: number;
+  listenerWalkMsByLayer: Partial<Record<SymbolCollectionLevel, number>>;
+  blockContentWalkMs: number;
+  methodBlockRebindMs: number;
+  detailLevelUpdateMs: number;
+  referenceCollectionMs: number;
+  sameFileResolutionMs: number;
+  occurrenceCollectionMs: number;
+  namespaceResolutionMs: number;
+  fullListenerSymbolTableMutations?: SymbolTableMutationMetrics;
+  blockContentSymbolTableMutations?: SymbolTableMutationMetrics;
+  fullListenerCallbackMetrics?: ListenerCallbackMetrics;
+  fullListenerLocalVariableMetrics?: Readonly<
+    ReturnType<ApexSymbolCollectorListener['getLocalVariableMetrics']>
+  >;
+  fullListenerExpressionListMetrics?: Readonly<
+    ReturnType<ApexSymbolCollectorListener['getExpressionListMetrics']>
+  >;
+  fullListenerChainFinalizationMetrics?: Readonly<
+    ReturnType<ApexSymbolCollectorListener['getChainFinalizationMetrics']>
+  >;
+  fullListenerTypeRefMetrics?: Readonly<
+    ReturnType<ApexSymbolCollectorListener['getTypeRefMetrics']>
+  >;
+}
+
+export interface ListenerCallbackMetrics {
+  elapsedMsByFamily: Record<string, number>;
+  countByFamily: Record<string, number>;
+  elapsedMsByDominantSubfamily: Record<string, number>;
+  countByDominantSubfamily: Record<string, number>;
+  elapsedMsByTypeOrExpressionCallback: Record<string, number>;
+  countByTypeOrExpressionCallback: Record<string, number>;
+}
+
+const createSymbolTableMutationMetrics = (): SymbolTableMutationMetrics => ({
+  addSymbolMs: 0,
+  semanticSymbolAddCount: 0,
+  blockSymbolAddCount: 0,
+  addReferenceMs: 0,
+  referenceAddCount: 0,
+});
+
+const scopeCallbackPattern = new RegExp(
+  [
+    'Block',
+    'IfStatement',
+    'WhileStatement',
+    'ForStatement',
+    'ForControl',
+    'ForUpdate',
+    'TryStatement',
+    'CatchClause',
+    'FinallyBlock',
+    'SwitchStatement',
+    'WhenControl',
+    'DoWhileStatement',
+    'RunAsStatement',
+  ].join('|'),
+);
+
+const expressionCallbackPattern = new RegExp(
+  [
+    'IdPrimary',
+    'PrimaryExpression',
+    'AssignExpression',
+    'ArrayExpression',
+    'CastExpression',
+    'SubExpression',
+    'InstanceOfExpression',
+    'ExpressionList',
+    'ParExpression',
+    'Arguments',
+  ].join('|'),
+);
+
+const queryDmlCallbackPattern = new RegExp(
+  [
+    'Query',
+    'Soql',
+    'FromNameList',
+    'InsertStatement',
+    'UpdateStatement',
+    'DeleteStatement',
+    'UndeleteStatement',
+    'UpsertStatement',
+    'MergeStatement',
+  ].join('|'),
+);
+
+const listenerCallbackFamily = (property: string): string | undefined => {
+  if (!/^(enter|exit)/.test(property)) return undefined;
+  if (
+    /^(enter|exit)(EveryRule|CompilationUnit|AnonymousUnit|TriggerUnit)$/.test(
+      property,
+    )
+  ) {
+    return 'walker';
+  }
+  if (
+    /(Class|Interface|Enum|Method|Constructor|FormalParameter|Field|Property|VariableDeclarator)/.test(
+      property,
+    )
+  ) {
+    return 'declaration';
+  }
+  if (scopeCallbackPattern.test(property)) {
+    return 'scope';
+  }
+  if (/(TypeRef|TypeList|TypeName|TypeArguments)/.test(property)) {
+    return 'type';
+  }
+  if (
+    /(MethodCallExpression|MethodCall|DotMethodCall|DotExpression)/.test(
+      property,
+    )
+  ) {
+    return 'call';
+  }
+  if (expressionCallbackPattern.test(property)) {
+    return 'expression';
+  }
+  if (queryDmlCallbackPattern.test(property)) {
+    return 'query_dml';
+  }
+  return 'other';
+};
+
+const listenerCallbackDominantSubfamily = (
+  property: string,
+  family: string,
+): string | undefined => {
+  if (family === 'declaration') {
+    if (
+      /(ClassDeclaration|InterfaceDeclaration|EnumDeclaration)/.test(property)
+    ) {
+      return 'declaration.type';
+    }
+    if (
+      /(MethodDeclaration|ConstructorDeclaration|InterfaceMethodDeclaration)/.test(
+        property,
+      )
+    ) {
+      return 'declaration.method_constructor';
+    }
+    if (/(FormalParameter|FormalParameters)/.test(property)) {
+      return 'declaration.parameter';
+    }
+    if (
+      /(FieldDeclaration|PropertyDeclaration|ClassBodyDeclaration)/.test(
+        property,
+      )
+    ) {
+      return 'declaration.field_property';
+    }
+    if (
+      /(LocalVariableDeclaration|VariableDeclarator|VariableDeclarators)/.test(
+        property,
+      )
+    ) {
+      return 'declaration.local_variable';
+    }
+  }
+  if (family === 'query_dml') {
+    if (/(Query|Soql)/.test(property)) return 'query_dml.query';
+    if (/FromNameList/.test(property)) return 'query_dml.from';
+    if (
+      /(Insert|Update|Delete|Undelete|Upsert|Merge)Statement/.test(property)
+    ) {
+      return 'query_dml.dml';
+    }
+  }
+  return undefined;
+};
+
+const createListenerCallbackMetrics = (): ListenerCallbackMetrics => ({
+  elapsedMsByFamily: {},
+  countByFamily: {},
+  elapsedMsByDominantSubfamily: {},
+  countByDominantSubfamily: {},
+  elapsedMsByTypeOrExpressionCallback: {},
+  countByTypeOrExpressionCallback: {},
+});
+
+const measureListenerCallbacks = <
+  T extends BaseApexParserListener<SymbolTable>,
+>(
+  listener: T,
+  metrics: ListenerCallbackMetrics,
+): T =>
+  new Proxy(listener, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver);
+      if (typeof property !== 'string' || typeof value !== 'function') {
+        return value;
+      }
+      const family = listenerCallbackFamily(property);
+      if (!family) return value;
+      const dominantSubfamily = listenerCallbackDominantSubfamily(
+        property,
+        family,
+      );
+      return (...args: unknown[]) => {
+        const startedAt = performance.now();
+        try {
+          return value.apply(target, args);
+        } finally {
+          const elapsedMs = performance.now() - startedAt;
+          metrics.elapsedMsByFamily[family] =
+            (metrics.elapsedMsByFamily[family] ?? 0) + elapsedMs;
+          metrics.countByFamily[family] =
+            (metrics.countByFamily[family] ?? 0) + 1;
+          if (dominantSubfamily) {
+            metrics.elapsedMsByDominantSubfamily[dominantSubfamily] =
+              (metrics.elapsedMsByDominantSubfamily[dominantSubfamily] ?? 0) +
+              elapsedMs;
+            metrics.countByDominantSubfamily[dominantSubfamily] =
+              (metrics.countByDominantSubfamily[dominantSubfamily] ?? 0) + 1;
+          }
+          if (family === 'type' || family === 'expression') {
+            metrics.elapsedMsByTypeOrExpressionCallback[property] =
+              (metrics.elapsedMsByTypeOrExpressionCallback[property] ?? 0) +
+              elapsedMs;
+            metrics.countByTypeOrExpressionCallback[property] =
+              (metrics.countByTypeOrExpressionCallback[property] ?? 0) + 1;
+          }
+        }
+      };
+    },
+  }) as T;
 
 export interface CompilationResultWithComments<T> extends CompilationResult<T> {
   comments: ApexComment[];
@@ -383,7 +624,14 @@ export class CompilerService {
 
       let comments: ApexComment[] = [];
       if (commentCollector) {
-        ApexParseTreeWalker.DEFAULT.walk(commentCollector, parseTree);
+        // Anonymous Apex is wrapped in a synthetic block. Preserve the legacy
+        // parser-walk order (including the synthetic trailing brace's token
+        // behavior) for this public compilation result.
+        if (parseTree instanceof BlockContext) {
+          ApexParseTreeWalker.DEFAULT.walk(commentCollector, parseTree);
+        } else {
+          commentCollector.collectFromTokenStream(tokenStream);
+        }
         comments = commentCollector.getResult();
       }
 
@@ -656,6 +904,19 @@ export class CompilerService {
     );
 
     try {
+      const layeredMetrics: LayeredCompilationMetrics = {
+        parseTreeMs: 0,
+        clearReferencesMs: 0,
+        structureWalkMs: 0,
+        listenerWalkMsByLayer: {},
+        blockContentWalkMs: 0,
+        methodBlockRebindMs: 0,
+        detailLevelUpdateMs: 0,
+        referenceCollectionMs: 0,
+        sameFileResolutionMs: 0,
+        occurrenceCollectionMs: 0,
+        namespaceResolutionMs: 0,
+      };
       // Enforce dependencies: if layer n is requested, include all layers < n
       const enforceDependencies = options.enforceDependencies !== false; // Default: true
       const requestedLayers = enforceDependencies
@@ -668,6 +929,7 @@ export class CompilerService {
       );
 
       // Create or reuse parse tree
+      const parseTreeStartedAt = performance.now();
       let parseTreeResult: ParseTreeResult;
       if (cachedParseTree) {
         if (isParseTreeResult(cachedParseTree)) {
@@ -682,6 +944,7 @@ export class CompilerService {
       } else {
         parseTreeResult = this.createParseTree(fileContent, fileName);
       }
+      layeredMetrics.parseTreeMs = performance.now() - parseTreeStartedAt;
       const { parseTree, errorListener } = parseTreeResult;
 
       if (cachedParseTree) {
@@ -707,13 +970,19 @@ export class CompilerService {
         (requestedLayers[requestedLayers.length - 1] === 'full' ||
           existingSymbolTable.getDetailLevel() !== 'full')
       ) {
+        const clearReferencesStartedAt = performance.now();
         symbolTable.clearReferences();
+        layeredMetrics.clearReferencesMs =
+          performance.now() - clearReferencesStartedAt;
       }
 
       // Step 0: Establish block structure (must run first)
       const structureListener = new StructureListener(symbolTable);
       structureListener.setCurrentFileUri(fileName);
+      const structureWalkStartedAt = performance.now();
       ApexParseTreeWalker.DEFAULT.walk(structureListener, parseTree);
+      layeredMetrics.structureWalkMs =
+        performance.now() - structureWalkStartedAt;
 
       // Apply listeners in order (public-api -> protected -> private)
       for (const layer of requestedLayers) {
@@ -727,7 +996,36 @@ export class CompilerService {
         }
 
         // Walk the same parse tree with this listener
-        walkRoot(listener, parseTree);
+        const listenerWalkStartedAt = performance.now();
+        const listenerMutationMetrics =
+          layer === 'full' ? createSymbolTableMutationMetrics() : undefined;
+        const listenerCallbackMetrics =
+          layer === 'full' ? createListenerCallbackMetrics() : undefined;
+        const listenerForWalk = listenerCallbackMetrics
+          ? measureListenerCallbacks(listener, listenerCallbackMetrics)
+          : listener;
+        if (listenerMutationMetrics) {
+          symbolTable.measureMutations(listenerMutationMetrics, () =>
+            walkRoot(listenerForWalk, parseTree),
+          );
+          layeredMetrics.fullListenerSymbolTableMutations =
+            listenerMutationMetrics;
+          layeredMetrics.fullListenerCallbackMetrics = listenerCallbackMetrics;
+          if (listener instanceof ApexSymbolCollectorListener) {
+            layeredMetrics.fullListenerLocalVariableMetrics =
+              listener.getLocalVariableMetrics();
+            layeredMetrics.fullListenerExpressionListMetrics =
+              listener.getExpressionListMetrics();
+            layeredMetrics.fullListenerChainFinalizationMetrics =
+              listener.getChainFinalizationMetrics();
+            layeredMetrics.fullListenerTypeRefMetrics =
+              listener.getTypeRefMetrics();
+          }
+        } else {
+          walkRoot(listenerForWalk, parseTree);
+        }
+        layeredMetrics.listenerWalkMsByLayer[layer] =
+          performance.now() - listenerWalkStartedAt;
 
         this.logger.debug(
           () =>
@@ -748,7 +1046,16 @@ export class CompilerService {
         try {
           const blockContentListener = new BlockContentListener(symbolTable);
           blockContentListener.setCurrentFileUri(fileName);
-          ApexParseTreeWalker.DEFAULT.walk(blockContentListener, parseTree);
+          const blockContentWalkStartedAt = performance.now();
+          const blockContentMutationMetrics =
+            createSymbolTableMutationMetrics();
+          symbolTable.measureMutations(blockContentMutationMetrics, () =>
+            ApexParseTreeWalker.DEFAULT.walk(blockContentListener, parseTree),
+          );
+          layeredMetrics.blockContentSymbolTableMutations =
+            blockContentMutationMetrics;
+          layeredMetrics.blockContentWalkMs =
+            performance.now() - blockContentWalkStartedAt;
         } catch (error) {
           this.logger.warn(
             () => `Failed to apply BlockContentListener: ${error}`,
@@ -757,6 +1064,7 @@ export class CompilerService {
       }
       // Structure blocks predate semantic collection. Rebind method blocks by
       // parser position after layered collection so overloads keep their own owner.
+      const methodBlockRebindStartedAt = performance.now();
       for (const block of symbolTable.getAllSymbols()) {
         if (!isBlockSymbol(block) || block.scopeType !== 'method') {
           continue;
@@ -776,6 +1084,8 @@ export class CompilerService {
           block.parentId = owner.id;
         }
       }
+      layeredMetrics.methodBlockRebindMs =
+        performance.now() - methodBlockRebindStartedAt;
       const targetSymbolCollectionLevel = highestLayer;
       // INVARIANT: All symbols are updated to targetSymbolCollectionLevel HERE, after all listeners
       // have run (including BlockContentListener at line ~586). This single write is the
@@ -786,12 +1096,15 @@ export class CompilerService {
       //   (a) This loop runs before compileLayered returns (synchronous).
       //   (b) LayerEnrichmentService calls symbolManager.addSymbolTable() only after
       //       compileLayered returns, so no external reader can observe a partially-updated table.
+      const detailLevelUpdateStartedAt = performance.now();
       for (const symbol of symbolTable.getAllSymbols()) {
         if (symbol._detailLevel) {
           symbol._detailLevel =
             targetSymbolCollectionLevel as SymbolCollectionLevel;
         }
       }
+      layeredMetrics.detailLevelUpdateMs =
+        performance.now() - detailLevelUpdateStartedAt;
       this.logger.debug(
         () =>
           `Updated all symbols in ${fileName} to _detailLevel=${targetSymbolCollectionLevel}`,
@@ -816,7 +1129,10 @@ export class CompilerService {
         }
 
         // Walk parse tree again to collect references
+        const referenceCollectionStartedAt = performance.now();
         walkRoot(referenceCollector, parseTree);
+        layeredMetrics.referenceCollectionMs =
+          performance.now() - referenceCollectionStartedAt;
 
         // Full detail records body call sites in the main reference list, so
         // any occurrence references from an earlier declaration-level
@@ -825,13 +1141,19 @@ export class CompilerService {
           symbolTable.setOccurrenceReferences([]);
           symbolTable.setMetadata({ occurrencesIncomplete: false });
         } else if (options.collectBodyOccurrences !== false) {
+          const occurrenceCollectionStartedAt = performance.now();
           collectBodyOccurrences(symbolTable, parseTree, fileName);
+          layeredMetrics.occurrenceCollectionMs =
+            performance.now() - occurrenceCollectionStartedAt;
         }
 
         // Optionally resolve references
         if (resolveReferences) {
+          const sameFileResolutionStartedAt = performance.now();
           const resolver = new ApexReferenceResolver();
           resolver.resolveSameFileReferences(symbolTable, fileName);
+          layeredMetrics.sameFileResolutionMs =
+            performance.now() - sameFileResolutionStartedAt;
         }
       }
 
@@ -841,17 +1163,21 @@ export class CompilerService {
         fileName,
       );
       const symbolProvider = this.createSymbolProvider();
+      const namespaceResolutionStartedAt = performance.now();
       this.namespaceResolutionService.resolveDeferredReferences(
         symbolTable,
         compilationContext,
         symbolProvider,
       );
+      layeredMetrics.namespaceResolutionMs =
+        performance.now() - namespaceResolutionStartedAt;
 
       const result: CompilationResult<SymbolTable> = {
         fileName,
         result: symbolTable,
         errors: errorListener.getErrors(),
         warnings: [],
+        layeredMetrics,
       };
 
       this.logger.debug(

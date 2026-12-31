@@ -42,5 +42,7 @@ export type {
 
 export { CommandPerformanceAggregator } from './commandPerformanceAggregator';
 
+export { withExtractedTraceContext } from './traceContext';
+
 export { collectStartupSnapshot, generateSessionId } from './startupSnapshot';
 export type { StartupSnapshotParams } from './startupSnapshot';

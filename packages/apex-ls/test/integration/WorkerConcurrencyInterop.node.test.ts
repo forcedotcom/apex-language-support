@@ -186,10 +186,9 @@ describe('Worker concurrency + interop (live assistance bus)', () => {
         dispatcher.awaitSymbolDataReady!(URI, 1, SMALL_BUDGET_MS),
       );
 
-      // 2. Change to v2 (beta) DETACHED: dispatch() awaits the store leg (arming
-      //    an UNSETTLED v2 latch) before returning the compile promise, so v2 is
-      //    armed-but-unmerged the instant this fork yields. The gate below races
-      //    the v2 compile.
+      // 2. Change to v2 (beta) DETACHED. Lifecycle dispatch now returns after
+      //    storing/arming v2 and its compile continues in the background, so the
+      //    gate below races the v2 compile.
       openDocs.set(URI, classV2);
       const v2Fiber = yield* Effect.forkDetach(
         Effect.promise(() =>
@@ -208,8 +207,13 @@ describe('Worker concurrency + interop (live assistance bus)', () => {
       );
       const waitedMs = (yield* Effect.sync(() => Date.now())) - startedAt;
 
-      // Let v2 finish so the final query reflects a settled state.
+      // The detached lifecycle dispatch settles after storage; separately await
+      // its version-bound compile before reading the final graph.
       yield* Fiber.join(v2Fiber);
+      const finalReadiness = yield* Effect.promise(() =>
+        dispatcher.awaitSymbolDataReady!(URI, 2, 10_000),
+      );
+      expect(finalReadiness.ready).toBe(true);
 
       const query = (yield* Effect.promise(() =>
         dispatcher.queryDataOwner('QuerySymbolSubset', { uris: [URI] }),
@@ -337,9 +341,9 @@ describe('Worker concurrency + interop (live assistance bus)', () => {
         ),
       );
 
-      // The write-back: a fresh symbol table for writtenUri at v1. We re-query
-      // its already-merged table and re-submit it as an enriched write-back at a
-      // higher detail level so it is ACCEPTED (detail level increases).
+      // The lifecycle compile can already have committed a full-detail table at
+      // v1. Mark this as semantic enrichment so the write-back is accepted as a
+      // resolution update rather than rejected as a same-detail replay.
       const writeBack = Effect.promise(() =>
         dispatcher.queryDataOwner('UpdateSymbolSubset', {
           uri: writtenUri,
@@ -352,6 +356,7 @@ describe('Worker concurrency + interop (live assistance bus)', () => {
             fileUri: writtenUri,
           },
           enrichedDetailLevel: 'full',
+          semanticEnrichment: true,
           sourceWorkerId: 'test-writer',
         }),
       );

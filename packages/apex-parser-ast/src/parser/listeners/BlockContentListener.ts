@@ -414,7 +414,81 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
       if (this.shouldSuppress(ctx)) {
         return;
       }
-      this.captureDotExpressionReference(ctx);
+
+      const anyId = ctx.anyId();
+      const objectExpr = ctx.expression();
+      if (!anyId || !objectExpr) return;
+
+      const receiverName = this.extractQualifierFromExpression(objectExpr);
+      if (!receiverName) return;
+
+      const memberName = anyId.getText();
+      const memberLocation = this.getLocationForReference(anyId);
+      this.symbolTable.addTypeReference(
+        SymbolReferenceFactory.createFieldAccessReference(
+          memberName,
+          memberLocation,
+          receiverName,
+          this.getCurrentMethodName(ctx),
+          'read',
+        ),
+      );
+
+      // A direct receiver can name either a type (Mode.ON) or a variable
+      // (record.Name). Preserve the head as a qualifier reference at its own
+      // token so declaration-level tables retain type occurrences.
+      if (isContextType(objectExpr, PrimaryExpressionContext)) {
+        const head = extractHeadIdentifierUsages(objectExpr, (c) =>
+          this.getLocationForReference(c),
+        )[0];
+        if (head && head.name !== 'this') {
+          this.symbolTable.addTypeReference(
+            SymbolReferenceFactory.createClassReference(
+              head.name,
+              head.location,
+              this.getCurrentMethodName(ctx),
+            ),
+          );
+        }
+      }
+
+      if (!this.isDirectMemberReceiver(objectExpr)) return;
+
+      const receiverLocation = this.getLocationForReference(objectExpr);
+      const receiver = this.createExpressionNode(
+        receiverName,
+        receiverLocation,
+        // A direct receiver can be an identifier, a type, `this`, or `super`.
+        // Keep it ambiguous so normal type/class references at the same
+        // location remain available to the resolver rather than incorrectly
+        // asserting a lexical variable use.
+        ReferenceContext.CHAIN_STEP,
+      );
+      const member = this.createExpressionNode(
+        memberName,
+        memberLocation,
+        ReferenceContext.FIELD_ACCESS,
+      );
+      this.symbolTable.addTypeReference(
+        new EnhancedSymbolReference(
+          `${receiverName}.${memberName}`,
+          {
+            symbolRange: {
+              startLine: receiverLocation.symbolRange.startLine,
+              startColumn: receiverLocation.symbolRange.startColumn,
+              endLine: memberLocation.symbolRange.endLine,
+              endColumn: memberLocation.symbolRange.endColumn,
+            },
+            identifierRange: memberLocation.identifierRange,
+          },
+          ReferenceContext.FIELD_ACCESS,
+          {
+            parentContext: this.getCurrentMethodName(ctx),
+            chainNodes: [receiver, member],
+            accessValidationState: 'syntax_only',
+          },
+        ),
+      );
     } catch (error) {
       this.logger.warn(() => `Error capturing dot expression: ${error}`);
     }
@@ -1098,56 +1172,6 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
     this.symbolTable.addTypeReference(reference);
   }
 
-  private captureDotExpressionReference(ctx: DotExpressionContext): void {
-    const anyId = ctx.anyId();
-    if (!anyId) {
-      return;
-    }
-
-    const fieldName = anyId.getText();
-    if (!fieldName) {
-      return;
-    }
-    const fieldLocation = this.getLocationForReference(anyId);
-    const objectExpr = ctx.expression();
-    const parentContext = this.getCurrentMethodName(ctx);
-
-    if (objectExpr) {
-      const objectIdentifiers =
-        this.extractIdentifiersFromExpression(objectExpr);
-      // The receiver head may be a class (SomeClass.STATIC_FIELD) or a variable
-      // (obj.field), so it is not a VARIABLE_USAGE. Emit it as a qualifier
-      // reference at its OWN token — the same shape processStandaloneMethodCall
-      // uses for call qualifiers — so declaration-level (public-api) tables
-      // report the head of a field read (W-25371142).
-      if (isContextType(objectExpr, PrimaryExpressionContext)) {
-        const head = extractHeadIdentifierUsages(objectExpr, (c) =>
-          this.getLocationForReference(c),
-        )[0];
-        if (head && head.name !== 'this') {
-          this.symbolTable.addTypeReference(
-            SymbolReferenceFactory.createClassReference(
-              head.name,
-              head.location,
-              parentContext,
-            ),
-          );
-        }
-      }
-
-      const objectName = objectIdentifiers[0];
-      if (!objectName) return;
-      const fieldRef = SymbolReferenceFactory.createFieldAccessReference(
-        fieldName,
-        fieldLocation,
-        objectName,
-        parentContext,
-        'read',
-      );
-      this.symbolTable.addTypeReference(fieldRef);
-    }
-  }
-
   private processStandaloneMethodCall(
     ctx: DotMethodCallContext,
     methodName: string,
@@ -1298,6 +1322,18 @@ export class BlockContentListener extends BaseApexParserListener<SymbolTable> {
   private extractQualifierFromExpression(expr: any): string | undefined {
     const identifiers = this.extractIdentifiersFromExpression(expr);
     return identifiers[0];
+  }
+
+  /** Whether the grammar proves that this member has a single-token receiver. */
+  private isDirectMemberReceiver(expr: ParserRuleContext): boolean {
+    if (!isContextType(expr, PrimaryExpressionContext)) return false;
+    const primary = expr.primary();
+    return (
+      isContextType(primary, IdPrimaryContext) ||
+      isContextType(primary, ThisPrimaryContext) ||
+      isContextType(primary, SuperPrimaryContext) ||
+      isContextType(primary, TypeRefPrimaryContext)
+    );
   }
 
   private createExpressionNode(

@@ -78,6 +78,15 @@ export interface ValidatorRegistration {
   readonly priority: number;
 }
 
+/** Parser-derived validation coverage for one tier and semantic snapshot. */
+export interface ValidatorPrerequisiteCoverage {
+  readonly eligibleValidatorNames: readonly string[];
+  readonly deferredValidators: readonly {
+    readonly name: string;
+    readonly prerequisites: ValidatorPrerequisites;
+  }[];
+}
+
 /**
  * ValidatorRegistry Service interface
  * Manages the collection of validators and provides lookup by tier
@@ -302,10 +311,14 @@ class ValidatorRegistryImpl implements ValidatorRegistryService {
         );
       }
 
-      // Run all validators, collecting results
-      // Use Effect.all to run them in sequence (could be parallel if needed)
-      const results = yield* Effect.all(
-        validators.map((validator) =>
+      // A validator can perform thousands of synchronous parser-table and graph
+      // lookups. They execute on this worker's single event loop, so unbounded
+      // fibers only create contention and make mutable semantic enrichment race
+      // with other reads. Keep priority order and run each validator to
+      // completion before beginning the next.
+      const results = yield* Effect.forEach(
+        validators,
+        (validator) =>
           Effect.gen(function* () {
             // Check if prerequisites are met
             const prerequisitesMet = checkValidatorPrerequisites(
@@ -331,20 +344,44 @@ class ValidatorRegistryImpl implements ValidatorRegistryService {
 
             yield* Effect.logDebug(`Running validator: ${validator.name}`);
 
-            // Wrap validator execution with error handling
-            const result = yield* validator.validate(symbolTable, options).pipe(
-              Effect.catch((error) =>
-                Effect.gen(function* () {
-                  yield* Effect.logError(
-                    `Validator ${validator.name} failed: ${error.message}`,
-                  );
-                  // Return a validation result indicating validator failure
-                  return {
-                    isValid: true, // Don't fail the whole validation
-                    errors: [],
-                    warnings: [`Internal validator error: ${validator.name}`],
-                  } as ValidationResult;
-                }),
+            // Wrap each validator so large-document diagnostics retain
+            // parser-owned prerequisite provenance in the trace.
+            const result = yield* Effect.withSpan('diagnostic.validator', {
+              attributes: {
+                'diagnostic.validator.id': validator.id,
+                'diagnostic.validator.name': validator.name,
+                'diagnostic.validator.tier': validator.tier,
+                'diagnostic.validator.required_detail_level':
+                  validator.prerequisites.requiredDetailLevel ?? 'none',
+                'diagnostic.validator.requires_references':
+                  validator.prerequisites.requiresReferences,
+                'diagnostic.validator.requires_cross_file_resolution':
+                  validator.prerequisites.requiresCrossFileResolution,
+              },
+            })(
+              validator.validate(symbolTable, options).pipe(
+                Effect.catch((error) =>
+                  Effect.gen(function* () {
+                    yield* Effect.logError(
+                      `Validator ${validator.name} failed: ${error.message}`,
+                    );
+                    // Return a validation result indicating validator failure
+                    return {
+                      isValid: true, // Don't fail the whole validation
+                      errors: [],
+                      warnings: [`Internal validator error: ${validator.name}`],
+                    } as ValidationResult;
+                  }),
+                ),
+                Effect.tap((validationResult) =>
+                  Effect.annotateCurrentSpan({
+                    'diagnostic.validator.error_count':
+                      validationResult.errors.length,
+                    'diagnostic.validator.warning_count':
+                      validationResult.warnings.length,
+                    'diagnostic.validator.is_valid': validationResult.isValid,
+                  }),
+                ),
               ),
             );
 
@@ -352,8 +389,7 @@ class ValidatorRegistryImpl implements ValidatorRegistryService {
             // This prevents duplicate diagnostics when duplicate symbols exist
             return deduplicateValidationResult(result);
           }),
-        ),
-        { concurrency: 'unbounded' },
+        { concurrency: 1 },
       );
 
       // Apply enrichment from validation results
@@ -430,6 +466,38 @@ export const getValidatorsByTier = (
   Effect.gen(function* () {
     const registry = yield* ValidatorRegistry;
     return yield* registry.getValidatorsByTier(tier);
+  });
+
+/** Report which validators can soundly run against the supplied parser state. */
+export const getValidatorPrerequisiteCoverage = (
+  tier: ValidationTier,
+  symbolTable: SymbolTable,
+  options: ValidationOptions,
+): Effect.Effect<ValidatorPrerequisiteCoverage, never, ValidatorRegistry> =>
+  Effect.gen(function* () {
+    const validators = yield* getValidatorsByTier(tier);
+    const eligibleValidatorNames: string[] = [];
+    const deferredValidators: Array<{
+      name: string;
+      prerequisites: ValidatorPrerequisites;
+    }> = [];
+    for (const validator of validators) {
+      if (
+        checkValidatorPrerequisites(
+          validator.prerequisites,
+          symbolTable,
+          options,
+        )
+      ) {
+        eligibleValidatorNames.push(validator.name);
+      } else {
+        deferredValidators.push({
+          name: validator.name,
+          prerequisites: validator.prerequisites,
+        });
+      }
+    }
+    return { eligibleValidatorNames, deferredValidators };
   });
 
 /**

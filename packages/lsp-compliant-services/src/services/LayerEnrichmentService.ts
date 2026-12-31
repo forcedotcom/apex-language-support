@@ -14,6 +14,7 @@ import {
   WorkDoneProgressReport,
   WorkDoneProgressEnd,
 } from '@salesforce/apex-lsp-shared';
+import { withExtractedTraceContext } from '@salesforce/apex-lsp-shared/observability/workerTracing';
 import {
   ISymbolManager,
   CompilerService,
@@ -205,6 +206,7 @@ export class LayerEnrichmentService {
     targetSymbolCollectionLevel: SymbolCollectionLevel,
     strategy: FileSelectionStrategy,
     workDoneToken?: ProgressToken | SharedProgressToken,
+    traceContext?: string,
   ): Promise<void> {
     if (fileUris.length === 0) {
       return;
@@ -284,10 +286,13 @@ export class LayerEnrichmentService {
 
     // Enrich files with progress reporting
     await Effect.runPromise(
-      this.enrichFilesEffect(
-        filesToEnrich,
-        targetSymbolCollectionLevel,
-        workDoneToken,
+      withExtractedTraceContext(
+        { traceContext },
+        this.enrichFilesEffect(
+          filesToEnrich,
+          targetSymbolCollectionLevel,
+          workDoneToken,
+        ),
       ),
     );
 
@@ -347,8 +352,11 @@ export class LayerEnrichmentService {
           }
 
           // Get existing symbol table
-          const existingSymbolTable = yield* Effect.promise(() =>
-            self.symbolManager.getSymbolTableForFile(uri),
+          const existingSymbolTable = yield* Effect.withSpan(
+            'layerEnrichment.prepareTable',
+            { attributes: { uri, documentVersion: version } },
+          )(
+            Effect.promise(() => self.symbolManager.getSymbolTableForFile(uri)),
           );
 
           // Try to get cached parse tree for reuse
@@ -362,35 +370,494 @@ export class LayerEnrichmentService {
           }
 
           // Compile with additional layers
-          const result = self.compilerService.compileLayered(
-            document.getText(),
-            uri,
-            layersToApply,
-            existingSymbolTable || undefined,
+          const result = yield* Effect.withSpan(
+            'layerEnrichment.compileLayered',
             {
-              collectReferences: true,
-              resolveReferences: true,
+              attributes: {
+                uri,
+                documentVersion: version,
+                layerCount: layersToApply.length,
+                targetDetailLevel: targetSymbolCollectionLevel,
+                reusedParseTree: cachedParseTree != null,
+              },
             },
-            cachedParseTree || undefined,
+          )(
+            Effect.sync(() =>
+              self.compilerService.compileLayered(
+                document.getText(),
+                uri,
+                layersToApply,
+                existingSymbolTable || undefined,
+                {
+                  collectReferences: true,
+                  resolveReferences: true,
+                },
+                cachedParseTree || undefined,
+              ),
+            ).pipe(
+              Effect.tap((compilation) => {
+                const metrics = compilation.layeredMetrics;
+                return metrics
+                  ? Effect.annotateCurrentSpan({
+                      'layerEnrichment.parse_tree_ms': Math.round(
+                        metrics.parseTreeMs,
+                      ),
+                      'layerEnrichment.clear_references_ms': Math.round(
+                        metrics.clearReferencesMs,
+                      ),
+                      'layerEnrichment.structure_walk_ms': Math.round(
+                        metrics.structureWalkMs,
+                      ),
+                      'layerEnrichment.listener_public_api_ms': Math.round(
+                        metrics.listenerWalkMsByLayer['public-api'] ?? 0,
+                      ),
+                      'layerEnrichment.listener_protected_ms': Math.round(
+                        metrics.listenerWalkMsByLayer.protected ?? 0,
+                      ),
+                      'layerEnrichment.listener_private_ms': Math.round(
+                        metrics.listenerWalkMsByLayer.private ?? 0,
+                      ),
+                      'layerEnrichment.listener_full_ms': Math.round(
+                        metrics.listenerWalkMsByLayer.full ?? 0,
+                      ),
+                      'layerEnrichment.block_content_walk_ms': Math.round(
+                        metrics.blockContentWalkMs,
+                      ),
+                      'layerEnrichment.method_block_rebind_ms': Math.round(
+                        metrics.methodBlockRebindMs,
+                      ),
+                      'layerEnrichment.detail_level_update_ms': Math.round(
+                        metrics.detailLevelUpdateMs,
+                      ),
+                      'layerEnrichment.reference_collection_ms': Math.round(
+                        metrics.referenceCollectionMs,
+                      ),
+                      'layerEnrichment.same_file_resolution_ms': Math.round(
+                        metrics.sameFileResolutionMs,
+                      ),
+                      'layerEnrichment.occurrence_collection_ms': Math.round(
+                        metrics.occurrenceCollectionMs,
+                      ),
+                      'layerEnrichment.namespace_resolution_ms': Math.round(
+                        metrics.namespaceResolutionMs,
+                      ),
+                      'layerEnrichment.full_listener_symbol_table_add_ms':
+                        Math.round(
+                          metrics.fullListenerSymbolTableMutations
+                            ?.addSymbolMs ?? 0,
+                        ),
+                      'layerEnrichment.full_listener_semantic_symbol_add_count':
+                        metrics.fullListenerSymbolTableMutations
+                          ?.semanticSymbolAddCount ?? 0,
+                      'layerEnrichment.full_listener_block_symbol_add_count':
+                        metrics.fullListenerSymbolTableMutations
+                          ?.blockSymbolAddCount ?? 0,
+                      'layerEnrichment.full_listener_reference_add_ms':
+                        Math.round(
+                          metrics.fullListenerSymbolTableMutations
+                            ?.addReferenceMs ?? 0,
+                        ),
+                      'layerEnrichment.full_listener_reference_add_count':
+                        metrics.fullListenerSymbolTableMutations
+                          ?.referenceAddCount ?? 0,
+                      'layerEnrichment.full_listener_callback_profile':
+                        JSON.stringify(
+                          Object.entries(
+                            metrics.fullListenerCallbackMetrics
+                              ?.elapsedMsByFamily ?? {},
+                          )
+                            .sort(([, left], [, right]) => right - left)
+                            .map(([family, elapsedMs]) => ({
+                              family,
+                              elapsedMs: Math.round(elapsedMs),
+                              count:
+                                metrics.fullListenerCallbackMetrics
+                                  ?.countByFamily[family] ?? 0,
+                            })),
+                        ),
+                      'layerEnrichment.full_listener_dominant_callback_profile':
+                        JSON.stringify(
+                          Object.entries(
+                            metrics.fullListenerCallbackMetrics
+                              ?.elapsedMsByDominantSubfamily ?? {},
+                          )
+                            .sort(([, left], [, right]) => right - left)
+                            .map(([family, elapsedMs]) => ({
+                              family,
+                              elapsedMs: Math.round(elapsedMs),
+                              count:
+                                metrics.fullListenerCallbackMetrics
+                                  ?.countByDominantSubfamily[family] ?? 0,
+                            })),
+                        ),
+                      'layerEnrichment.full_listener_type_expression_callback_profile':
+                        JSON.stringify(
+                          Object.entries(
+                            metrics.fullListenerCallbackMetrics
+                              ?.elapsedMsByTypeOrExpressionCallback ?? {},
+                          )
+                            .sort(([, left], [, right]) => right - left)
+                            .map(([callback, elapsedMs]) => ({
+                              callback,
+                              elapsedMs: Math.round(elapsedMs),
+                              count:
+                                metrics.fullListenerCallbackMetrics
+                                  ?.countByTypeOrExpressionCallback[callback] ??
+                                0,
+                            })),
+                        ),
+                      'layerEnrichment.local_variable_callback_ms': Math.round(
+                        metrics.fullListenerLocalVariableMetrics?.callbackMs ??
+                          0,
+                      ),
+                      'layerEnrichment.local_variable_callback_count':
+                        metrics.fullListenerLocalVariableMetrics
+                          ?.callbackCount ?? 0,
+                      'layerEnrichment.local_variable_parent_context_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.parentContextMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_type_info_ms': Math.round(
+                        metrics.fullListenerLocalVariableMetrics?.typeInfoMs ??
+                          0,
+                      ),
+                      'layerEnrichment.local_variable_statement_duplicate_check_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.statementDuplicateCheckMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_scope_duplicate_check_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.scopeDuplicateCheckMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_symbol_creation_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.symbolCreationMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_symbol_creation_validation_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.symbolCreationValidationMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_symbol_creation_construction_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.symbolCreationConstructionMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_symbol_creation_initializer_inference_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.symbolCreationInitializerInferenceMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_initializer_inference_direct_type_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.initializerInferenceDirectTypeMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_initializer_inference_fallback_reference_scan_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.initializerInferenceFallbackReferenceScanMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_initializer_inference_fallback_reference_snapshot_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.initializerInferenceFallbackReferenceSnapshotMs ??
+                            0,
+                        ),
+                      'layerEnrichment.local_variable_initializer_inference_fallback_chain_filter_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.initializerInferenceFallbackChainFilterMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_initializer_inference_fallback_chain_overlap_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.initializerInferenceFallbackChainOverlapMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_initializer_inference_reference_link_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.initializerInferenceReferenceLinkMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_initializer_inference_reference_link_lookup_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.initializerInferenceReferenceLinkLookupMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_initializer_inference_reference_link_selection_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.initializerInferenceReferenceLinkSelectionMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_symbol_creation_table_insertion_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.symbolCreationTableInsertionMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_symbol_creation_declaration_reference_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.symbolCreationDeclarationReferenceMs ?? 0,
+                        ),
+                      'layerEnrichment.local_variable_annotation_reset_ms':
+                        Math.round(
+                          metrics.fullListenerLocalVariableMetrics
+                            ?.annotationResetMs ?? 0,
+                        ),
+                      'layerEnrichment.expression_list_callback_ms': Math.round(
+                        metrics.fullListenerExpressionListMetrics?.callbackMs ??
+                          0,
+                      ),
+                      'layerEnrichment.expression_list_callback_count':
+                        metrics.fullListenerExpressionListMetrics
+                          ?.callbackCount ?? 0,
+                      'layerEnrichment.expression_list_call_classification_ms':
+                        Math.round(
+                          metrics.fullListenerExpressionListMetrics
+                            ?.callClassificationMs ?? 0,
+                        ),
+                      'layerEnrichment.expression_list_call_classification_count':
+                        metrics.fullListenerExpressionListMetrics
+                          ?.callClassificationCount ?? 0,
+                      'layerEnrichment.expression_list_active_chain_finalization_ms':
+                        Math.round(
+                          metrics.fullListenerExpressionListMetrics
+                            ?.activeChainFinalizationMs ?? 0,
+                        ),
+                      'layerEnrichment.expression_list_active_chain_finalization_count':
+                        metrics.fullListenerExpressionListMetrics
+                          ?.activeChainFinalizationCount ?? 0,
+                      'layerEnrichment.chain_finalization_callback_ms':
+                        Math.round(
+                          metrics.fullListenerChainFinalizationMetrics
+                            ?.callbackMs ?? 0,
+                        ),
+                      'layerEnrichment.chain_finalization_callback_count':
+                        metrics.fullListenerChainFinalizationMetrics
+                          ?.callbackCount ?? 0,
+                      'layerEnrichment.chain_finalization_this_chain_ms':
+                        Math.round(
+                          metrics.fullListenerChainFinalizationMetrics
+                            ?.thisChainMs ?? 0,
+                        ),
+                      'layerEnrichment.chain_finalization_this_chain_count':
+                        metrics.fullListenerChainFinalizationMetrics
+                          ?.thisChainCount ?? 0,
+                      'layerEnrichment.chain_finalization_base_location_ms':
+                        Math.round(
+                          metrics.fullListenerChainFinalizationMetrics
+                            ?.baseLocationMs ?? 0,
+                        ),
+                      'layerEnrichment.chain_finalization_right_to_left_analysis_ms':
+                        Math.round(
+                          metrics.fullListenerChainFinalizationMetrics
+                            ?.rightToLeftAnalysisMs ?? 0,
+                        ),
+                      'layerEnrichment.chain_finalization_final_reference_construction_ms':
+                        Math.round(
+                          metrics.fullListenerChainFinalizationMetrics
+                            ?.finalReferenceConstructionMs ?? 0,
+                        ),
+                      'layerEnrichment.chain_finalization_final_reference_insertion_ms':
+                        Math.round(
+                          metrics.fullListenerChainFinalizationMetrics
+                            ?.finalReferenceInsertionMs ?? 0,
+                        ),
+                      'layerEnrichment.chain_finalization_method_parameter_attachment_ms':
+                        Math.round(
+                          metrics.fullListenerChainFinalizationMetrics
+                            ?.methodParameterAttachmentMs ?? 0,
+                        ),
+                      'layerEnrichment.chain_finalization_base_reference_construction_and_insertion_ms':
+                        Math.round(
+                          metrics.fullListenerChainFinalizationMetrics
+                            ?.baseReferenceConstructionAndInsertionMs ?? 0,
+                        ),
+                      'layerEnrichment.chain_finalization_right_to_left_node_count':
+                        metrics.fullListenerChainFinalizationMetrics
+                          ?.rightToLeftNodeCount ?? 0,
+                      'layerEnrichment.chain_finalization_right_to_left_node_copy_ms':
+                        Math.round(
+                          metrics.fullListenerChainFinalizationMetrics
+                            ?.rightToLeftNodeCopyMs ?? 0,
+                        ),
+                      'layerEnrichment.chain_finalization_right_to_left_context_narrowing_ms':
+                        Math.round(
+                          metrics.fullListenerChainFinalizationMetrics
+                            ?.rightToLeftContextNarrowingMs ?? 0,
+                        ),
+                      'layerEnrichment.chain_finalization_right_to_left_standard_library_check_ms':
+                        Math.round(
+                          metrics.fullListenerChainFinalizationMetrics
+                            ?.rightToLeftStandardLibraryCheckMs ?? 0,
+                        ),
+                      'layerEnrichment.chain_finalization_right_to_left_standard_library_check_count':
+                        metrics.fullListenerChainFinalizationMetrics
+                          ?.rightToLeftStandardLibraryCheckCount ?? 0,
+                      'layerEnrichment.chain_finalization_right_to_left_variable_scope_check_ms':
+                        Math.round(
+                          metrics.fullListenerChainFinalizationMetrics
+                            ?.rightToLeftVariableScopeCheckMs ?? 0,
+                        ),
+                      'layerEnrichment.chain_finalization_right_to_left_variable_scope_check_count':
+                        metrics.fullListenerChainFinalizationMetrics
+                          ?.rightToLeftVariableScopeCheckCount ?? 0,
+                      'layerEnrichment.type_ref_callback_ms': Math.round(
+                        metrics.fullListenerTypeRefMetrics?.callbackMs ?? 0,
+                      ),
+                      'layerEnrichment.type_ref_callback_count':
+                        metrics.fullListenerTypeRefMetrics?.callbackCount ?? 0,
+                      'layerEnrichment.type_ref_name_and_location_extraction_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.typeNameAndLocationExtractionMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_context_classification_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.contextClassificationMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_generic_argument_classification_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.genericArgumentClassificationMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_type_declaration_classification_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.typeDeclarationClassificationMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_method_return_type_classification_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.methodReturnTypeClassificationMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_reference_context_determination_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.referenceContextDeterminationMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_reference_context_ancestor_traversal_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.referenceContextAncestorTraversalMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_reference_context_method_resolution_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.referenceContextMethodResolutionMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_reference_context_type_resolution_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.referenceContextTypeResolutionMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_reference_context_fallback_method_resolution_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.referenceContextFallbackMethodResolutionMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_reference_context_fallback_type_resolution_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.referenceContextFallbackTypeResolutionMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_current_method_direct_lookup_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.currentMethodDirectLookupMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_current_method_scope_fallback_lookup_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.currentMethodScopeFallbackLookupMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_class_extends_classification_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.classExtendsClassificationMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_precise_location_construction_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.preciseLocationConstructionMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_reference_construction_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.referenceConstructionMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_local_variable_association_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.localVariableAssociationMs ?? 0,
+                        ),
+                      'layerEnrichment.type_ref_reference_insertion_ms':
+                        Math.round(
+                          metrics.fullListenerTypeRefMetrics
+                            ?.referenceInsertionMs ?? 0,
+                        ),
+                      'layerEnrichment.block_content_symbol_table_add_ms':
+                        Math.round(
+                          metrics.blockContentSymbolTableMutations
+                            ?.addSymbolMs ?? 0,
+                        ),
+                      'layerEnrichment.block_content_semantic_symbol_add_count':
+                        metrics.blockContentSymbolTableMutations
+                          ?.semanticSymbolAddCount ?? 0,
+                      'layerEnrichment.block_content_block_symbol_add_count':
+                        metrics.blockContentSymbolTableMutations
+                          ?.blockSymbolAddCount ?? 0,
+                      'layerEnrichment.block_content_reference_add_ms':
+                        Math.round(
+                          metrics.blockContentSymbolTableMutations
+                            ?.addReferenceMs ?? 0,
+                        ),
+                      'layerEnrichment.block_content_reference_add_count':
+                        metrics.blockContentSymbolTableMutations
+                          ?.referenceAddCount ?? 0,
+                    })
+                  : Effect.void;
+              }),
+            ),
           );
           if (result?.result) {
             // Update symbol table in manager
-            yield* self.symbolManager.addSymbolTable(
-              result.result!,
-              uri,
-              version,
-              result.errors.length > 0,
+            yield* Effect.withSpan('layerEnrichment.addSymbolTable', {
+              attributes: {
+                uri,
+                documentVersion: version,
+                symbolCount: result.result.getAllSymbols().length,
+                referenceCount: result.result.getAllReferences().length,
+              },
+            })(
+              self.symbolManager.addSymbolTable(
+                result.result,
+                uri,
+                version,
+                result.errors.length > 0,
+              ),
             );
             const achievedDetailLevel =
               result.result.getDetailLevel() ??
               currentSymbolCollectionLevel ??
               'public-api';
             // Cache the compiler's achieved level rather than the requested level.
-            cache.merge(uri, {
-              documentVersion: version,
-              documentLength: document.getText().length,
-              symbolCollectionLevel: achievedDetailLevel,
-            });
+            yield* Effect.withSpan('layerEnrichment.updateCache', {
+              attributes: { uri, documentVersion: version },
+            })(
+              Effect.sync(() =>
+                cache.merge(uri, {
+                  documentVersion: version,
+                  documentLength: document.getText().length,
+                  symbolCollectionLevel: achievedDetailLevel,
+                }),
+              ),
+            );
 
             self.logger.debug(
               () =>

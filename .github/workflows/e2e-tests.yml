@@ -36,6 +36,7 @@ jobs:
       fail-fast: false
       matrix:
         test_file:
+          - apex-anonymous-language-features.spec.ts
           - apex-capability-gating.spec.ts
           - apex-extension-core.spec.ts
           - apex-extract-constant.spec.ts
@@ -272,6 +273,7 @@ jobs:
 
           # Expected spec files from the matrix — keep in sync with the matrix above
           EXPECTED_SPECS=(
+            "apex-anonymous-language-features.spec.ts"
             "apex-capability-gating.spec.ts"
             "apex-extension-core.spec.ts"
             "apex-extract-constant.spec.ts"

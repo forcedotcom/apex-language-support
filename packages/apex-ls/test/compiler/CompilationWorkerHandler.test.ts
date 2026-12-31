@@ -12,12 +12,20 @@ import { SymbolTable } from '@salesforce/apex-lsp-parser-ast';
 import {
   CompileApexFile,
   CompileApexFileSuccess,
+  disableLogging,
   InitializeCompilationWorker,
+  setLoggerFactory,
+  type LoggerInterface,
 } from '@salesforce/apex-lsp-shared';
 import {
   createCompilationWorkerHandlers,
   reconstructCompiledSymbolTable,
 } from '../../src/compiler/CompilationWorkerHandler';
+import {
+  initWorkerTracing,
+  shutdownWorkerTracing,
+} from '@salesforce/apex-lsp-shared/observability/workerTracing';
+import * as http from 'node:http';
 
 const URI = 'file:///workspace/WorkerFixture.cls';
 const SOURCE = `public class WorkerFixture {
@@ -26,6 +34,55 @@ const SOURCE = `public class WorkerFixture {
 }`;
 
 describe('CompilationWorkerHandler', () => {
+  it('exports compiler child spans with the supplied trace parent', async () => {
+    const receivedBodies: string[] = [];
+    const collector = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        receivedBodies.push(Buffer.concat(chunks).toString('utf8'));
+        res.writeHead(200).end();
+      });
+    });
+    await new Promise<void>((resolve) => collector.listen(0, resolve));
+    const address = collector.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+
+    try {
+      await initWorkerTracing(`http://127.0.0.1:${port}`, 'compiler-test');
+      const handlers = createCompilationWorkerHandlers();
+      await Effect.runPromise(
+        handlers.CompileApexFile(
+          new CompileApexFile({
+            uri: URI,
+            content: SOURCE,
+            languageId: 'apex',
+            version: 1,
+            detailLevel: 'private',
+            collectReferences: true,
+            traceContext:
+              '00-a4da210590970d819e83f75404da6e0c-335350cc5528d5b6-01',
+          }),
+        ),
+      );
+
+      await vi.waitFor(() => expect(receivedBodies.length).toBeGreaterThan(0));
+      const spans = JSON.parse(receivedBodies[0]).resourceSpans[0].scopeSpans[0]
+        .spans as Array<{ name: string; parentSpanId?: string }>;
+      expect(
+        spans.find(({ name }) => name === 'compiler.compile'),
+      ).toMatchObject({
+        parentSpanId: '335350cc5528d5b6',
+      });
+      expect(
+        spans.find(({ name }) => name === 'compiler.serializeSymbols'),
+      ).toMatchObject({ parentSpanId: '335350cc5528d5b6' });
+    } finally {
+      await shutdownWorkerTracing();
+      await new Promise<void>((resolve) => collector.close(() => resolve()));
+    }
+  }, 30_000);
+
   it('initializes a reusable compiler service', async () => {
     const handlers = createCompilationWorkerHandlers();
     const result = await Effect.runPromise(
@@ -60,12 +117,48 @@ describe('CompilationWorkerHandler', () => {
     expect(result.symbolTable.metadata.documentVersion).toBe(4);
     expect(result.symbolTable.metadata.hasErrors).toBe(false);
     expect(result.metrics.symbolCount).toBeGreaterThan(0);
-    expect(result.metrics.payloadSizeBytes).toBeGreaterThan(0);
+    expect(result.metrics).not.toHaveProperty('payloadSizeBytes');
     expect(
       result.symbolTable.symbols.every(
         (symbol) => typeof symbol === 'object' && symbol !== null,
       ),
     ).toBe(true);
+  });
+
+  it('returns a structured-cloneable wire result without runtime logger state', async () => {
+    const functionBearingLogger: LoggerInterface = {
+      log: () => undefined,
+      debug: () => undefined,
+      info: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+      alwaysLog: () => undefined,
+    };
+    setLoggerFactory({ getLogger: () => functionBearingLogger });
+
+    try {
+      const handlers = createCompilationWorkerHandlers();
+      const result = await Effect.runPromise(
+        handlers.CompileApexFile(
+          new CompileApexFile({
+            uri: URI,
+            content:
+              'public class WorkerFixture { void run() { Target.compute(); } }',
+            languageId: 'apex',
+            version: 4,
+            detailLevel: 'private',
+            collectReferences: true,
+          }),
+        ),
+      );
+
+      expect(() => structuredClone(result)).not.toThrow();
+      expect(() =>
+        Schema.decodeSync(CompileApexFileSuccess)(structuredClone(result)),
+      ).not.toThrow();
+    } finally {
+      disableLogging();
+    }
   });
 
   it('ships method-body occurrence references apart from references', async () => {

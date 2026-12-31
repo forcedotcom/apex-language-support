@@ -16,7 +16,11 @@ import {
   ownerUriForSObject,
   ReferenceContext as ParserReferenceContext,
 } from '@salesforce/apex-lsp-parser-ast';
-import { PrerequisiteOrchestrationService } from '../../src/services/PrerequisiteOrchestrationService';
+import {
+  PrerequisiteOrchestrationService,
+  type PrerequisiteEffectPhaseTracer,
+  type PrerequisitePhaseTracer,
+} from '../../src/services/PrerequisiteOrchestrationService';
 import { getDocumentStateCache } from '../../src/services/DocumentStateCache';
 import { reset as resetWorkspaceLoadState } from '../../src/services/WorkspaceLoadCoordinator';
 import {
@@ -553,6 +557,10 @@ describe('PrerequisiteOrchestrationService', () => {
       getDetailLevelForFile: vi.fn().mockReturnValue(null),
       getSymbolTableForFile: vi.fn().mockReturnValue({
         getAllReferences: vi.fn().mockReturnValue([]),
+        getMetadata: vi.fn().mockReturnValue({
+          documentVersion: 1,
+          parseCompleteness: 'complete',
+        }),
       }),
       resolveCrossFileReferencesForFile: vi
         .fn()
@@ -579,11 +587,16 @@ describe('PrerequisiteOrchestrationService', () => {
   });
 
   it('reports whether coordinated prerequisites changed semantic state', async () => {
+    const symbolTable = {
+      getAllReferences: vi.fn().mockReturnValue([]),
+      getMetadata: vi.fn().mockReturnValue({
+        documentVersion: 1,
+        parseCompleteness: 'complete',
+      }),
+    };
     const symbolManager = {
       getDetailLevelForFile: vi.fn().mockReturnValue('private'),
-      getSymbolTableForFile: vi.fn().mockReturnValue({
-        getAllReferences: vi.fn().mockReturnValue([]),
-      }),
+      getSymbolTableForFile: vi.fn().mockReturnValue(symbolTable),
       resolveCrossFileReferencesForFile: vi
         .fn()
         .mockReturnValue(Effect.succeed(undefined)),
@@ -612,11 +625,140 @@ describe('PrerequisiteOrchestrationService', () => {
     expect(secondResult).toBe(false);
   });
 
+  it('skips semantic prerequisites for a syntax-incomplete table', async () => {
+    getDocumentStateCache().set(uri, {
+      documentVersion: 1,
+      timestamp: Date.now(),
+      documentLength: 10,
+      symbolsIndexed: true,
+      symbolCollectionLevel: 'private',
+      enrichmentFailed: false,
+    });
+    const symbolManager = {
+      getDetailLevelForFile: vi.fn().mockReturnValue('private'),
+      getSymbolTableForFile: vi.fn().mockReturnValue({
+        getMetadata: vi.fn().mockReturnValue({
+          documentVersion: 1,
+          parseCompleteness: 'incomplete',
+        }),
+      }),
+      resolveCrossFileReferencesForFile: vi.fn(),
+    };
+    const layerEnrichmentService = {
+      enrichFiles: vi.fn(),
+    };
+    const service = new PrerequisiteOrchestrationService(
+      logger,
+      symbolManager as never,
+      layerEnrichmentService as never,
+    );
+
+    await expect(
+      service.runPrerequisitesForLspRequestType('diagnostics', uri),
+    ).resolves.toBe(false);
+
+    expect(layerEnrichmentService.enrichFiles).not.toHaveBeenCalled();
+    expect(
+      symbolManager.resolveCrossFileReferencesForFile,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('enriches a syntax-incomplete table for non-diagnostic editor requests', async () => {
+    getDocumentStateCache().set(uri, {
+      documentVersion: 1,
+      timestamp: Date.now(),
+      documentLength: 10,
+      symbolsIndexed: true,
+      symbolCollectionLevel: 'public-api',
+      enrichmentFailed: false,
+    });
+    const symbolManager = {
+      getDetailLevelForFile: vi.fn().mockReturnValue('public-api'),
+      getSymbolTableForFile: vi.fn().mockReturnValue({
+        getMetadata: vi.fn().mockReturnValue({
+          documentVersion: 1,
+          parseCompleteness: 'incomplete',
+        }),
+      }),
+      resolveCrossFileReferencesForFile: vi.fn(),
+    };
+    const layerEnrichmentService = {
+      enrichFiles: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new PrerequisiteOrchestrationService(
+      logger,
+      symbolManager as never,
+      layerEnrichmentService as never,
+    );
+
+    await expect(
+      service.runPrerequisitesForLspRequestType('completion', uri),
+    ).resolves.toBe(false);
+
+    await vi.waitFor(() => {
+      expect(layerEnrichmentService.enrichFiles).toHaveBeenCalledWith(
+        [uri],
+        'private',
+        'same-file',
+      );
+    });
+  });
+
+  it('does not let a stale incomplete table block current diagnostics', async () => {
+    getDocumentStateCache().set(uri, {
+      documentVersion: 2,
+      timestamp: Date.now(),
+      documentLength: 10,
+      symbolsIndexed: true,
+      symbolCollectionLevel: 'public-api',
+      enrichmentFailed: false,
+    });
+    const symbolManager = {
+      getDetailLevelForFile: vi.fn().mockReturnValue('public-api'),
+      getSymbolTableForFile: vi.fn().mockReturnValue({
+        getMetadata: vi.fn().mockReturnValue({
+          documentVersion: 1,
+          parseCompleteness: 'incomplete',
+        }),
+        getAllReferences: vi.fn().mockReturnValue([]),
+      }),
+      resolveCrossFileReferencesForFile: vi
+        .fn()
+        .mockReturnValue(Effect.succeed(undefined)),
+      isStandardLibraryType: vi.fn().mockReturnValue(false),
+      findSymbolByName: vi.fn().mockReturnValue([]),
+    };
+    const layerEnrichmentService = {
+      enrichFiles: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = new PrerequisiteOrchestrationService(
+      logger,
+      symbolManager as never,
+      layerEnrichmentService as never,
+    );
+
+    await expect(
+      service.runPrerequisitesForLspRequestType('diagnostics', uri),
+    ).resolves.toBe(true);
+
+    expect(layerEnrichmentService.enrichFiles).toHaveBeenCalledWith(
+      [uri],
+      'full',
+      'same-file',
+      undefined,
+      undefined,
+    );
+  });
+
   it('retries diagnostics at the same version after an owner write-back rejection', async () => {
     const symbolManager = {
       getDetailLevelForFile: vi.fn().mockReturnValue('private'),
       getSymbolTableForFile: vi.fn().mockReturnValue({
         getAllReferences: vi.fn().mockReturnValue([]),
+        getMetadata: vi.fn().mockReturnValue({
+          documentVersion: 1,
+          parseCompleteness: 'complete',
+        }),
       }),
       resolveCrossFileReferencesForFile: vi
         .fn()
@@ -666,6 +808,10 @@ describe('PrerequisiteOrchestrationService', () => {
       getDetailLevelForFile: vi.fn().mockReturnValue('private'),
       getSymbolTableForFile: vi.fn().mockReturnValue({
         getAllReferences: vi.fn().mockReturnValue([]),
+        getMetadata: vi.fn().mockReturnValue({
+          documentVersion: 1,
+          parseCompleteness: 'complete',
+        }),
       }),
       resolveCrossFileReferencesForFile: vi
         .fn()
@@ -697,5 +843,69 @@ describe('PrerequisiteOrchestrationService', () => {
     await service.runPrerequisitesForLspRequestType('definition', uri);
 
     expect(enrichCallCount).toBeGreaterThanOrEqual(2);
+  });
+
+  it('traces each coordinated diagnostic prerequisite phase through the caller tracer', async () => {
+    getDocumentStateCache().set(uri, {
+      documentVersion: 1,
+      timestamp: Date.now(),
+      documentLength: 10,
+      symbolsIndexed: true,
+      symbolCollectionLevel: 'public-api',
+      enrichmentFailed: false,
+    });
+    const symbolManager = {
+      getDetailLevelForFile: vi.fn().mockReturnValue('public-api'),
+      getSymbolTableForFile: vi.fn().mockReturnValue({
+        getAllReferences: vi.fn().mockReturnValue([]),
+        getMetadata: vi.fn().mockReturnValue({
+          documentVersion: 1,
+          parseCompleteness: 'complete',
+        }),
+      }),
+      resolveCrossFileReferencesForFile: vi
+        .fn()
+        .mockReturnValue(Effect.succeed(undefined)),
+    };
+    const layerEnrichmentService = {
+      enrichFiles: vi.fn().mockResolvedValue(undefined),
+    };
+    const tracedPhaseNames: string[] = [];
+    const tracePhase: PrerequisitePhaseTracer = async <T>(
+      spanName,
+      fn: () => Promise<T>,
+    ) => {
+      tracedPhaseNames.push(spanName);
+      return fn();
+    };
+    const tracedEffectPhaseNames: string[] = [];
+    const traceEffectPhase: PrerequisiteEffectPhaseTracer = async <T>(
+      spanName,
+      effect: Effect.Effect<T, never, never>,
+    ) => {
+      tracedEffectPhaseNames.push(spanName);
+      return Effect.runPromise(effect);
+    };
+    const service = new PrerequisiteOrchestrationService(
+      logger,
+      symbolManager as never,
+      layerEnrichmentService as never,
+    );
+
+    await expect(
+      service.runPrerequisitesForLspRequestType('diagnostics', uri, {
+        tracePhase,
+        traceEffectPhase,
+      }),
+    ).resolves.toBe(true);
+
+    expect(tracedPhaseNames).toEqual([
+      'prerequisiteOrchestration.inspectState',
+      'prerequisiteOrchestration.enrichFiles',
+      'prerequisiteOrchestration.stabilizeRevision',
+    ]);
+    expect(tracedEffectPhaseNames).toEqual([
+      'prerequisiteOrchestration.resolveCrossFile',
+    ]);
   });
 });
