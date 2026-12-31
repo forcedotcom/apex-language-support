@@ -212,7 +212,9 @@ exports[`Capabilities Alignment Tests > Capabilities Manager Integration > shoul
   "monikerProvider": undefined,
   "publishDiagnostics": false,
   "referencesProvider": true,
-  "renameProvider": undefined,
+  "renameProvider": {
+    "prepareProvider": true,
+  },
   "selectionRangeProvider": undefined,
   "semanticTokensProvider": {
     "full": true,
@@ -1943,7 +1945,9 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should have 
       "monikerProvider": undefined,
       "publishDiagnostics": false,
       "referencesProvider": true,
-      "renameProvider": undefined,
+      "renameProvider": {
+        "prepareProvider": true,
+      },
       "selectionRangeProvider": undefined,
       "semanticTokensProvider": {
         "full": true,
@@ -3483,7 +3487,9 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
         "monikerProvider": undefined,
         "publishDiagnostics": false,
         "referencesProvider": true,
-        "renameProvider": undefined,
+        "renameProvider": {
+          "prepareProvider": true,
+        },
         "selectionRangeProvider": undefined,
         "semanticTokensProvider": {
           "full": true,
@@ -3859,7 +3865,9 @@ exports[`Capabilities Alignment Tests > Configuration Consistency > should maint
       "monikerProvider": undefined,
       "publishDiagnostics": false,
       "referencesProvider": true,
-      "renameProvider": undefined,
+      "renameProvider": {
+        "prepareProvider": true,
+      },
       "selectionRangeProvider": undefined,
       "semanticTokensProvider": {
         "full": true,
@@ -4204,7 +4212,9 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
     "monikerProvider": undefined,
     "publishDiagnostics": false,
     "referencesProvider": true,
-    "renameProvider": undefined,
+    "renameProvider": {
+      "prepareProvider": true,
+    },
     "selectionRangeProvider": undefined,
     "semanticTokensProvider": {
       "full": true,
@@ -4584,7 +4594,9 @@ exports[`Capabilities Alignment Tests > Server Capabilities Configuration > shou
   "monikerProvider": undefined,
   "publishDiagnostics": false,
   "referencesProvider": true,
-  "renameProvider": undefined,
+  "renameProvider": {
+    "prepareProvider": true,
+  },
   "selectionRangeProvider": undefined,
   "semanticTokensProvider": {
     "full": true,
