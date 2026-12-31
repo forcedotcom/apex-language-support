@@ -59,7 +59,10 @@ receive the operations their role owns:
   them for document lifecycle and file mutations, and keys semantic-token
   results by the negotiated token legend as well as the document version.
 - **Resource loader (one worker, when configured):** read-only standard Apex
-  library access. Other workers reach it through coordinator-mediated RPC.
+  library access. Other workers reach it through coordinator-mediated RPC. The
+  coordinator also handles `apexlib/resolve` as a coordinator-only request,
+  reading virtual standard-library document content directly from this worker
+  before the editor renders a definition target.
 - **Compilation pool (owned by the data owner):** compiler-only workers used
   for bounded parallel compilation. Their RPC contract accepts initialization
   and compilation operations only.

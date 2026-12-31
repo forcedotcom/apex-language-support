@@ -29,7 +29,8 @@ This directory contains the refactored Apex Language Server extension with a mod
 
 ### Subdirectories
 
-- **`apexlib/`** - `apexlib:` standard library document provider
+- **`apexlib/`** - `apexlib:` standard-library document provider; resolves
+  virtual documents through the language server
 - **`graph/`**, **`queue/`**, **`settings/`**, **`webviews/`** - Symbol graph, queue state, and performance settings webviews
 - **`logging/`** - Server log notification handling
 - **`observability/`** - Extension tracing and span collection

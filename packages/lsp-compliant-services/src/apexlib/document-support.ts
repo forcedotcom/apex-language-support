@@ -11,7 +11,7 @@ import {
   DocumentFilter,
 } from 'vscode-languageserver-protocol';
 
-import { ApexLibConfig, EditorContext } from './types';
+import { ApexLibConfig } from './types';
 
 /**
  * Provides document support functionality for ApexLib
@@ -43,17 +43,6 @@ export class ApexLibDocumentSupport {
     return {
       fileEvents: `**/*.${this.config.fileExtension}`,
     };
-  }
-
-  /**
-   * Creates a file system watcher for Apex documents
-   * @param editorContext The editor context to use
-   * @returns A file system watcher
-   */
-  createFileWatcher(editorContext: EditorContext) {
-    return editorContext.createFileSystemWatcher(
-      `**/*.${this.config.fileExtension}`,
-    );
   }
 }
 

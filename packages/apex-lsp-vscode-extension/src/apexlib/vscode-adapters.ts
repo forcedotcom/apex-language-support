@@ -51,8 +51,8 @@ export class VSCodeEditorContextAdapter implements EditorContext {
   ): vscode.Disposable {
     // Create VS Code-compatible provider that wraps the platform-agnostic provider
     const vscodeProvider: vscode.TextDocumentContentProvider = {
-      provideTextDocumentContent: async (uri: vscode.Uri) =>
-        // Convert VS Code Uri to string and call the platform-agnostic provider
+      // Convert VS Code Uri to string and call the platform-agnostic provider
+      provideTextDocumentContent: (uri: vscode.Uri) =>
         provider.provideTextDocumentContent(uri.toString()),
     };
 

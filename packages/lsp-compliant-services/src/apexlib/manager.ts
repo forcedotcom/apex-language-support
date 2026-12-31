@@ -47,9 +47,6 @@ export class ApexLibManagerImpl implements ApexLibManager {
       this.config.customScheme,
       this.protocolHandler,
     );
-
-    // Create file watcher for synchronization
-    this.documentSupport.createFileWatcher(editorContext);
   }
 
   /**

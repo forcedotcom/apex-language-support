@@ -181,9 +181,9 @@ export const registerGraphCommand = (
 ): void => {
   const graphCommand = vscode.commands.registerCommand(
     'apex-ls-ts.showGraph',
-    () => {
+    async () => {
       console.log('Graph command executed');
-      showGraph(context);
+      await showGraph(context);
     },
   );
   context.subscriptions.push(graphCommand);

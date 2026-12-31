@@ -73,6 +73,11 @@ import {
 } from './workspaceFileSync';
 import { watchDefaultOrgChange } from './services/default-org-change-watcher';
 import { getOrgSObjectDocumentStore } from './services/org-sobject-document-store';
+import { createApexLibManager } from '@salesforce/apex-lsp-compliant-services';
+import {
+  VSCodeEditorContextAdapter,
+  VSCodeLanguageClientAdapter,
+} from './apexlib/vscode-adapters';
 
 export { detectEnvironment };
 
@@ -413,10 +418,6 @@ export const initializeApexLib = async (
   core: ApexClientCore,
   context: vscode.ExtensionContext,
 ): Promise<readonly vscode.Disposable[]> => {
-  const { createApexLibManager } =
-    await import('@salesforce/apex-lsp-compliant-services');
-  const { VSCodeEditorContextAdapter, VSCodeLanguageClientAdapter } =
-    await import('./apexlib/vscode-adapters');
   const editorContext = new VSCodeEditorContextAdapter(context);
   try {
     await createApexLibManager(

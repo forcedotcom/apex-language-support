@@ -102,6 +102,8 @@ Coordinator (language-server main thread)
 - Single worker, owns all standard Apex library data
 - Loads and serves stdlib symbol tables, resolves class FQNs, provides namespace index
 - All stdlib access from other workers routes through this worker
+- Coordinator handles `apexlib/resolve` directly, reading virtual document
+  content from this worker before the editor renders a definition target
 
 ### Data-owner compilation pool
 
