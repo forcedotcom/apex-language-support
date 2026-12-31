@@ -44,35 +44,9 @@ export interface GraphEdge {
   color: string;
 }
 
-/** Diagnostic from LSP (simplified for webview) */
-export interface GraphDiagnostic {
-  range: {
-    start: { line: number; character: number };
-    end: { line: number; character: number };
-  };
-  message: string;
-  severity?: number;
-  code?: string | number;
-}
-
-/** Diagnostic correlation with graph nodes/edges */
-export interface GraphDiagnosticCorrelation {
-  diagnostic: GraphDiagnostic;
-  relatedNodeIds: string[];
-  relatedEdgeIds: string[];
-  analysis?: {
-    isFalsePositive: boolean;
-    reason: string;
-    evidence: Array<{ type: string; description: string; nodeId?: string }>;
-    suggestions?: string[];
-  };
-}
-
 export interface GraphData {
   nodes: GraphNode[];
   edges: GraphEdge[];
-  diagnostics?: GraphDiagnostic[];
-  diagnosticCorrelations?: GraphDiagnosticCorrelation[];
 }
 
 export type LayoutType =
@@ -92,11 +66,6 @@ export class GraphRenderer {
   private labelsVisible = true;
   private vscode: any;
   private currentLayout: LayoutType = 'forceatlas2';
-  private diagnosticHighlightNodeIds = new Set<string>();
-  private diagnosticHighlightEdgeIds = new Set<string>();
-  private diagnostics: GraphDiagnostic[] = [];
-  private diagnosticCorrelations: GraphDiagnosticCorrelation[] = [];
-  private diagnosticsHighlightEnabled = false;
 
   constructor(canvas: HTMLCanvasElement, vscode: any) {
     this.canvas = canvas;
@@ -262,25 +231,6 @@ export class GraphRenderer {
       this.edges.length,
       'edges',
     );
-
-    // Store diagnostics and correlations
-    this.diagnostics = data.diagnostics ?? [];
-    this.diagnosticCorrelations = data.diagnosticCorrelations ?? [];
-    this.diagnosticHighlightNodeIds.clear();
-    this.diagnosticHighlightEdgeIds.clear();
-    if (
-      this.diagnosticsHighlightEnabled &&
-      this.diagnosticCorrelations.length > 0
-    ) {
-      this.diagnosticCorrelations.forEach((c) => {
-        c.relatedNodeIds.forEach((id) =>
-          this.diagnosticHighlightNodeIds.add(id),
-        );
-        c.relatedEdgeIds.forEach((id) =>
-          this.diagnosticHighlightEdgeIds.add(id),
-        );
-      });
-    }
 
     // Add event listeners
     this.setupEventListeners();
@@ -544,14 +494,6 @@ export class GraphRenderer {
       handleMenuClick(e, () => this.restartSimulation()),
     );
 
-    const diagnosticToggleBtn = document.getElementById(
-      'diagnostic-highlight-toggle',
-    );
-    diagnosticToggleBtn?.addEventListener('click', (e) => {
-      e.preventDefault();
-      this.toggleDiagnosticsHighlight();
-    });
-
     // Layout selection event listeners
     layoutButtons.forEach((buttonId) => {
       const button = document.getElementById(buttonId);
@@ -615,8 +557,6 @@ export class GraphRenderer {
 
       if (!sourceNode) return;
       if (!targetNode) return;
-      const isHighlighted = this.diagnosticHighlightEdgeIds.has(edge.id);
-      const edgeColor = isHighlighted ? '#f44336' : edge.color;
 
       // Calculate arrow properties
       const dx = targetNode.x - sourceNode.x;
@@ -634,7 +574,7 @@ export class GraphRenderer {
         const arrowY = targetNode.y - unitY * offset;
 
         // Draw the edge line
-        this.ctx.strokeStyle = edgeColor;
+        this.ctx.strokeStyle = edge.color;
         this.ctx.lineWidth = 2;
         this.ctx.beginPath();
         this.ctx.moveTo(sourceNode.x, sourceNode.y);
@@ -642,7 +582,7 @@ export class GraphRenderer {
         this.ctx.stroke();
 
         // Draw the arrowhead
-        this.ctx.fillStyle = edgeColor;
+        this.ctx.fillStyle = edge.color;
         this.ctx.beginPath();
         this.ctx.moveTo(arrowX, arrowY);
         this.ctx.lineTo(
@@ -659,23 +599,16 @@ export class GraphRenderer {
     });
 
     // Draw nodes
-    this.nodes.forEach((node, index) => {
-      const isHighlighted = this.diagnosticHighlightNodeIds.has(node.id);
-      const nodeColor = isHighlighted ? '#f44336' : node.color;
-
-      this.ctx.fillStyle = nodeColor;
+    this.nodes.forEach((node) => {
+      this.ctx.fillStyle = node.color;
       this.ctx.beginPath();
       this.ctx.arc(node.x, node.y, node.size, 0, 2 * Math.PI);
       this.ctx.fill();
 
-      // Draw border for selected node or highlighted diagnostic node
+      // Draw border for selected node
       if (this.selectedNode === node.id) {
         this.ctx.strokeStyle = '#FFD700';
         this.ctx.lineWidth = 3;
-        this.ctx.stroke();
-      } else if (isHighlighted) {
-        this.ctx.strokeStyle = '#f44336';
-        this.ctx.lineWidth = 2;
         this.ctx.stroke();
       }
 
@@ -689,41 +622,6 @@ export class GraphRenderer {
     });
 
     this.ctx.restore();
-  }
-
-  private highlightDiagnosticCorrelation(index: number): void {
-    const corr = this.diagnosticCorrelations[index];
-    if (!corr) return;
-    this.diagnosticHighlightNodeIds.clear();
-    this.diagnosticHighlightEdgeIds.clear();
-    corr.relatedNodeIds.forEach((id) =>
-      this.diagnosticHighlightNodeIds.add(id),
-    );
-    corr.relatedEdgeIds.forEach((id) =>
-      this.diagnosticHighlightEdgeIds.add(id),
-    );
-    this.render();
-  }
-
-  private toggleDiagnosticsHighlight(): void {
-    this.diagnosticsHighlightEnabled = !this.diagnosticsHighlightEnabled;
-    if (
-      this.diagnosticsHighlightEnabled &&
-      this.diagnosticCorrelations.length > 0
-    ) {
-      this.diagnosticCorrelations.forEach((c) => {
-        c.relatedNodeIds.forEach((id) =>
-          this.diagnosticHighlightNodeIds.add(id),
-        );
-        c.relatedEdgeIds.forEach((id) =>
-          this.diagnosticHighlightEdgeIds.add(id),
-        );
-      });
-    } else {
-      this.diagnosticHighlightNodeIds.clear();
-      this.diagnosticHighlightEdgeIds.clear();
-    }
-    this.render();
   }
 
   private handleMouseDown(e: MouseEvent): void {

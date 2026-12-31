@@ -90,6 +90,7 @@ import {
   ApexStorageManager,
   ApexStorage,
   dispatchProcessOnResolve,
+  standardLibraryPathFromApexLibUri,
   BackgroundProcessingInitializationService,
   initializeLSPQueueManager,
   LSPQueueManager,
@@ -1310,6 +1311,20 @@ export class LCSAdapter {
         );
         try {
           const resourceLoaderProxy = this.resourceLoaderProxy;
+          const resourcePath = standardLibraryPathFromApexLibUri(params.uri);
+          // A virtual standard-library document is a coordinator request, so
+          // read it directly from the resource-loader worker. This avoids
+          // routing the content-provider request through generic dispatch
+          // machinery before an editor can render the target.
+          if (resourcePath) {
+            const content = resourceLoaderProxy
+              ? await resourceLoaderProxy.getFile(resourcePath)
+              : await ResourceLoader.getInstance().getFile(resourcePath);
+            if (content === undefined) {
+              throw new Error(`Document not found: ${params.uri}`);
+            }
+            return { content };
+          }
           return await this.runWithSpanAndRecord(
             LSP_SPAN_NAMES.RESOLVE_APEXLIB,
             () =>
@@ -1563,20 +1578,19 @@ export class LCSAdapter {
       this.logger.debug(
         '✅ apex/queueState handler registered (development mode)',
       );
-
-      // Register apex/graphData handler (development mode only)
-      this.connection.onRequest(
-        'apex/graphData',
-        async (params: GraphDataParams) => await this.processGraphData(params),
-      );
-      this.logger.debug(
-        '✅ apex/graphData handler registered (development mode)',
-      );
     } else {
       this.logger.debug(
-        '⚠️ Development mode endpoints not registered (production mode)',
+        '⚠️ apex/queueState handler not registered (production mode)',
       );
     }
+
+    // The extension exposes the Symbol Graph command in every server mode, so
+    // its backing request must remain available outside development mode.
+    this.connection.onRequest(
+      'apex/graphData',
+      async (params: GraphDataParams) => await this.processGraphData(params),
+    );
+    this.logger.debug('✅ apex/graphData handler registered');
 
     // Register profiling handlers (only in desktop/Node.js environment)
     this.registerProfilingHandlers();
