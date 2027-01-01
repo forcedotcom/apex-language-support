@@ -156,7 +156,7 @@
     }
   },
   "dependencies": {
-    "@effect/opentelemetry": "^4.2.1",
+    "@effect/opentelemetry": "^4.2.2",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/context-async-hooks": "^2.12.2",
     "@opentelemetry/core": "^2.11.0",
