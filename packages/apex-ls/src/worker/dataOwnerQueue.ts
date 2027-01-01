@@ -18,7 +18,7 @@
  * runtimeContext.ts for the rationale).
  */
 
-import { Effect, Queue, Deferred, Option } from 'effect';
+import { Effect, Queue, Deferred, Latch, Option } from 'effect';
 import type * as Tracer from 'effect/Tracer';
 import {
   getDocumentStateCache,
@@ -51,6 +51,8 @@ export interface DOQueueItem {
 export interface DOQueues {
   readonly read: Queue.Queue<DOQueueItem>;
   readonly write: Queue.Queue<DOQueueItem>;
+  /** Opened after every offer so the idle processing loop wakes up. */
+  readonly wake: Latch.Latch;
 }
 
 const processItem = (item: DOQueueItem) =>
@@ -92,9 +94,15 @@ const initDataOwnerQueues: Effect.Effect<DOQueues> = Effect.cached(
   Effect.gen(function* () {
     const read = yield* Queue.unbounded<DOQueueItem>();
     const write = yield* Queue.unbounded<DOQueueItem>();
+    const wake = yield* Latch.make(false);
 
     const loop = Effect.forever(
       Effect.gen(function* () {
+        // Close before checking the queues. Producers offer first and open
+        // second, so an item that arrives after the check reopens the latch
+        // and the await below returns at once instead of missing the wake-up.
+        yield* Latch.close(wake);
+
         // Drain every pending read before taking a write, so queued reads are
         // never interleaved one-for-one with writes.
         const readItems = yield* Queue.clear(read);
@@ -108,13 +116,13 @@ const initDataOwnerQueues: Effect.Effect<DOQueues> = Effect.cached(
         }
 
         if (readItems.length === 0 && Option.isNone(writeItem)) {
-          yield* Effect.sleep('1 millis');
+          yield* Latch.await(wake);
         }
       }),
     );
 
     yield* Effect.forkDetach(loop);
-    return { read, write } satisfies DOQueues;
+    return { read, write, wake } satisfies DOQueues;
   }),
 ).pipe(Effect.runSync);
 
@@ -122,6 +130,19 @@ interface DataOwnerQueueTrace {
   readonly spanName: string;
   readonly attributes?: Readonly<Record<string, unknown>>;
 }
+
+// Uninterruptible so a cancelled caller cannot leave an item queued without
+// waking the loop.
+const enqueue = (
+  queues: DOQueues,
+  lane: DOQueueItem['lane'],
+  item: Omit<DOQueueItem, 'lane'>,
+): Effect.Effect<void> =>
+  Queue.offer(queues[lane], { ...item, lane }).pipe(
+    Effect.andThen(Latch.open(queues.wake)),
+    Effect.asVoid,
+    Effect.uninterruptible,
+  );
 
 export const dataOwnerRead = <A, E>(
   eff: Effect.Effect<A, E>,
@@ -132,12 +153,11 @@ export const dataOwnerRead = <A, E>(
     const deferred = yield* Deferred.make<A, E>();
     const queueDepth = yield* Queue.size(queues.read);
     const parentSpan = yield* Effect.option(Effect.currentSpan);
-    yield* Queue.offer(queues.read, {
+    yield* enqueue(queues, 'read', {
       eff: eff as Effect.Effect<unknown, unknown>,
       deferred: deferred as Deferred.Deferred<unknown, unknown>,
       enqueuedAt: Date.now(),
       queueDepth,
-      lane: 'read',
       parentSpan,
       trace,
     });
@@ -153,12 +173,11 @@ export const dataOwnerWrite = <A, E>(
     const deferred = yield* Deferred.make<A, E>();
     const queueDepth = yield* Queue.size(queues.write);
     const parentSpan = yield* Effect.option(Effect.currentSpan);
-    yield* Queue.offer(queues.write, {
+    yield* enqueue(queues, 'write', {
       eff: eff as Effect.Effect<unknown, unknown>,
       deferred: deferred as Deferred.Deferred<unknown, unknown>,
       enqueuedAt: Date.now(),
       queueDepth,
-      lane: 'write',
       parentSpan,
       trace,
     });
