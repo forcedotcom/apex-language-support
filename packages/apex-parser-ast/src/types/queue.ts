@@ -6,7 +6,7 @@
  * repo root or https://opensource.org/licenses/BSD-3-Clause
  */
 
-import { Deferred, Effect, Fiber, Queue, Ref, Scope } from 'effect';
+import { Latch, Deferred, Effect, Fiber, Queue, Ref, Scope } from 'effect';
 import { Priority } from '@salesforce/apex-lsp-shared';
 
 // Re-export Priority for convenience
@@ -122,6 +122,8 @@ export interface SchedulerInternalState {
   readonly tasksCompleted: Ref.Ref<number>;
   readonly tasksDropped: Ref.Ref<number>;
   readonly shutdownSignal: Deferred.Deferred<void, void>;
+  /** Opened when work is offered or finishes, or on shutdown, to wake the idle controller */
+  readonly wake: Latch.Latch;
   /** Request type counts per priority: priority -> requestType -> count (processed/completed tasks) */
   readonly requestTypeCounts: Ref.Ref<Map<number, Map<string, number>>>;
   /** Queued request type counts per priority: priority -> requestType -> count (waiting in queue) */

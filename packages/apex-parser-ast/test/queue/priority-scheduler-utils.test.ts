@@ -975,6 +975,111 @@ describe('PriorityScheduler', () => {
     });
   });
 
+  describe('Idle wake-up', () => {
+    const pause = (ms: number) =>
+      new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+    const run = async <A>(
+      priority: Priority,
+      eff: Effect.Effect<A, unknown>,
+    ): Promise<A> => {
+      const task = await Effect.runPromise(offerTask(priority, eff));
+      const fiber = await Effect.runPromise(task.fiber);
+      return Effect.runPromise(Fiber.join(fiber));
+    };
+
+    const restartWith = async (limits: {
+      maxConcurrency?: Record<string, number>;
+      maxTotalConcurrency?: number;
+    }) => {
+      await Effect.runPromise(shutdown());
+      await Effect.runPromise(reset());
+      await Effect.runPromise(initialize({ ...defaultConfig, ...limits }));
+    };
+
+    it('schedules no timers while idle', async () => {
+      await run(Priority.Normal, Effect.void);
+      await pause(20);
+
+      const timers = vi.spyOn(globalThis, 'setTimeout');
+      try {
+        await pause(100);
+        // The only timer is the one created by pause().
+        expect(timers).toHaveBeenCalledTimes(1);
+      } finally {
+        timers.mockRestore();
+      }
+    });
+
+    it('wakes for work at every priority after an idle period', async () => {
+      for (const priority of AllPriorities) {
+        await pause(5);
+        expect(await run(priority, Effect.succeed(priority))).toBe(priority);
+      }
+    });
+
+    it('completes every task when offers race with the controller going idle', async () => {
+      const results = await Promise.all(
+        Array.from({ length: 300 }, async (_, i) => {
+          for (let turn = 0; turn < i % 7; turn++) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+          }
+          return run(
+            AllPriorities[i % AllPriorities.length],
+            Effect.succeed(i),
+          );
+        }),
+      );
+      expect(results).toEqual(Array.from({ length: 300 }, (_, i) => i));
+    });
+
+    it.each([
+      [
+        'per-priority',
+        {
+          maxConcurrency: { ...defaultConfig.maxConcurrency, NORMAL: 1 },
+        },
+      ],
+      ['total', { maxTotalConcurrency: 1 }],
+    ])(
+      'starts a task held back by the %s limit when the running task ends',
+      async (_name, limits) => {
+        await restartWith(limits);
+        for (const outcome of [Effect.void, Effect.fail(new Error('boom'))]) {
+          const gate = Effect.runSync(Deferred.make<void>());
+          const first = run(
+            Priority.Normal,
+            Deferred.await(gate).pipe(Effect.andThen(outcome)),
+          ).catch(() => undefined);
+          await pause(10);
+
+          let secondRan = false;
+          const second = run(
+            Priority.Normal,
+            Effect.sync(() => {
+              secondRan = true;
+            }),
+          );
+          await pause(30);
+          expect(secondRan).toBe(false);
+
+          await Effect.runPromise(Deferred.succeed(gate, undefined));
+          await Promise.all([first, second]);
+          expect(secondRan).toBe(true);
+        }
+      },
+    );
+
+    it('accepts more offers than the queue can hold', async () => {
+      const results = await Promise.all(
+        Array.from({ length: 200 }, (_, i) =>
+          run(Priority.Low, Effect.succeed(i)),
+        ),
+      );
+      expect(results).toHaveLength(200);
+    });
+  });
+
   describe('Concurrent Execution', () => {
     it('should execute multiple tasks concurrently', async () => {
       const startTime = Date.now();

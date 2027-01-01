@@ -15,6 +15,7 @@ import {
   Deferred,
   Duration,
   Fiber,
+  Latch,
   Exit,
   Option,
 } from 'effect';
@@ -220,6 +221,8 @@ function processQueuedItem<A, E, R>(
                 `[QUEUE] Completed ${requestType} (id: ${item.id}) with priority ${priorityName}, ` +
                 `duration: ${duration}ms`,
             );
+            // A finished task can unblock work held back by a concurrency limit.
+            yield* Latch.open(state.wake);
           }),
         ),
         Effect.catch((error) =>
@@ -235,6 +238,7 @@ function processQueuedItem<A, E, R>(
                 `[QUEUE] Failed ${requestType} (id: ${item.id}) ` +
                 `with priority ${priorityName}, error: ${error}`,
             );
+            yield* Latch.open(state.wake);
             // Return the failure to propagate it and terminate this generator.
             return yield* Effect.fail(error);
           }),
@@ -260,6 +264,11 @@ function controllerLoop(
     let streak = 0;
 
     while (true) {
+      // Close before checking for shutdown and scanning the queues. Whoever
+      // adds work changes the state first and opens the latch second, so
+      // anything that arrives after the scan reopens it and the await below
+      // returns at once instead of missing the wake-up.
+      yield* Latch.close(state.wake);
       if (yield* Deferred.isDone(state.shutdownSignal)) return;
 
       yield* Effect.gen(function* () {
@@ -393,16 +402,19 @@ function controllerLoop(
           }
         }
 
-        // If no tasks were executed, sleep briefly before checking again
         if (!executed) {
-          // Reset only after scanning the available priorities without finding
-          // work. A scan-budget yield must retain the streak accumulated before
-          // it so lower-priority work still receives starvation relief.
-          if (!yieldedForBudget) {
-            streak = 0;
-          }
           yield* yieldToEventLoop;
-          yield* Effect.sleep(Duration.millis(cfg.idleSleepMs));
+          if (yieldedForBudget) {
+            // The scan was cut short, so there may be work it did not reach:
+            // pause briefly and scan again. Keep the streak accumulated before
+            // it so lower-priority work still receives starvation relief.
+            yield* Effect.sleep(Duration.millis(cfg.idleSleepMs));
+          } else {
+            // Every priority was scanned and nothing can run. Wait until a task
+            // is offered, a task finishes, or the scheduler shuts down.
+            streak = 0;
+            yield* Latch.await(state.wake);
+          }
         }
 
         // Enhanced starvation relief - process multiple lower-priority tasks based on queue imbalance
@@ -879,6 +891,7 @@ export function initialize(config?: {
       tasksCompleted: yield* Ref.make(0),
       tasksDropped: yield* Ref.make(0),
       shutdownSignal: yield* Deferred.make<void, void>(),
+      wake: yield* Latch.make(false),
       requestTypeCounts: yield* Ref.make(requestTypeCountsMap),
       queuedRequestTypeCounts: yield* Ref.make(queuedRequestTypeCountsMap),
       activeRequestTypeCounts: yield* Ref.make(activeRequestTypeCountsMap),
@@ -1070,7 +1083,11 @@ export function initialize(config?: {
             fiber: Deferred.await(queuedItem.fiberDeferred),
             requestType: queuedItem.requestType,
           } satisfies ScheduledTask<A, E, R>;
-        });
+        }).pipe(
+          // Also runs on interruption, so a cancelled caller cannot leave an
+          // item queued without waking the controller.
+          Effect.ensuring(Latch.open(schedulerState.wake)),
+        );
       },
       metrics: Effect.gen(function* () {
         const ms: any = {};
@@ -1220,6 +1237,7 @@ export function initialize(config?: {
         } satisfies SchedulerMetrics;
       }),
       shutdown: Deferred.succeed(schedulerState.shutdownSignal, undefined).pipe(
+        Effect.andThen(Latch.open(schedulerState.wake)),
         Effect.asVoid,
       ),
     };
