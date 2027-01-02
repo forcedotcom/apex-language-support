@@ -361,8 +361,8 @@ importers:
         specifier: ^2.12.2
         version: 2.12.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/core':
-        specifier: ^2.12.1
-        version: 2.12.1(@opentelemetry/api@1.10.0)
+        specifier: ^2.12.2
+        version: 2.12.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/exporter-trace-otlp-http':
         specifier: ^0.302.0
         version: 0.302.0(@opentelemetry/api@1.10.0)
@@ -498,8 +498,8 @@ importers:
         specifier: ^2.12.2
         version: 2.12.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/core':
-        specifier: ^2.11.0
-        version: 2.12.0(@opentelemetry/api@1.10.0)
+        specifier: ^2.12.2
+        version: 2.12.2(@opentelemetry/api@1.10.0)
       effect:
         specifier: ^4.2.1
         version: 4.2.1
@@ -1676,6 +1676,12 @@ packages:
 
   '@opentelemetry/core@2.12.1':
     resolution: {integrity: sha512-3hr6Pj0/G0oVgIGb97IVcw9BjZ6eudonKjrmQxw7JquyU/XmVbJelkmyoU0sT/OvHGkv+r1tcrwv8MbSX7aKHw==}
+    engines: {node: ^18.19.0 || >=20.6.0}
+    peerDependencies:
+      '@opentelemetry/api': '>=1.0.0 <1.10.0'
+
+  '@opentelemetry/core@2.12.2':
+    resolution: {integrity: sha512-4co/p65IsiwdAQznSrZ/V3/ABPp7ymix48IHhTX4ay9fPfb6wXjf5kITJ8yWYGEfclTbEkNIrS1RKR3Bk6CxQg==}
     engines: {node: ^18.19.0 || >=20.6.0}
     peerDependencies:
       '@opentelemetry/api': '>=1.0.0 <1.10.0'
@@ -7572,6 +7578,11 @@ snapshots:
       '@opentelemetry/semantic-conventions': 1.43.0
 
   '@opentelemetry/core@2.12.1(@opentelemetry/api@1.10.0)':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      '@opentelemetry/semantic-conventions': 1.43.0
+
+  '@opentelemetry/core@2.12.2(@opentelemetry/api@1.10.0)':
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/semantic-conventions': 1.43.0
